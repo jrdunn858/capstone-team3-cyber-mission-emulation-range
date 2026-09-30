@@ -4,8 +4,10 @@
 
 ### how to start Docker Container
 
-- $ ./build.ps1
+Start Docker Desktop application
+[Docker Link](https://docs.docker.com/desktop/)
+$ ./build.ps1
 
 ### How to stop docker container
 
-- $ ./exit.ps1
+$ ./exit.ps1
