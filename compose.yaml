@@ -1,0 +1,17 @@
+services:
+  linux-target:
+    image: ${TARGET_IMAGE}
+    container_name: ${TARGET_CONTAINER_NAME}
+    networks:
+      - ocmer-range
+    volumes:
+      - ocmer-target-data:/target-data
+
+networks:
+  ocmer-range:
+    name: ${TARGET_NETWORK}
+    driver: bridge
+
+volumes:
+  ocmer-target-data:
+    name: ${TARGET_VOLUME}

@@ -1,0 +1,15 @@
+# pointing directly at the latest version of linux for reproducibility during the course of the project
+FROM ubuntu:24.04 
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update \
+    && apt-get upgrade -y \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN mkdir -p /target-data
+
+WORKDIR /target-data
+
+CMD ["sleep", "infinity"]
