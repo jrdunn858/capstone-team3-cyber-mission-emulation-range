@@ -11,6 +11,7 @@ networks:
   ocmer-range:
     name: ${TARGET_NETWORK}
     driver: bridge
+    internal: true
 
 volumes:
   ocmer-target-data:
