@@ -1,0 +1,20 @@
+[project]
+name = "ocmer"
+version = "0.1.0"
+description = "Offensive Cyber Mission Emulation Range backend."
+requires-python = ">=3.13"
+dependencies = [
+    "fastapi[standard]>=0.142.2",
+]
+
+[build-system]
+requires = ["uv_build>=0.12.21,<0.13.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
