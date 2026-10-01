@@ -17,10 +17,10 @@ if ($LASTEXITCODE -ne 0) {
 Write-Host ""
 Write-Host "=== Remaining running containers ==="
 
-$containers = docker compose ps -q
+$containers = docker ps -q
 if ($containers) {
     Write-Host "Some containers are still running:"
-    docker compose ps
+    docker ps
 }
 
 Write-Host ""
