@@ -23,7 +23,7 @@ docker run --rm -p 8000:8000 ocmer-backend
 ```
 Open <http://127.0.0.1:8000/docs> for API documentation. 
 
-## Run locally
+### Run locally
 
 Requires [uv](https://docs.astral.sh/uv/), which installs the pinned Python version (3.13) and dependencies.
 
