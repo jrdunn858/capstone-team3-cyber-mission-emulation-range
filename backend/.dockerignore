@@ -1,0 +1,7 @@
+# Keep the build context to what the image needs.
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+Dockerfile
+.dockerignore

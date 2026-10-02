@@ -22,14 +22,22 @@ RUN_SUMMARY_RUNNING = {
     "duration_seconds": 42.5,
 }
 
-RUN_LIST = {"runs": [RUN_SUMMARY_RUNNING, RUN_SUMMARY_FAILED]}
+RUN_LIST = [RUN_SUMMARY_RUNNING, RUN_SUMMARY_FAILED]
 
 RUN_DETAIL = {
     **RUN_SUMMARY_FAILED,
+    "environment_config": {"os_version": "ubuntu-22.04", "ssh_password_auth": "no", "fail2ban": "enabled"},
+    "peak_cpu_percent": 37.5,
+    "peak_memory_mb": 412.0,
+    "cleanup_status": "verified",
+    "cleanup_error": None,
+    "killed_by": None,
+    "killed_at": None,
+    "kill_reason": None,
     "test_cases": [
         {
             "test_case_id": "tc-01",
-            "name": "SSH service reachable",
+            "action": "Connect to the target on port 22",
             "expected_outcome": "Port 22 accepts connections",
             "actual_outcome": "Port 22 accepted a connection",
             "result": "pass",
@@ -37,52 +45,40 @@ RUN_DETAIL = {
         },
         {
             "test_case_id": "tc-02",
-            "name": "Login with default credentials",
+            "action": "Log in over SSH as admin with the default password",
             "expected_outcome": "Authenticated shell obtained",
             "actual_outcome": "Authentication rejected",
             "result": "fail",
             "duration_seconds": 30.4,
         },
     ],
-    "metrics": {
-        "duration_seconds": 216.0,
-        "peak_cpu_percent": 37.5,
-        "peak_memory_mb": 412.0,
-        "cleanup": {"status": "verified", "leftover_resources": [], "error": None},
-    },
-    "termination": None,
 }
 
-RUN_EVENTS = {
-    "run_id": "run-20261005-0007",
-    "events": [
-        {
-            "timestamp": "2026-10-05T14:02:12Z",
-            "run_id": "run-20261005-0007",
-            "test_case_id": "tc-01",
-            "action": "port_scan",
-            "detail": "Scanned 10.10.0.5 ports 1-1024",
-        },
-        {
-            "timestamp": "2026-10-05T14:02:40Z",
-            "run_id": "run-20261005-0007",
-            "test_case_id": "tc-02",
-            "action": "ssh_login_attempt",
-            "detail": "user=admin",
-        },
-    ],
-}
+RUN_EVENTS = [
+    {
+        "timestamp": "2026-10-05T14:02:12Z",
+        "run_id": "run-20261005-0007",
+        "test_case_id": "tc-01",
+        "action": "port_scan",
+        "detail": "Scanned 10.10.0.5 ports 1-1024",
+    },
+    {
+        "timestamp": "2026-10-05T14:02:40Z",
+        "run_id": "run-20261005-0007",
+        "test_case_id": "tc-02",
+        "action": "ssh_login_attempt",
+        "detail": "user=admin",
+    },
+]
 
 KILL_REQUEST = {"reason": "Target CPU pinned at 100%", "requested_by": "operator"}
 
 KILL_ACCEPTED = {
     "run_id": "run-20261005-0008",
     "status": "running",
-    "termination": {
-        "requested_by": "operator",
-        "requested_at": "2026-10-05T14:11:00Z",
-        "reason": "Target CPU pinned at 100%",
-    },
+    "killed_by": "operator",
+    "killed_at": "2026-10-05T14:11:00Z",
+    "kill_reason": "Target CPU pinned at 100%",
 }
 
 RUN_NOT_FOUND = {"detail": "Run run-unknown not found"}

@@ -20,31 +20,33 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RunListResponse"
+                  "items": {
+                    "$ref": "#/components/schemas/RunSummary"
+                  },
+                  "type": "array",
+                  "title": "Response List Runs Api Runs Get"
                 },
-                "example": {
-                  "runs": [
-                    {
-                      "run_id": "run-20261005-0008",
-                      "scenario_id": "scn-ssh-weak-creds",
-                      "scenario_name": "SSH weak credentials",
-                      "target_template": "linux-hardened",
-                      "status": "running",
-                      "started_at": "2026-10-05T14:10:03Z",
-                      "duration_seconds": 42.5
-                    },
-                    {
-                      "run_id": "run-20261005-0007",
-                      "scenario_id": "scn-ssh-weak-creds",
-                      "scenario_name": "SSH weak credentials",
-                      "target_template": "linux-basic",
-                      "status": "failed",
-                      "started_at": "2026-10-05T14:02:11Z",
-                      "ended_at": "2026-10-05T14:05:47Z",
-                      "duration_seconds": 216.0
-                    }
-                  ]
-                }
+                "example": [
+                  {
+                    "run_id": "run-20261005-0008",
+                    "scenario_id": "scn-ssh-weak-creds",
+                    "scenario_name": "SSH weak credentials",
+                    "target_template": "linux-hardened",
+                    "status": "running",
+                    "started_at": "2026-10-05T14:10:03Z",
+                    "duration_seconds": 42.5
+                  },
+                  {
+                    "run_id": "run-20261005-0007",
+                    "scenario_id": "scn-ssh-weak-creds",
+                    "scenario_name": "SSH weak credentials",
+                    "target_template": "linux-basic",
+                    "status": "failed",
+                    "started_at": "2026-10-05T14:02:11Z",
+                    "ended_at": "2026-10-05T14:05:47Z",
+                    "duration_seconds": 216.0
+                  }
+                ]
               }
             }
           }
@@ -57,7 +59,7 @@
           "runs"
         ],
         "summary": "Get run detail",
-        "description": "Return one run with its test-case results, metrics and termination record.",
+        "description": "Return one run with its measurements, cleanup result, kill record and test-case results.",
         "operationId": "get_run_api_runs__run_id__get",
         "parameters": [
           {
@@ -72,7 +74,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Run header, test-case results and metrics.",
+            "description": "Run detail with test-case results.",
             "content": {
               "application/json": {
                 "schema": {
@@ -87,10 +89,18 @@
                   "started_at": "2026-10-05T14:02:11Z",
                   "ended_at": "2026-10-05T14:05:47Z",
                   "duration_seconds": 216.0,
+                  "environment_config": {
+                    "os_version": "ubuntu-22.04",
+                    "ssh_password_auth": "no",
+                    "fail2ban": "enabled"
+                  },
+                  "peak_cpu_percent": 37.5,
+                  "peak_memory_mb": 412.0,
+                  "cleanup_status": "verified",
                   "test_cases": [
                     {
                       "test_case_id": "tc-01",
-                      "name": "SSH service reachable",
+                      "action": "Connect to the target on port 22",
                       "expected_outcome": "Port 22 accepts connections",
                       "actual_outcome": "Port 22 accepted a connection",
                       "result": "pass",
@@ -98,22 +108,13 @@
                     },
                     {
                       "test_case_id": "tc-02",
-                      "name": "Login with default credentials",
+                      "action": "Log in over SSH as admin with the default password",
                       "expected_outcome": "Authenticated shell obtained",
                       "actual_outcome": "Authentication rejected",
                       "result": "fail",
                       "duration_seconds": 30.4
                     }
-                  ],
-                  "metrics": {
-                    "duration_seconds": 216.0,
-                    "peak_cpu_percent": 37.5,
-                    "peak_memory_mb": 412.0,
-                    "cleanup": {
-                      "status": "verified",
-                      "leftover_resources": []
-                    }
-                  }
+                  ]
                 }
               }
             }
@@ -169,27 +170,28 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RunEventsResponse"
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AttackerEvent"
+                  },
+                  "title": "Response List Run Events Api Runs  Run Id  Events Get"
                 },
-                "example": {
-                  "run_id": "run-20261005-0007",
-                  "events": [
-                    {
-                      "timestamp": "2026-10-05T14:02:12Z",
-                      "run_id": "run-20261005-0007",
-                      "test_case_id": "tc-01",
-                      "action": "port_scan",
-                      "detail": "Scanned 10.10.0.5 ports 1-1024"
-                    },
-                    {
-                      "timestamp": "2026-10-05T14:02:40Z",
-                      "run_id": "run-20261005-0007",
-                      "test_case_id": "tc-02",
-                      "action": "ssh_login_attempt",
-                      "detail": "user=admin"
-                    }
-                  ]
-                }
+                "example": [
+                  {
+                    "timestamp": "2026-10-05T14:02:12Z",
+                    "run_id": "run-20261005-0007",
+                    "test_case_id": "tc-01",
+                    "action": "port_scan",
+                    "detail": "Scanned 10.10.0.5 ports 1-1024"
+                  },
+                  {
+                    "timestamp": "2026-10-05T14:02:40Z",
+                    "run_id": "run-20261005-0007",
+                    "test_case_id": "tc-02",
+                    "action": "ssh_login_attempt",
+                    "detail": "user=admin"
+                  }
+                ]
               }
             }
           },
@@ -267,11 +269,9 @@
                 "example": {
                   "run_id": "run-20261005-0008",
                   "status": "running",
-                  "termination": {
-                    "requested_by": "operator",
-                    "requested_at": "2026-10-05T14:11:00Z",
-                    "reason": "Target CPU pinned at 100%"
-                  }
+                  "killed_by": "operator",
+                  "killed_at": "2026-10-05T14:11:00Z",
+                  "kill_reason": "Target CPU pinned at 100%"
                 }
               }
             }
@@ -365,39 +365,7 @@
           "action"
         ],
         "title": "AttackerEvent",
-        "description": "One timestamped attacker action from the run's JSON Lines log (4.4)."
-      },
-      "CleanupResult": {
-        "properties": {
-          "status": {
-            "$ref": "#/components/schemas/CleanupStatus"
-          },
-          "leftover_resources": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Leftover Resources",
-            "description": "Containers, networks or volumes still present after teardown."
-          },
-          "error": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Error"
-          }
-        },
-        "type": "object",
-        "required": [
-          "status"
-        ],
-        "title": "CleanupResult",
-        "description": "Post-teardown verification result (1.4, 4.3)."
+        "description": "One timestamped attacker action from the run's event log (4.4)."
       },
       "CleanupStatus": {
         "type": "string",
@@ -418,7 +386,8 @@
         "required": [
           "detail"
         ],
-        "title": "ErrorResponse"
+        "title": "ErrorResponse",
+        "description": "Body of every 4xx error response, e.g. {\"detail\": \"Run run-unknown not found\"}."
       },
       "HTTPValidationError": {
         "properties": {
@@ -463,17 +432,29 @@
           },
           "status": {
             "$ref": "#/components/schemas/RunStatus",
-            "description": "Status at the time the request was accepted."
+            "description": "Status when the request was accepted, usually running."
           },
-          "termination": {
-            "$ref": "#/components/schemas/TerminationRecord"
+          "killed_by": {
+            "type": "string",
+            "title": "Killed By"
+          },
+          "killed_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Killed At"
+          },
+          "kill_reason": {
+            "type": "string",
+            "title": "Kill Reason"
           }
         },
         "type": "object",
         "required": [
           "run_id",
           "status",
-          "termination"
+          "killed_by",
+          "killed_at",
+          "kill_reason"
         ],
         "title": "KillResponse",
         "description": "Kill accepted. The run's status changes to killed once the Testing Center has stopped it."
@@ -525,7 +506,7 @@
               }
             ],
             "title": "Ended At",
-            "description": "UTC end time; null while the run is active."
+            "description": "UTC end time; null while the run is pending or running."
           },
           "duration_seconds": {
             "anyOf": [
@@ -537,97 +518,15 @@
               }
             ],
             "title": "Duration Seconds",
-            "description": "Elapsed seconds from start to end, or to now for a running run; null if not started."
+            "description": "Seconds from start to end, or to now for a running run; null if not started."
           },
-          "test_cases": {
-            "items": {
-              "$ref": "#/components/schemas/TestCaseResult"
+          "environment_config": {
+            "additionalProperties": {
+              "type": "string"
             },
-            "type": "array",
-            "title": "Test Cases"
-          },
-          "metrics": {
-            "$ref": "#/components/schemas/RunMetrics"
-          },
-          "termination": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/TerminationRecord"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Present only on killed runs."
-          }
-        },
-        "type": "object",
-        "required": [
-          "run_id",
-          "scenario_id",
-          "scenario_name",
-          "target_template",
-          "status",
-          "started_at",
-          "ended_at",
-          "duration_seconds",
-          "test_cases",
-          "metrics",
-          "termination"
-        ],
-        "title": "RunDetail"
-      },
-      "RunEventsResponse": {
-        "properties": {
-          "run_id": {
-            "type": "string",
-            "title": "Run Id"
-          },
-          "events": {
-            "items": {
-              "$ref": "#/components/schemas/AttackerEvent"
-            },
-            "type": "array",
-            "title": "Events",
-            "description": "Events oldest first. Empty when the run has no events or no log file."
-          }
-        },
-        "type": "object",
-        "required": [
-          "run_id",
-          "events"
-        ],
-        "title": "RunEventsResponse"
-      },
-      "RunListResponse": {
-        "properties": {
-          "runs": {
-            "items": {
-              "$ref": "#/components/schemas/RunSummary"
-            },
-            "type": "array",
-            "title": "Runs",
-            "description": "Run summaries, newest first. Empty when no runs exist."
-          }
-        },
-        "type": "object",
-        "required": [
-          "runs"
-        ],
-        "title": "RunListResponse"
-      },
-      "RunMetrics": {
-        "properties": {
-          "duration_seconds": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Duration Seconds"
+            "type": "object",
+            "title": "Environment Config",
+            "description": "Configuration values the target template was started with for this run. Two runs of the same template can differ here, which is how the dashboard shows which environment change broke a test."
           },
           "peak_cpu_percent": {
             "anyOf": [
@@ -651,27 +550,94 @@
             ],
             "title": "Peak Memory Mb"
           },
-          "cleanup": {
+          "cleanup_status": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/CleanupResult"
+                "$ref": "#/components/schemas/CleanupStatus"
               },
               {
                 "type": "null"
               }
             ],
             "description": "Null until teardown has been verified."
+          },
+          "cleanup_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cleanup Error",
+            "description": "When cleanup failed, what was left behind or why verification failed."
+          },
+          "killed_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Killed By",
+            "description": "Who used the kill switch; null unless the run was killed."
+          },
+          "killed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Killed At"
+          },
+          "kill_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kill Reason"
+          },
+          "test_cases": {
+            "items": {
+              "$ref": "#/components/schemas/TestCaseResult"
+            },
+            "type": "array",
+            "title": "Test Cases"
           }
         },
         "type": "object",
         "required": [
+          "run_id",
+          "scenario_id",
+          "scenario_name",
+          "target_template",
+          "status",
+          "started_at",
+          "ended_at",
           "duration_seconds",
+          "environment_config",
           "peak_cpu_percent",
           "peak_memory_mb",
-          "cleanup"
+          "cleanup_status",
+          "cleanup_error",
+          "killed_by",
+          "killed_at",
+          "kill_reason",
+          "test_cases"
         ],
-        "title": "RunMetrics",
-        "description": "Timing and resource usage. A null value means it was not recorded, not zero."
+        "title": "RunDetail",
+        "description": "One run with everything the run detail page shows.\n\nA null measurement means it was not recorded, not zero, so the dashboard can\nshow \"Not recorded\"."
       },
       "RunStatus": {
         "type": "string",
@@ -684,7 +650,7 @@
           "error"
         ],
         "title": "RunStatus",
-        "description": "Lifecycle state of a run. pending and running are the active states."
+        "description": "Where a run is in its lifecycle. Only pending and running runs can be killed.\n\nA finished run gets the first status that applies, in this order:\nkilled, error, failed, passed. A run is passed only if it has at least one\ntest case and every test case passed, so missing results never count as success."
       },
       "RunSummary": {
         "properties": {
@@ -733,7 +699,7 @@
               }
             ],
             "title": "Ended At",
-            "description": "UTC end time; null while the run is active."
+            "description": "UTC end time; null while the run is pending or running."
           },
           "duration_seconds": {
             "anyOf": [
@@ -745,7 +711,7 @@
               }
             ],
             "title": "Duration Seconds",
-            "description": "Elapsed seconds from start to end, or to now for a running run; null if not started."
+            "description": "Seconds from start to end, or to now for a running run; null if not started."
           }
         },
         "type": "object",
@@ -760,32 +726,7 @@
           "duration_seconds"
         ],
         "title": "RunSummary",
-        "description": "One row of the runs list."
-      },
-      "TerminationRecord": {
-        "properties": {
-          "requested_by": {
-            "type": "string",
-            "title": "Requested By"
-          },
-          "requested_at": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Requested At"
-          },
-          "reason": {
-            "type": "string",
-            "title": "Reason"
-          }
-        },
-        "type": "object",
-        "required": [
-          "requested_by",
-          "requested_at",
-          "reason"
-        ],
-        "title": "TerminationRecord",
-        "description": "Who stopped a run with the kill switch, when and why."
+        "description": "One run as shown in the runs list."
       },
       "TestCaseOutcome": {
         "type": "string",
@@ -796,7 +737,7 @@
           "error"
         ],
         "title": "TestCaseOutcome",
-        "description": "Evaluation result of one test case. A test that did not complete is never pass."
+        "description": "Result of one test case. A test case that did not complete is never pass."
       },
       "TestCaseResult": {
         "properties": {
@@ -805,9 +746,10 @@
             "title": "Test Case Id",
             "description": "Stable test case ID from the scenario file."
           },
-          "name": {
+          "action": {
             "type": "string",
-            "title": "Name"
+            "title": "Action",
+            "description": "What the test case does, as written in the scenario file."
           },
           "expected_outcome": {
             "type": "string",
@@ -843,14 +785,14 @@
         "type": "object",
         "required": [
           "test_case_id",
-          "name",
+          "action",
           "expected_outcome",
           "actual_outcome",
           "result",
           "duration_seconds"
         ],
         "title": "TestCaseResult",
-        "description": "Result of one test case defined in the run's scenario (2.1.2)."
+        "description": "Result of one test case from the run's scenario"
       },
       "ValidationError": {
         "properties": {
