@@ -46,6 +46,4 @@ Center has stopped it (target: within 10 seconds); the dashboard polls the run d
 ## Changing the contract
 
 1. Edit `backend/src/ocmer/api/models.py` (and `examples.py` if the example changes).
-2. Regenerate the schema: `cd backend && uv run python -m ocmer.api.openapi_export`
-3. Run `uv run pytest`. A test fails if `openapi.json` is out of date or an example no longer
-   matches its model.
+2. Regenerate the schema and commit it: `cd backend && uv run python -m ocmer.api.openapi_export`

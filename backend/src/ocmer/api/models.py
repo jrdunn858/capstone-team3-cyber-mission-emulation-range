@@ -1,6 +1,5 @@
-"""Request and response models for the dashboard API (task 5.1.1).
+"""Request and response models for the dashboard API.
 
-These models are the contract between the FastAPI backend and the Vue dashboard.
 Field names follow the scenario schema (2.1), run records (2.4) and evaluation
 results (4.1); change them here first and regenerate docs/api/openapi.json.
 """
@@ -27,8 +26,6 @@ ACTIVE_RUN_STATUSES = frozenset({RunStatus.PENDING, RunStatus.RUNNING})
 
 class TestCaseOutcome(StrEnum):
     """Evaluation result of one test case. A test that did not complete is never pass."""
-
-    __test__ = False  # Not a pytest test class.
 
     PASS = "pass"
     FAIL = "fail"
@@ -62,8 +59,6 @@ class RunListResponse(BaseModel):
 
 class TestCaseResult(BaseModel):
     """Result of one test case defined in the run's scenario (2.1.2)."""
-
-    __test__ = False  # Not a pytest test class.
 
     test_case_id: str = Field(description="Stable test case ID from the scenario file.")
     name: str

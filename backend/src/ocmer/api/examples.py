@@ -1,4 +1,4 @@
-"""Example responses shown in /docs. Tests validate each one against its model."""
+"""Example requests and responses shown in /docs."""
 
 RUN_SUMMARY_FAILED = {
     "run_id": "run-20261005-0007",

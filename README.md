@@ -17,7 +17,6 @@ Requires [uv](https://docs.astral.sh/uv/), which installs the pinned Python vers
 ```bash
 cd backend
 uv sync                                   # create .venv and install dependencies
-uv run pytest                             # run the tests
 uv run fastapi dev src/ocmer/api/app.py   # start the API at http://127.0.0.1:8000
 ```
 
