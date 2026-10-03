@@ -1,0 +1,96 @@
+"""Dashboard run endpoints.
+
+Task 5.1.1 defines the paths and schemas only. Each handler returns 501 until its
+implementation task lands (named in the handler).
+"""
+
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Body, HTTPException, status
+
+from ocmer.api.schemas import run_examples
+from ocmer.api.schemas.common import ErrorResponse
+from ocmer.api.schemas.runs import (
+    AttackerEvent,
+    KillRequest,
+    KillResponse,
+    RunDetail,
+    RunSummary,
+)
+
+router = APIRouter(prefix="/api/runs", tags=["runs"])
+
+
+def _example(description: str, value: dict, model: type | None = None) -> dict[str, Any]:
+    response: dict[str, Any] = {"description": description, "content": {"application/json": {"example": value}}}
+    if model is not None:
+        response["model"] = model
+    return response
+
+
+RUN_NOT_FOUND = _example("No run has this ID.", run_examples.RUN_NOT_FOUND, ErrorResponse)
+
+
+def _not_implemented(task: str) -> HTTPException:
+    return HTTPException(status.HTTP_501_NOT_IMPLEMENTED, detail=f"Not implemented yet (task {task})")
+
+
+@router.get(
+    "",
+    response_model=list[RunSummary],
+    summary="List runs",
+    responses={200: _example("Run summaries, newest first.", run_examples.RUN_LIST)},
+)
+def list_runs() -> list[RunSummary]:
+    """Return a summary of every run, newest first. Returns an empty list when no runs exist."""
+    raise _not_implemented("5.2.1")
+
+
+@router.get(
+    "/{run_id}",
+    response_model=RunDetail,
+    summary="Get run detail",
+    responses={
+        200: _example("Run detail with test-case results.", run_examples.RUN_DETAIL),
+        404: RUN_NOT_FOUND,
+    },
+)
+def get_run(run_id: str) -> RunDetail:
+    """Return one run with its measurements, cleanup result, kill record and test-case results."""
+    raise _not_implemented("5.3.1")
+
+
+@router.get(
+    "/{run_id}/events",
+    response_model=list[AttackerEvent],
+    summary="List attacker events for a run",
+    responses={
+        200: _example("Attacker events, oldest first.", run_examples.RUN_EVENTS),
+        404: RUN_NOT_FOUND,
+    },
+)
+def list_run_events(run_id: str) -> list[AttackerEvent]:
+    """Return the run's attacker events oldest first. Returns an empty list if the run has no log file."""
+    raise _not_implemented("5.3.2")
+
+
+@router.post(
+    "/{run_id}/kill",
+    response_model=KillResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Kill an active run",
+    responses={
+        202: _example("Kill accepted; the run stops within 10 seconds.", run_examples.KILL_ACCEPTED),
+        404: RUN_NOT_FOUND,
+        409: _example("The run is not pending or running.", run_examples.RUN_NOT_ACTIVE, ErrorResponse),
+    },
+)
+def kill_run(
+    run_id: str,
+    request: Annotated[KillRequest, Body(openapi_examples={"kill": {"value": run_examples.KILL_REQUEST}})],
+) -> KillResponse:
+    """Ask the Testing Center to stop a pending or running run and record who stopped it and why.
+
+    The request is accepted immediately; poll the run detail until its status is killed.
+    """
+    raise _not_implemented("5.4.1")
