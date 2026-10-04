@@ -1,0 +1,16 @@
+[
+  {
+    "timestamp": "2026-10-05T15:00:10Z",
+    "run_id": "run-0005",
+    "test_case_id": "tc-01",
+    "action": "event_a",
+    "detail": "Placeholder event detail"
+  },
+  {
+    "timestamp": "2026-10-05T15:00:30Z",
+    "run_id": "run-0005",
+    "test_case_id": "tc-02",
+    "action": "event_b",
+    "detail": "Placeholder event detail"
+  }
+]

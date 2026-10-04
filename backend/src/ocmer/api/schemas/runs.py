@@ -54,8 +54,13 @@ class RunStatus(StrEnum):
 
 
 class TestCaseOutcome(StrEnum):
-    """Result of one test case. A test case that did not complete is never pass."""
+    """Result of one test case. A test case that did not complete is never pass.
 
+    pending only appears while the run is pending or running; once the run
+    finishes, every test case has one of the other values.
+    """
+
+    PENDING = "pending"  # Waiting to execute; the run is still pending or running.
     PASS = "pass"
     FAIL = "fail"
     NOT_RUN = "not_run"  # Skipped because the run ended first, e.g. it was killed.
@@ -88,7 +93,9 @@ class TestCaseResult(BaseModel):
     test_case_id: str = Field(description="Stable test case ID from the scenario file.")
     action: str = Field(description="What the test case does, as written in the scenario file.")
     expected_outcome: str
-    actual_outcome: str | None = Field(description="What was observed; null if the test case did not run.")
+    actual_outcome: str | None = Field(
+        description="What was observed; null if the test case has not run or did not run."
+    )
     result: TestCaseOutcome
     duration_seconds: float | None
 
@@ -115,7 +122,9 @@ class RunDetail(RunSummary):
     killed_by: str | None = Field(description="Who used the kill switch; null unless the run was killed.")
     killed_at: datetime | None
     kill_reason: str | None
-    test_cases: list[TestCaseResult]
+    test_cases: list[TestCaseResult] = Field(
+        description="Every test case in the run's scenario, in scenario order, including ones not yet executed."
+    )
 
 
 class AttackerEvent(BaseModel):

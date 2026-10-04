@@ -39,9 +39,13 @@ The database may store the lifecycle state (2.4) and the evaluation result (4.1)
 API combines them into this one field.
 *Jacob (2.4.2): please use these values for the run table's status column, or propose changes here.*
 
-**Test case result** (`TestCaseOutcome`): `pass`, `fail`, `not_run`, `error`. A test case that did
-not complete is `not_run` or `error`, never `pass`. Each result repeats the test case's
-`test_case_id`, `action` and `expected_outcome` from the scenario file (2.1.2).
+**Test case result** (`TestCaseOutcome`): `pending`, `pass`, `fail`, `not_run`, `error`.
+`RunDetail.test_cases` lists every test case in the run's scenario, in scenario order, from the
+moment the run is created. While the run is pending or running, test cases that haven't executed
+yet are `pending`. Once the run finishes, none are `pending`: a test case that never ran (for
+example, because the run was killed) is `not_run`, and one that did not complete is `not_run` or
+`error`, never `pass`. Each result repeats the test case's `test_case_id`, `action` and
+`expected_outcome` from the scenario file (2.1.2).
 *Sean (4.1.1): please confirm these match the evaluation result schema.*
 
 **Environment settings.** `RunDetail.environment_config` holds the configuration values the target

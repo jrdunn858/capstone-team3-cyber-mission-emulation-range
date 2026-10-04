@@ -1,0 +1,37 @@
+[
+  {
+    "timestamp": "2026-10-05T13:00:10Z",
+    "run_id": "run-0002",
+    "test_case_id": "tc-01",
+    "action": "event_a",
+    "detail": "Placeholder event detail"
+  },
+  {
+    "timestamp": "2026-10-05T13:00:30Z",
+    "run_id": "run-0002",
+    "test_case_id": "tc-02",
+    "action": "event_b",
+    "detail": "Placeholder event detail"
+  },
+  {
+    "timestamp": "2026-10-05T13:00:50Z",
+    "run_id": "run-0002",
+    "test_case_id": "tc-03",
+    "action": "event_c",
+    "detail": "Placeholder event detail"
+  },
+  {
+    "timestamp": "2026-10-05T13:01:10Z",
+    "run_id": "run-0002",
+    "test_case_id": "tc-04",
+    "action": "event_d",
+    "detail": "Placeholder event detail"
+  },
+  {
+    "timestamp": "2026-10-05T13:01:30Z",
+    "run_id": "run-0002",
+    "test_case_id": "tc-05",
+    "action": "event_e",
+    "detail": "Placeholder event detail"
+  }
+]

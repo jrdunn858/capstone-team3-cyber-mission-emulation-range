@@ -613,7 +613,8 @@
               "$ref": "#/components/schemas/TestCaseResult"
             },
             "type": "array",
-            "title": "Test Cases"
+            "title": "Test Cases",
+            "description": "Every test case in the run's scenario, in scenario order, including ones not yet executed."
           }
         },
         "type": "object",
@@ -731,13 +732,14 @@
       "TestCaseOutcome": {
         "type": "string",
         "enum": [
+          "pending",
           "pass",
           "fail",
           "not_run",
           "error"
         ],
         "title": "TestCaseOutcome",
-        "description": "Result of one test case. A test case that did not complete is never pass."
+        "description": "Result of one test case. A test case that did not complete is never pass.\n\npending only appears while the run is pending or running; once the run\nfinishes, every test case has one of the other values."
       },
       "TestCaseResult": {
         "properties": {
@@ -765,7 +767,7 @@
               }
             ],
             "title": "Actual Outcome",
-            "description": "What was observed; null if the test case did not run."
+            "description": "What was observed; null if the test case has not run or did not run."
           },
           "result": {
             "$ref": "#/components/schemas/TestCaseOutcome"

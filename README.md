@@ -61,4 +61,16 @@ uv run fastapi dev src/ocmer/api/app.py   # start the API at http://127.0.0.1:80
 Open <http://127.0.0.1:8000/docs> for API documentation. The dashboard API
  is described in [docs/api/dashboard-api.md](docs/api/dashboard-api.md).
 
+## Dashboard
 
+The operator dashboard is a Vue 3 app (TypeScript, Vite, Vue Router, Pinia and PrimeVue 4)
+in `dashboard/`. It requires Node.js 22.18+ or 24.12+.
+
+```bash
+cd dashboard
+npm install       # install dependencies
+npm run dev       # start the dev server at http://localhost:5173
+npm run build     # type-check and build for production into dashboard/dist
+```
+
+PrimeVue stays on version 4, which is MIT-licensed. Version 5 moved to a commercial license.
