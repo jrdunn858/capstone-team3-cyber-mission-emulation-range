@@ -3,8 +3,9 @@ services:
     image: ${TARGET_IMAGE}
     networks:
       - ocmer-range
+    # Changed this to use an anonymous volume for target data instead of a named volume so each container has it's own pre-configured file system
     volumes:
-      - ocmer-target-data:/target-data
+      - /target-data
 
 networks:
   ocmer-range:
@@ -12,6 +13,8 @@ networks:
     driver: bridge
     internal: true
 
-volumes:
-  ocmer-target-data:
-    name: ${TARGET_VOLUME}
+# Commented this out for now because I realized that this would not work well with scaling multiple containers. They would all share the same volume
+# and already have their own file system in a linux environment. This change makes the containers independent from each other.
+#volumes:
+#  ocmer-target-data:
+#    name: ${TARGET_VOLUME}
