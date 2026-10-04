@@ -1,7 +1,6 @@
 services:
   linux-target:
     image: ${TARGET_IMAGE}
-    container_name: ${TARGET_CONTAINER_NAME}
     networks:
       - ocmer-range
     volumes:
@@ -11,6 +10,7 @@ networks:
   ocmer-range:
     name: ${TARGET_NETWORK}
     driver: bridge
+    internal: true
 
 volumes:
   ocmer-target-data:

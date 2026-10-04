@@ -8,19 +8,5 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 Write-Host ""
-Write-Host "=== Starting target container ==="
-
-docker compose up -d
-
-if ($LASTEXITCODE -ne 0) {
-    Write-Host "ERROR: Docker Compose failed."
-    exit 1
-}
-
-Write-Host ""
-Write-Host "=== Target container status ==="
-
-docker compose ps
-
-Write-Host ""
-Write-Host "=== Done ==="
+Write-Host "=== Image build complete ==="
+Write-Host "Image: ocmer-linux-target:24.04"
