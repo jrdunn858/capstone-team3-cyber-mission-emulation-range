@@ -1,0 +1,62 @@
+[
+  {
+    "run_id": "run-0006",
+    "scenario_id": "scn-a",
+    "scenario_name": "Scenario A",
+    "target_template": "linux-basic",
+    "status": "pending",
+    "started_at": null,
+    "ended_at": null,
+    "duration_seconds": null
+  },
+  {
+    "run_id": "run-0005",
+    "scenario_id": "scn-b",
+    "scenario_name": "Scenario B",
+    "target_template": "linux-basic",
+    "status": "running",
+    "started_at": "2026-10-05T15:00:00Z",
+    "ended_at": null,
+    "duration_seconds": 95.0
+  },
+  {
+    "run_id": "run-0004",
+    "scenario_id": "scn-b",
+    "scenario_name": "Scenario B",
+    "target_template": "linux-basic",
+    "status": "killed",
+    "started_at": "2026-10-05T14:30:00Z",
+    "ended_at": "2026-10-05T14:32:30Z",
+    "duration_seconds": 150.0
+  },
+  {
+    "run_id": "run-0003",
+    "scenario_id": "scn-a",
+    "scenario_name": "Scenario A",
+    "target_template": "linux-hardened",
+    "status": "error",
+    "started_at": "2026-10-05T14:00:00Z",
+    "ended_at": "2026-10-05T14:00:12Z",
+    "duration_seconds": 12.0
+  },
+  {
+    "run_id": "run-0002",
+    "scenario_id": "scn-a",
+    "scenario_name": "Scenario A",
+    "target_template": "linux-basic",
+    "status": "failed",
+    "started_at": "2026-10-05T13:00:00Z",
+    "ended_at": "2026-10-05T13:03:20Z",
+    "duration_seconds": 200.0
+  },
+  {
+    "run_id": "run-0001",
+    "scenario_id": "scn-a",
+    "scenario_name": "Scenario A",
+    "target_template": "linux-basic",
+    "status": "passed",
+    "started_at": "2026-10-05T12:00:00Z",
+    "ended_at": "2026-10-05T12:03:00Z",
+    "duration_seconds": 180.0
+  }
+]

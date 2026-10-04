@@ -1,0 +1,63 @@
+{
+  "run_id": "run-0001",
+  "scenario_id": "scn-a",
+  "scenario_name": "Scenario A",
+  "target_template": "linux-basic",
+  "status": "passed",
+  "started_at": "2026-10-05T12:00:00Z",
+  "ended_at": "2026-10-05T12:03:00Z",
+  "duration_seconds": 180.0,
+  "environment_config": {
+    "setting_1": "value_a",
+    "setting_2": "value_x"
+  },
+  "peak_cpu_percent": 38.0,
+  "peak_memory_mb": 410.0,
+  "cleanup_status": "verified",
+  "cleanup_error": null,
+  "killed_by": null,
+  "killed_at": null,
+  "kill_reason": null,
+  "test_cases": [
+    {
+      "test_case_id": "tc-01",
+      "action": "Placeholder action 1",
+      "expected_outcome": "Placeholder expected outcome 1",
+      "actual_outcome": "Placeholder observed outcome 1",
+      "result": "pass",
+      "duration_seconds": 3.0
+    },
+    {
+      "test_case_id": "tc-02",
+      "action": "Placeholder action 2",
+      "expected_outcome": "Placeholder expected outcome 2",
+      "actual_outcome": "Placeholder observed outcome 2",
+      "result": "pass",
+      "duration_seconds": 4.0
+    },
+    {
+      "test_case_id": "tc-03",
+      "action": "Placeholder action 3",
+      "expected_outcome": "Placeholder expected outcome 3",
+      "actual_outcome": "Placeholder observed outcome 3",
+      "result": "pass",
+      "duration_seconds": 5.0
+    },
+    {
+      "test_case_id": "tc-04",
+      "action": "Placeholder action 4",
+      "expected_outcome": "Placeholder expected outcome 4",
+      "actual_outcome": "Placeholder observed outcome 4",
+      "result": "pass",
+      "duration_seconds": 6.0
+    },
+    {
+      "test_case_id": "tc-05",
+      "action": "Placeholder action 5",
+      "expected_outcome": "Placeholder expected outcome 5",
+      "actual_outcome": "Placeholder observed outcome 5",
+      "result": "pass",
+      "duration_seconds": 7.0
+    }
+  ]
+}

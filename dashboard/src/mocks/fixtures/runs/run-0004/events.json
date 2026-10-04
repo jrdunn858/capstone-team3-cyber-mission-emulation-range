@@ -1,0 +1,9 @@
+[
+  {
+    "timestamp": "2026-10-05T14:30:10Z",
+    "run_id": "run-0004",
+    "test_case_id": "tc-01",
+    "action": "event_a",
+    "detail": "Placeholder event detail"
+  }
+]
