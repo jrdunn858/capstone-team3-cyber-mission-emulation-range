@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import Menubar from 'primevue/menubar'
+import Tag from 'primevue/tag'
+
+import { isMockMode } from '@/api/client'
 
 const items = [
   { label: 'Runs', icon: 'pi pi-list', route: '/runs' },
@@ -20,6 +23,9 @@ const items = [
           <span>{{ item.label }}</span>
         </a>
       </RouterLink>
+    </template>
+    <template #end>
+      <Tag v-if="isMockMode" severity="warn" value="Mock data" title="API requests are answered from src/mocks/fixtures" />
     </template>
   </Menubar>
   <main class="page">
