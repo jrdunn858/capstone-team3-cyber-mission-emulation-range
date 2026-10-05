@@ -2,10 +2,75 @@
 
 ## Config Instructions
 
-### how to start Docker Container
+### How to build the docker image
 
-- $ ./build.ps1
+Start Docker Desktop application
 
-### How to stop docker container
+[Docker Link](https://docs.docker.com/desktop/)
 
+$ ./build.ps1
+
+### How to start any number of containers
+
+$ ./scale.ps1
+
+Then, enter the number of containers you want running. This will go through the compose file and create the specified number of containers. If you want to increase the number of containers running, enter the above command again into your terminal with the total number of containers you wish to run. This will not touch any currently running containers.
+
+### Stopping running containers
+
+To reduce the number of running containers, enter the command
+
+$ ./scale.ps1
+
+and reduce the number from the original. This will not touch any other running containers, but will stop the most recently created one. If you wish to stop a specific container, use the command:
+
+$ docker rm -f [CONTAINER NAME HERE]
+
+I recommend using this command over doing this operation through the scale.ps1 script, since scale.ps1 automatically removes the most recently created container(s) or the container(s) with the highest numbered label(s).
+
+### How to stop all running containers and the network
+
+$ ./exit.ps1
+
+You cannot stop the network through any other commands listed in this document other than the exit.ps1 script.
 - $ ./exit.ps1
+
+## Backend API
+
+### Run the backend in Docker (preferred)
+
+The backend has its own image, which the application's Docker Compose file will start
+alongside the frontend. To build and run it on its own, from the repository root:
+
+```bash
+docker build -t ocmer-backend backend
+docker run --rm -p 8000:8000 ocmer-backend
+```
+Open <http://127.0.0.1:8000/docs> for API documentation. 
+
+### Run locally
+
+Requires [uv](https://docs.astral.sh/uv/), which installs the pinned Python version (3.13) and dependencies.
+
+```bash
+cd backend
+uv sync                                   # create .venv and install dependencies
+uv run fastapi dev src/ocmer/api/app.py   # start the API at http://127.0.0.1:8000
+```
+
+Open <http://127.0.0.1:8000/docs> for API documentation. The dashboard API
+ is described in [docs/api/dashboard-api.md](docs/api/dashboard-api.md).
+
+## Dashboard
+
+The operator dashboard is a Vue 3 app (TypeScript, Vite, Vue Router, Pinia and PrimeVue 4)
+in `dashboard/`. It requires Node.js 22.18+ or 24.12+.
+
+```bash
+cd dashboard
+npm install       # install dependencies
+npm run dev       # start the dev server at http://localhost:5173
+npm run build     # type-check and build for production into dashboard/dist
+```
+
+PrimeVue stays on version 4, which is MIT-licensed. Version 5 moved to a commercial license.

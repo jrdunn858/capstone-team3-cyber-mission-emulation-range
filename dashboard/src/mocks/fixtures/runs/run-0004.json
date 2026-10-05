@@ -1,0 +1,47 @@
+{
+  "run_id": "run-0004",
+  "scenario_id": "scn-b",
+  "scenario_name": "Scenario B",
+  "target_template": "linux-basic",
+  "status": "killed",
+  "started_at": "2026-10-05T14:30:00Z",
+  "ended_at": "2026-10-05T14:32:30Z",
+  "duration_seconds": 150.0,
+  "environment_config": {
+    "setting_1": "value_a",
+    "setting_2": "value_y"
+  },
+  "peak_cpu_percent": 35.0,
+  "peak_memory_mb": 380.0,
+  "cleanup_status": "verified",
+  "cleanup_error": null,
+  "killed_by": "operator",
+  "killed_at": "2026-10-05T14:32:20Z",
+  "kill_reason": "Placeholder reason: stopped by operator",
+  "test_cases": [
+    {
+      "test_case_id": "tc-01",
+      "action": "Placeholder action 1",
+      "expected_outcome": "Placeholder expected outcome 1",
+      "actual_outcome": "Placeholder observed outcome 1",
+      "result": "pass",
+      "duration_seconds": 5.0
+    },
+    {
+      "test_case_id": "tc-02",
+      "action": "Placeholder action 2",
+      "expected_outcome": "Placeholder expected outcome 2",
+      "actual_outcome": null,
+      "result": "not_run",
+      "duration_seconds": null
+    },
+    {
+      "test_case_id": "tc-03",
+      "action": "Placeholder action 3",
+      "expected_outcome": "Placeholder expected outcome 3",
+      "actual_outcome": null,
+      "result": "not_run",
+      "duration_seconds": null
+    }
+  ]
+}
