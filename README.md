@@ -69,8 +69,14 @@ in `dashboard/`. It requires Node.js 22.18+ or 24.12+.
 ```bash
 cd dashboard
 npm install       # install dependencies
-npm run dev       # start the dev server at http://localhost:5173
+npm run dev       # start the dev server at http://localhost:5173 using mock data
+npm run dev:api   # start the dev server using the backend at http://localhost:8000
 npm run build     # type-check and build for production into dashboard/dist
 ```
+
+`npm run dev` runs in **mock mode**: API requests are answered from the sample responses in
+`dashboard/src/mocks/fixtures/`, so no backend is needed, and a "Mock data" tag shows in the
+menu bar. `npm run dev:api` sends API requests to the backend instead, so start the backend
+first. Production builds always use the real API and leave out the mock data.
 
 PrimeVue stays on version 4, which is MIT-licensed. Version 5 moved to a commercial license.

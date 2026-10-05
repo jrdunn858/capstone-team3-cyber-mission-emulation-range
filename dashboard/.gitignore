@@ -37,3 +37,9 @@ __screenshots__/
 
 # Vite
 *.timestamp-*-*.mjs
+
+# Vite mode settings for npm run dev and npm run dev:api. They hold no secrets, so commit them
+# even though the repository's root .gitignore ignores .env.* files. Local overrides go in
+# *.local files, which stay ignored.
+!.env.development
+!.env.api
