@@ -1,0 +1,166 @@
+// TypeScript types for the dashboard API contract (task 5.1.4).
+//
+// These describe the JSON the backend sends and receives, so the client (client.ts), the mock
+// API (mock.ts), the stores and the pages all agree on field names and types, and the type
+// check (npm run type-check, also part of npm run build) catches code that uses a field the API
+// doesn't have or forgets that a value can be null.
+//
+// They are written by hand to match the backend's schemas in
+// backend/src/ocmer/api/schemas/runs.py, which are the source of truth; the contract and its
+// decisions are described in docs/api/dashboard-api.md. When the backend schemas change, update
+// these types and the mock fixtures (src/mocks/fixtures) to match.
+//
+// Conventions used by every type:
+// - Timestamps are UTC ISO 8601 strings, for example "2026-10-05T14:02:11Z". They stay strings;
+//   convert them to Date objects only where a page needs to format or compare them.
+// - Durations are in seconds.
+// - A null measurement means it was not recorded, not zero, so pages show "Not recorded".
+//
+// A "run" is one execution of an approved scenario against a target environment: the Testing
+// Center creates the environment from a target template, executes the scenario's test cases,
+// records the results and tears the environment down. It is what the dashboard lists, opens,
+// compares and kills. See the docstring in schemas/runs.py for the full lifecycle.
+
+/**
+ * Where a run is in its lifecycle. Only pending and running runs can be killed.
+ *
+ * - pending: run record created; the environment has not started yet.
+ * - running: the environment is up and test cases are executing.
+ * - passed: at least one test case, and every test case passed.
+ * - failed: a test case failed, errored or did not run, or there were no results.
+ * - killed: stopped early by an operator with the kill switch.
+ * - error: the system failed, for example the environment could not be created.
+ *
+ * A finished run gets the first status that applies, in this order: killed, error, failed,
+ * passed. Missing results never count as success.
+ */
+export type RunStatus = 'pending' | 'running' | 'passed' | 'failed' | 'killed' | 'error'
+
+/**
+ * Result of one test case. A test case that did not complete is never pass.
+ *
+ * - pending: waiting to execute; only appears while the run is pending or running.
+ * - pass / fail: the observed outcome matched / did not match the expected outcome.
+ * - not_run: never executed because the run ended first, for example it was killed.
+ * - error: the test case could not be evaluated.
+ */
+export type TestCaseOutcome = 'pending' | 'pass' | 'fail' | 'not_run' | 'error'
+
+/**
+ * Result of the check that runs after a run's environment is torn down.
+ *
+ * - verified: teardown left no containers, networks or volumes behind.
+ * - failed: resources were still present after teardown (see RunDetail.cleanup_error).
+ */
+export type CleanupStatus = 'verified' | 'failed'
+
+/**
+ * One run as shown in the runs list. Returned as an array, newest first, by
+ * GET /api/runs (client listRuns). RunDetail extends it with everything the detail page shows.
+ */
+export interface RunSummary {
+  /** Unique run ID assigned when the run record is created. */
+  run_id: string
+  /** ID of the scenario this run executed. */
+  scenario_id: string
+  /** Human-readable scenario name, shown in the runs list and run detail header. */
+  scenario_name: string
+  /** Target template the environment was created from, e.g. "linux-basic" (Epic 1 catalog). */
+  target_template: string
+  status: RunStatus
+  /** When the run started; null while it is pending. */
+  started_at: string | null
+  /** When the run ended; null while it is pending or running. */
+  ended_at: string | null
+  /** Seconds from start to end, or to now for a running run; null if not started. */
+  duration_seconds: number | null
+}
+
+/**
+ * Result of one test case from the run's scenario. RunDetail.test_cases lists every test case
+ * in the scenario, in scenario order, from the moment the run is created; ones that haven't
+ * executed yet are pending. Shown in the test case results table on the run detail page.
+ */
+export interface TestCaseResult {
+  /** Stable test case ID from the scenario file; attacker events refer to it. */
+  test_case_id: string
+  /** What the test case does, as written in the scenario file. */
+  action: string
+  /** What should happen, as written in the scenario file. */
+  expected_outcome: string
+  /** What was observed; null if the test case has not run or did not run. */
+  actual_outcome: string | null
+  result: TestCaseOutcome
+  /** How long the test case took; null if it has not run or did not run. */
+  duration_seconds: number | null
+}
+
+/**
+ * One run with everything the run detail page shows. Returned by GET /api/runs/{run_id}
+ * (client getRun). Includes every RunSummary field.
+ */
+export interface RunDetail extends RunSummary {
+  /**
+   * Configuration values the target template was started with for this run, e.g.
+   * { "setting_1": "value_a" }. Two runs of the same template can differ here, which is how
+   * the dashboard shows which environment change broke a test.
+   */
+  environment_config: Record<string, string>
+  /** Highest CPU use during the run, as a percentage; null if not recorded. */
+  peak_cpu_percent: number | null
+  /** Highest memory use during the run, in MB; null if not recorded. */
+  peak_memory_mb: number | null
+  /** Result of the post-teardown check; null until teardown has been verified. */
+  cleanup_status: CleanupStatus | null
+  /** When cleanup failed, what was left behind or why verification failed; otherwise null. */
+  cleanup_error: string | null
+  /** Who used the kill switch; null unless the run was killed. */
+  killed_by: string | null
+  /** When the kill was requested; null unless the run was killed. */
+  killed_at: string | null
+  /** Why the run was killed; null unless the run was killed. */
+  kill_reason: string | null
+  test_cases: TestCaseResult[]
+}
+
+/**
+ * One timestamped attacker action from the run's event log. Returned as an array, oldest first,
+ * by GET /api/runs/{run_id}/events (client listRunEvents), and shown in the event log panel on
+ * the run detail page.
+ */
+export interface AttackerEvent {
+  timestamp: string
+  run_id: string
+  /** Test case the action belongs to, when applicable. */
+  test_case_id: string | null
+  /** Short name of the action. */
+  action: string
+  /** More information about the action, when available. */
+  detail: string | null
+}
+
+/**
+ * Body sent with POST /api/runs/{run_id}/kill (client killRun) when an operator confirms the
+ * kill switch.
+ */
+export interface KillRequest {
+  /** Why the run is being stopped; required, 1 to 500 characters. */
+  reason: string
+  /** Who is stopping it; the backend uses "operator" when omitted, until there are user accounts. */
+  requested_by?: string
+}
+
+/**
+ * Returned by POST /api/runs/{run_id}/kill (client killRun) once the kill request is accepted.
+ * The run's status changes to killed only after the Testing Center has stopped it, so fetch the
+ * run again to see the change.
+ */
+export interface KillResponse {
+  run_id: string
+  /** The run's status when the request was accepted, usually running. */
+  status: RunStatus
+  killed_by: string
+  /** When the kill was requested. */
+  killed_at: string
+  kill_reason: string
+}
