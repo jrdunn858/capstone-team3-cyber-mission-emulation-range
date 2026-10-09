@@ -1,11 +1,15 @@
 services:
   linux-target:
     image: ${TARGET_IMAGE}
+    environment:
+      TARGET_PROFILE: ${TARGET_PROFILE:-baseline}
+      SCENARIO_ID: ${SCENARIO_ID:-default}
+      TARGET_MESSAGE: ${TARGET_MESSAGE:-default}
     networks:
       - ocmer-range
     # Changed this to use an anonymous volume for target data instead of a named volume so each container has it's own pre-configured file system
     volumes:
-      - /target-data
+      - ${TARGET_CONFIG_DIR:-./config/default}:/etc/ocmer/config:ro
 
 networks:
   ocmer-range:

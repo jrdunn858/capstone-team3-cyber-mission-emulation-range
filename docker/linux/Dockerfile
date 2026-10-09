@@ -1,5 +1,8 @@
 # pointing directly at the latest version of linux for reproducibility during the course of the project
-FROM ubuntu:24.04 
+# look into alpine
+FROM ubuntu:24.04
+
+# check hash on download (use @ symbol)
 
 ENV DEBIAN_FRONTEND=noninteractive
 
