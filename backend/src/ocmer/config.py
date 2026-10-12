@@ -12,5 +12,16 @@ class Settings(BaseSettings):
     ollama_model: str = "llama3.2:3b"
     ollama_timeout_seconds: float = Field(default=10.0, gt=0)
 
+    # PostgreSQL connection, set with OCMER_DATABASE_URL. With no password in the
+    #   URL, psycopg falls back to PGPASSWORD or your pgpass.conf file.
+    database_url: str = "postgresql://postgres@localhost:5432/ocmer"
+    # Without a timeout, a connection to a PostgreSQL that isn't running can hang
+    #   for minutes on Windows. "localhost" is tried twice, so the
+    #   longest wait is about double this.
+    database_connect_timeout_seconds: int = Field(default=5, gt=0)
+    # When true, the API creates the database and runs pending migrations as it starts.
+    #   Set OCMER_MIGRATE_ON_STARTUP=false to manage the database by hand instead.
+    migrate_on_startup: bool = True
+
 
 settings = Settings()
