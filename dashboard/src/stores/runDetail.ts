@@ -1,0 +1,131 @@
+// Run detail store (task 5.3.3).
+//
+// Holds the run that the run detail page (5.3.4) is showing, and its attacker events for the
+// event log panel (5.3.7), with the request state around each. Pages call fetchRun() and
+// fetchEvents() and display the state below; they never call the API client themselves.
+//
+//   Pages  ->  this store  ->  API client (src/api/client.ts)  ->  backend API or mock data
+//
+// The run and its events are loaded separately, so a failure loading events doesn't hide the
+// rest of the run detail page.
+
+import { defineStore } from 'pinia'
+import { ref } from 'vue'
+
+import { ApiError, getRun, listRunEvents } from '@/api/client'
+import type { AttackerEvent, RunDetail } from '@/api/types'
+
+// How a Pinia store works: defineStore runs this setup function once, the first time any page
+// calls useRunDetailStore(), and every later call returns that same store. Each ref() below
+// becomes a piece of shared state, and each function becomes an action that changes it. Because
+// the state is reactive, the run detail page updates automatically when an action changes it.
+// Only what the function returns at the end is visible to pages.
+export const useRunDetailStore = defineStore('runDetail', () => {
+  /** The run being shown, or null before it loads, after a failed load or when not found. */
+  const run = ref<RunDetail | null>(null)
+
+  /** True while a fetchRun request is in progress. */
+  const loading = ref(false)
+
+  /** Message for the page to show when the last fetchRun failed for a reason other than 404. */
+  const error = ref<string | null>(null)
+
+  /**
+   * True when the API reported that no run has the requested ID (404), so the page can show
+   * "Run not found" with a link back to the runs list (5.3.4) instead of a general error.
+   */
+  const notFound = ref(false)
+
+  /** The run's attacker events, oldest first. Empty when the run has no events. */
+  const events = ref<AttackerEvent[]>([])
+
+  /** True while a fetchEvents request is in progress. */
+  const eventsLoading = ref(false)
+
+  /** Message for the event log panel to show when the last fetchEvents failed. */
+  const eventsError = ref<string | null>(null)
+
+  /** Increase with each request, so only the latest one updates the store. */
+  let latestRunRequest = 0
+  let latestEventsRequest = 0
+
+  /**
+   * Load one run (GET /api/runs/{runId}) into run.
+   *
+   * Called by the run detail page when it opens (5.3.4), and later on a timer while the run is
+   * active (5.7.1). When runId is a different run from the one shown, the old run and its events
+   * are cleared right away so the page never shows one run's data under another run's ID; when
+   * it is the same run, the current data stays in place until the new data arrives.
+   *
+   * On success, run holds the run and error and notFound are cleared. On a 404, notFound is set.
+   * On any other failure, error holds a message the page can display. In both failure cases run
+   * is cleared. Never throws.
+   */
+  async function fetchRun(runId: string): Promise<void> {
+    // Number this request. If fetchRun is called again before this one finishes (for example
+    // the user opens another run), the newer call gets a higher number and this result is
+    // discarded below.
+    const request = ++latestRunRequest
+    // Opening a different run: clear the old run's data now, before the new run arrives.
+    if (run.value?.run_id !== runId) {
+      run.value = null
+      events.value = []
+      eventsError.value = null
+    }
+    loading.value = true
+    try {
+      // Wait for the API client; it returns the run or throws an ApiError.
+      const result = await getRun(runId)
+      if (request !== latestRunRequest) return
+      run.value = result
+      error.value = null
+      notFound.value = false
+    } catch (caught) {
+      if (request !== latestRunRequest) return
+      run.value = null
+      // A 404 means the ID doesn't exist, which the page shows as "Run not found" rather than
+      // as an error. Any other failure (server down, 5xx) goes into error instead.
+      notFound.value = caught instanceof ApiError && caught.status === 404
+      error.value = notFound.value ? null : errorMessage(caught, 'Something went wrong loading the run.')
+    } finally {
+      // Runs after success or failure. Only the latest request turns loading off.
+      if (request === latestRunRequest) loading.value = false
+    }
+  }
+
+  /**
+   * Load a run's attacker events (GET /api/runs/{runId}/events) into events.
+   *
+   * Called by the run detail page alongside fetchRun, for the event log panel (5.3.7). On
+   * success, events holds the events and eventsError is cleared. On failure, events is cleared
+   * and eventsError holds a message the panel can display; a 404 also sets notFound, since it
+   * means no run has this ID. Never throws.
+   */
+  async function fetchEvents(runId: string): Promise<void> {
+    // Same pattern as fetchRun, with its own request numbers and state, so loading events and
+    // loading the run don't interfere with each other.
+    const request = ++latestEventsRequest
+    eventsLoading.value = true
+    try {
+      const result = await listRunEvents(runId)
+      if (request !== latestEventsRequest) return
+      events.value = result
+      eventsError.value = null
+    } catch (caught) {
+      if (request !== latestEventsRequest) return
+      events.value = []
+      // A 404 here also means the run doesn't exist, so set the same flag fetchRun uses.
+      if (caught instanceof ApiError && caught.status === 404) notFound.value = true
+      eventsError.value = errorMessage(caught, 'Something went wrong loading the events.')
+    } finally {
+      if (request === latestEventsRequest) eventsLoading.value = false
+    }
+  }
+
+  return { run, loading, error, notFound, events, eventsLoading, eventsError, fetchRun, fetchEvents }
+})
+
+/** The message to show for a failed request: the API's message, or a fallback. */
+function errorMessage(caught: unknown, fallback: string): string {
+  return caught instanceof ApiError ? caught.detail : fallback
+}
