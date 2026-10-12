@@ -5,6 +5,8 @@ description = "Offensive Cyber Mission Emulation Range backend."
 requires-python = ">=3.13"
 dependencies = [
     "fastapi[standard]>=0.142.2",
+    "httpx>=0.28.1",
+    "pydantic-settings>=2.15.0",
 ]
 
 [build-system]
