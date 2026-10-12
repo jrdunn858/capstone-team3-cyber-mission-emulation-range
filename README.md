@@ -16,6 +16,8 @@ $ ./scale.ps1
 
 Then, enter the number of containers you want running. This will go through the compose file and create the specified number of containers. If you want to increase the number of containers running, enter the above command again into your terminal with the total number of containers you wish to run. This will not touch any currently running containers.
 
+Copy the .env.example file into both YOUR LOCAL .env and .env.lab files. Each section of the example file is marked accordingly.
+
 ### Stopping running containers
 
 To reduce the number of running containers, enter the command
@@ -80,3 +82,31 @@ menu bar. `npm run dev:api` sends API requests to the backend instead, so start 
 first. Production builds always use the real API and leave out the mock data.
 
 PrimeVue stays on version 4, which is MIT-licensed. Version 5 moved to a commercial license.
+
+## Ollama integration
+
+Install Ollama, then download the model:
+
+```powershell
+ollama pull llama3.2:3b
+```
+
+From the repository root, start the backend:
+
+```powershell
+cd backend
+uv sync --locked
+uv run fastapi dev src/ocmer/api/app.py
+```
+
+Open http://127.0.0.1:8000/api/ollama/status to check the connection.
+A successful check returns:
+
+```json
+{"connected":true,"model":"llama3.2:3b","model_available":true}
+```
+
+The default model is currently llama3.2:3b. Connection settings can be
+changed with the OCMER_OLLAMA_BASE_URL, OCMER_OLLAMA_MODEL, and
+OCMER_OLLAMA_TIMEOUT_SECONDS environment variables. The backend does
+not automatically load these settings from a .env file.
