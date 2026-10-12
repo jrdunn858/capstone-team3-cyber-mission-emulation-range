@@ -16,6 +16,8 @@ $ ./scale.ps1
 
 Then, enter the number of containers you want running. This will go through the compose file and create the specified number of containers. If you want to increase the number of containers running, enter the above command again into your terminal with the total number of containers you wish to run. This will not touch any currently running containers.
 
+Copy the .env.example file into both YOUR LOCAL .env and .env.lab files. Each section of the example file is marked accordingly.
+
 ### Stopping running containers
 
 To reduce the number of running containers, enter the command
