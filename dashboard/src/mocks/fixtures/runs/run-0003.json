@@ -1,7 +1,7 @@
 {
   "run_id": "run-0003",
-  "scenario_id": "scn-a",
-  "scenario_name": "Scenario A",
+  "scenario_id": "scn-c",
+  "scenario_name": "Scenario C",
   "target_template": "linux-hardened",
   "status": "error",
   "started_at": "2026-10-05T14:00:00Z",
