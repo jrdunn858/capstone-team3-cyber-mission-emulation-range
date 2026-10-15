@@ -49,13 +49,17 @@ export const useRunDetailStore = defineStore('runDetail', () => {
   let latestRunRequest = 0
   let latestEventsRequest = 0
 
+  /** The run ID the state above belongs to: the ID passed to the latest fetchRun. */
+  let currentRunId: string | null = null
+
   /**
    * Load one run (GET /api/runs/{runId}) into run.
    *
    * Called by the run detail page when it opens (5.3.4), and later on a timer while the run is
-   * active (5.7.1). When runId is a different run from the one shown, the old run and its events
-   * are cleared right away so the page never shows one run's data under another run's ID; when
-   * it is the same run, the current data stays in place until the new data arrives.
+   * active (5.7.1). When runId is a different run from the last one requested, the old run, its
+   * events and any error or not-found state are cleared right away, so the page never shows one
+   * run's data or error under another run's ID. When it is the same run (a refresh, or Try
+   * again), the current data or error stays in place until the new result arrives.
    *
    * On success, run holds the run and error and notFound are cleared. On a 404, notFound is set.
    * On any other failure, error holds a message the page can display. In both failure cases run
@@ -66,9 +70,14 @@ export const useRunDetailStore = defineStore('runDetail', () => {
     // the user opens another run), the newer call gets a higher number and this result is
     // discarded below.
     const request = ++latestRunRequest
-    // Opening a different run: clear the old run's data now, before the new run arrives.
-    if (run.value?.run_id !== runId) {
+    // Opening a different run: clear everything from the previous run now, before the new run
+    // arrives. This compares with the last requested ID rather than run.run_id, because after a
+    // failed load run is null but its error or not-found state is still showing.
+    if (runId !== currentRunId) {
+      currentRunId = runId
       run.value = null
+      error.value = null
+      notFound.value = false
       events.value = []
       eventsError.value = null
     }
