@@ -10,6 +10,8 @@ compose.override.yaml
 # Runtime / persistent data
 data/*
 !data/.gitkeep
+!data/scenario.schema.json
+!data/scenario.example.json
 *.db
 *.sqlite
 *.sqlite3
@@ -40,3 +42,10 @@ dist/
 # Temporary files
 *.tmp
 *.temp
+
+# Playwright
+/test-results/
+/playwright-report/
+/blob-report/
+/playwright/.cache/
+/playwright/.auth/
