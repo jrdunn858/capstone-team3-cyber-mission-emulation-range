@@ -8,13 +8,12 @@
 import { onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
-import Button from 'primevue/button'
 import Column from 'primevue/column'
 import DataTable, { type DataTableRowClickEvent } from 'primevue/datatable'
-import Message from 'primevue/message'
 import ProgressSpinner from 'primevue/progressspinner'
 
 import type { RunSummary } from '@/api/types'
+import ErrorMessage from '@/components/ErrorMessage.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import { useRunsStore } from '@/stores/runs'
 import { formatDateTime, formatDuration, formatUtc } from '@/utils/format'
@@ -41,18 +40,7 @@ function openRun(event: DataTableRowClickEvent<RunSummary>) {
 
   <!-- Error: the last load failed, and the store has cleared the runs, so there is no table.
        Try again reloads; the message stays until the new request finishes. -->
-  <Message v-if="error" severity="error" icon="pi pi-exclamation-circle">
-    <div class="error-content">
-      <span>{{ error }}</span>
-      <Button
-        label="Try again"
-        size="small"
-        severity="secondary"
-        :loading="loading"
-        @click="store.fetchRuns()"
-      />
-    </div>
-  </Message>
+  <ErrorMessage v-if="error" :message="error" :loading="loading" @retry="store.fetchRuns()" />
 
   <!-- Loading: only while there is nothing to show yet. When runs are already on screen, a
        refresh keeps them in place until the new list arrives, so the table doesn't flash. -->
@@ -111,14 +99,6 @@ function openRun(event: DataTableRowClickEvent<RunSummary>) {
 /* Keep run IDs and start times on one line in narrow windows. */
 .nowrap {
   white-space: nowrap;
-}
-
-/* Error text on the left, Try again on the right (wrapping below it in narrow windows). */
-.error-content {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.75rem 1rem;
 }
 
 .loading {

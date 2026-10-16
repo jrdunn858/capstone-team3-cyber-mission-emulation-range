@@ -9,10 +9,9 @@
 // shows a loading, error or "not found" state instead.
 import { watch } from 'vue'
 import { storeToRefs } from 'pinia'
-import Button from 'primevue/button'
-import Message from 'primevue/message'
 import ProgressSpinner from 'primevue/progressspinner'
 
+import ErrorMessage from '@/components/ErrorMessage.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import { useRunDetailStore } from '@/stores/runDetail'
 import { formatDateTime, formatDuration, formatUtc } from '@/utils/format'
@@ -49,18 +48,7 @@ watch(
        request finishes. -->
   <template v-else-if="error">
     <h1>Run {{ runId }}</h1>
-    <Message severity="error" icon="pi pi-exclamation-circle">
-      <div class="error-content">
-        <span>{{ error }}</span>
-        <Button
-          label="Try again"
-          size="small"
-          severity="secondary"
-          :loading="loading"
-          @click="store.fetchRun(runId)"
-        />
-      </div>
-    </Message>
+    <ErrorMessage :message="error" :loading="loading" @retry="store.fetchRun(runId)" />
   </template>
 
   <!-- Loading: the run hasn't arrived yet. A refresh of the same run keeps it on screen instead. -->
@@ -136,14 +124,6 @@ watch(
 
 .run-fields dd {
   margin: 0;
-}
-
-/* Error text on the left, Try again on the right (wrapping below it in narrow windows). */
-.error-content {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.75rem 1rem;
 }
 
 .loading {
