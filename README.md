@@ -51,12 +51,24 @@ uv run python scripts/create_range.py range-001 --replicas 3
 uv run python scripts/create_range.py range-002 --profile lab --replicas 2
 ```
 
-Containers are created but not started, per the lifecycle contract. Show a
-range's containers and network with:
+Containers are created but not started, per the lifecycle contract. Start a
+created or stopped environment with:
+
+```bash
+uv run python scripts/start_range.py range-001
+```
+
+Show a range's containers and network with:
 
 ```powershell
 docker compose -p ocmer-range-001 ps -a
 docker network inspect ocmer-range-001-network
+```
+
+Show a started range's running containers with:
+
+```powershell
+docker ps --filter label=com.docker.compose.project=ocmer-range-001
 ```
 
 See [Documentation/1.2-API-Interfacing.md](Documentation/1.2-API-Interfacing.md)

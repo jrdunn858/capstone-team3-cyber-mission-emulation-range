@@ -13,7 +13,8 @@ creation by driving Docker Compose from code (no manual docker commands):
   created but not started, matching the contract. The image is built from
   the Linux target template (docker/linux) only when it is missing.
 
-``start``, ``stop`` and ``destroy`` are not implemented yet.
+``start`` is implemented (it starts the range's existing containers with
+``docker start``). ``stop`` and ``destroy`` are not implemented yet.
 """
 
 from __future__ import annotations
@@ -52,6 +53,10 @@ class InvalidRangeError(RangeError):
 
 class DuplicateRangeError(RangeError):
     """A range with the requested range_id already exists."""
+
+
+class RangeNotFoundError(RangeError):
+    """No range exists with the requested range_id."""
 
 
 class RangeOperationError(RangeError):
@@ -141,8 +146,49 @@ class DockerComposeRangeLifecycle:
         }
 
     def start(self, range_id: str) -> dict:
-        """Start a previously created or stopped environment."""
-        raise NotImplementedError("start() is not implemented yet")
+        """Start a previously created or stopped environment.
+
+        Starts every target container belonging to the range's Compose
+        project. Uses ``docker start`` on the existing containers rather
+        than ``docker compose up`` because Compose re-reads the repository
+        ``.env``, whose ``TARGET_NETWORK`` differs from the range's
+        per-range network, and would try to recreate the containers.
+
+        Starting an already-running range is a no-op that returns the same
+        response with an ``already running`` message. Raises
+        ``InvalidRangeError`` for a bad range_id, ``RangeNotFoundError``
+        when the range does not exist, and ``RangeOperationError`` when
+        Docker fails to start a container or any container is not
+        running afterwards.
+        """
+        project = self._project_for_existing_range(range_id)
+        containers = self._list_containers(project)
+        if not containers:
+            raise RangeNotFoundError(f"no range with range_id {range_id!r} exists")
+
+        already_running = all(
+            state == "running" for state in self._list_container_states(project).values()
+        )
+        if not already_running:
+            self._run(["docker", "start", *containers])
+
+        statuses = dict(self._list_container_states(project))
+        not_running = {name: state for name, state in statuses.items() if state != "running"}
+        if not_running:
+            raise RangeOperationError(
+                f"range {range_id!r} failed to start; container states: {statuses}"
+            )
+
+        return {
+            "range_id": range_id,
+            "status": "running",
+            "containers": [{"name": name, "status": "running"} for name in sorted(statuses)],
+            "message": (
+                "Environment is already running."
+                if already_running
+                else "Environment started successfully."
+            ),
+        }
 
     def stop(self, range_id: str) -> dict:
         """Stop an environment while preserving its containers."""
@@ -189,6 +235,35 @@ class DockerComposeRangeLifecycle:
             }
         )
         return env
+
+    def _project_for_existing_range(self, range_id: str) -> str:
+        """Validate range_id and return the Compose project name for it."""
+        if not isinstance(range_id, str) or not _RANGE_ID_PATTERN.fullmatch(range_id):
+            raise InvalidRangeError(
+                "range_id must start with a lowercase letter or digit and contain "
+                f"only lowercase letters, digits, '-' and '_' (got {range_id!r})"
+            )
+        return f"{PROJECT_PREFIX}-{range_id}"
+
+    def _list_container_states(self, project: str) -> dict[str, str]:
+        """Map container name -> Docker state (created, running, exited...) for a project."""
+        result = self._run(
+            [
+                "docker",
+                "ps",
+                "-a",
+                "--filter",
+                f"label=com.docker.compose.project={project}",
+                "--format",
+                "{{.Names}}\t{{.State}}",
+            ]
+        )
+        states: dict[str, str] = {}
+        for line in result.stdout.splitlines():
+            name, _, state = line.partition("\t")
+            if name:
+                states[name] = state
+        return states
 
     def _image_exists(self, image: str) -> bool:
         result = self._run(["docker", "image", "inspect", image], check=False)
