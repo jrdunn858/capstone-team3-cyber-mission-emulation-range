@@ -1,5 +1,61 @@
+"""Target-environment lifecycle service.
 
+Task 1.2.1 defined the ``RangeLifecycle`` contract below. This module also
+provides ``DockerComposeRangeLifecycle``, which implements environment
+creation by driving Docker Compose from code (no manual docker commands):
+
+- Each logical range maps to its own Compose project named
+  ``ocmer-<range_id>``, so the containers and networks of separate ranges
+  never mix and lifecycle operations stay isolated to one range.
+- Each range gets its own internal bridge network named
+  ``ocmer-<range_id>-network``.
+- Creation uses ``docker compose up --no-start`` so target containers are
+  created but not started, matching the contract. The image is built from
+  the Linux target template (docker/linux) only when it is missing.
+
+``start``, ``stop`` and ``destroy`` are not implemented yet.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+from pathlib import Path
 from typing import Protocol
+
+from ocmer.config import settings
+
+COMPOSE_SERVICE = "linux-target"
+"""Service name of the Linux target in compose.yaml."""
+
+PROJECT_PREFIX = "ocmer"
+"""Compose project names are ``<PROJECT_PREFIX>-<range_id>``."""
+
+PROFILE_CONFIG_DIRS = {
+    # profile -> config directory, relative to the repository root
+    "baseline": "default",
+    "default": "default",
+    "lab": "lab",
+}
+
+_RANGE_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+
+
+class RangeError(Exception):
+    """Base class for range lifecycle failures."""
+
+
+class InvalidRangeError(RangeError):
+    """The request was invalid (bad range_id, profile or replica count)."""
+
+
+class DuplicateRangeError(RangeError):
+    """A range with the requested range_id already exists."""
+
+
+class RangeOperationError(RangeError):
+    """A Docker operation required by the lifecycle request failed."""
 
 
 class RangeLifecycle(Protocol):
@@ -25,3 +81,158 @@ class RangeLifecycle(Protocol):
     def destroy(self, range_id: str) -> dict:
         """Remove an environment and its managed resources."""
         ...
+
+
+class DockerComposeRangeLifecycle:
+    """``RangeLifecycle`` implementation backed by Docker Compose.
+
+    Every range is a distinct Compose project (``ocmer-<range_id>``) built
+    from the repository's compose.yaml target template, so ranges are
+    isolated from each other and from any manually started Compose
+    projects such as the plain ``ocmer`` project used by scale.ps1.
+    """
+
+    def __init__(self, compose_file: str | Path | None = None) -> None:
+        self._compose_file = Path(compose_file) if compose_file else Path(settings.compose_file)
+        if not self._compose_file.is_file():
+            raise RangeOperationError(f"Compose file not found: {self._compose_file}")
+        self._repo_root = self._compose_file.parent
+
+    def create(
+        self,
+        range_id: str,
+        profile: str = "baseline",
+        replicas: int = 1,
+    ) -> dict:
+        """Create an environment without starting its targets.
+
+        Builds the target image from the Linux target template if it is
+        missing, then creates ``replicas`` target containers on a dedicated
+        internal network. Raises ``InvalidRangeError`` for a bad range_id,
+        unknown profile or replica count below 1, ``DuplicateRangeError``
+        if the range already exists, and ``RangeOperationError`` when a
+        Docker operation fails.
+        """
+        project = self._validate_new_range(range_id, profile, replicas)
+        network = f"{project}-network"
+        env = self._compose_env(project, profile, network)
+
+        if not self._image_exists(settings.target_image):
+            self._compose(project, env, "build")
+
+        self._compose(
+            project,
+            env,
+            "up",
+            "--no-start",
+            "--scale",
+            f"{COMPOSE_SERVICE}={replicas}",
+        )
+
+        containers = self._list_containers(project)
+        return {
+            "range_id": range_id,
+            "status": "created",
+            "profile": profile,
+            "replicas": replicas,
+            "containers": containers,
+            "network": network,
+            "message": "Environment created successfully. Targets are created but not started.",
+        }
+
+    def start(self, range_id: str) -> dict:
+        """Start a previously created or stopped environment."""
+        raise NotImplementedError("start() is not implemented yet")
+
+    def stop(self, range_id: str) -> dict:
+        """Stop an environment while preserving its containers."""
+        raise NotImplementedError("stop() is not implemented yet")
+
+    def destroy(self, range_id: str) -> dict:
+        """Remove an environment and its managed resources."""
+        raise NotImplementedError("destroy() is not implemented yet")
+
+    def _validate_new_range(self, range_id: str, profile: str, replicas: int) -> str:
+        """Validate the request and return the Compose project name."""
+        if not isinstance(range_id, str) or not _RANGE_ID_PATTERN.fullmatch(range_id):
+            raise InvalidRangeError(
+                "range_id must start with a lowercase letter or digit and contain "
+                f"only lowercase letters, digits, '-' and '_' (got {range_id!r})"
+            )
+        if isinstance(replicas, bool) or not isinstance(replicas, int) or replicas < 1:
+            raise InvalidRangeError(f"replicas must be an integer of at least 1 (got {replicas!r})")
+        if profile not in PROFILE_CONFIG_DIRS:
+            known = ", ".join(sorted(PROFILE_CONFIG_DIRS))
+            raise InvalidRangeError(f"unknown profile {profile!r}; expected one of: {known}")
+
+        config_dir = self._repo_root / "config" / PROFILE_CONFIG_DIRS[profile]
+        if not config_dir.is_dir():
+            raise InvalidRangeError(
+                f"config directory for profile {profile!r} not found: {config_dir}"
+            )
+
+        project = f"{PROJECT_PREFIX}-{range_id}"
+        if self._list_containers(project):
+            raise DuplicateRangeError(f"a range with range_id {range_id!r} already exists")
+        return project
+
+    def _compose_env(self, project: str, profile: str, network: str) -> dict[str, str]:
+        """Environment overrides for compose, keyed to this one range."""
+        env = os.environ.copy()
+        env.update(
+            {
+                "COMPOSE_PROJECT_NAME": project,
+                "TARGET_IMAGE": settings.target_image,
+                "TARGET_NETWORK": network,
+                "TARGET_PROFILE": profile,
+                "TARGET_CONFIG_DIR": f"./config/{PROFILE_CONFIG_DIRS[profile]}",
+            }
+        )
+        return env
+
+    def _image_exists(self, image: str) -> bool:
+        result = self._run(["docker", "image", "inspect", image], check=False)
+        return result.returncode == 0
+
+    def _list_containers(self, project: str) -> list[str]:
+        result = self._run(
+            [
+                "docker",
+                "ps",
+                "-a",
+                "--filter",
+                f"label=com.docker.compose.project={project}",
+                "--format",
+                "{{.Names}}",
+            ]
+        )
+        return sorted(result.stdout.split())
+
+    def _compose(self, project: str, env: dict[str, str], *args: str) -> subprocess.CompletedProcess:
+        cmd = [
+            "docker",
+            "compose",
+            "--project-directory",
+            str(self._repo_root),
+            "-f",
+            str(self._compose_file),
+            "-p",
+            project,
+            *args,
+        ]
+        return self._run(cmd, env=env)
+
+    def _run(
+        self,
+        cmd: list[str],
+        env: dict[str, str] | None = None,
+        check: bool = True,
+    ) -> subprocess.CompletedProcess:
+        try:
+            result = subprocess.run(cmd, capture_output=True, text=True, env=env, check=False)
+        except OSError as exc:
+            raise RangeOperationError(f"failed to run {cmd[0]!r}: {exc}") from exc
+        if check and result.returncode != 0:
+            detail = (result.stderr or result.stdout or "").strip()
+            raise RangeOperationError(f"command failed: {' '.join(cmd)}\n{detail}")
+        return result
