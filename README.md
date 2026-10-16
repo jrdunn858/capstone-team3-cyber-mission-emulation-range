@@ -58,6 +58,12 @@ created or stopped environment with:
 uv run python scripts/start_range.py range-001
 ```
 
+Stop a running environment while preserving its containers for restart with:
+
+```bash
+uv run python scripts/stop_range.py range-001
+```
+
 Show a range's containers and network with:
 
 ```powershell
@@ -69,6 +75,12 @@ Show a started range's running containers with:
 
 ```powershell
 docker ps --filter label=com.docker.compose.project=ocmer-range-001
+```
+
+Show a stopped range's preserved containers with:
+
+```powershell
+docker ps -a --filter label=com.docker.compose.project=ocmer-range-001
 ```
 
 See [Documentation/1.2-API-Interfacing.md](Documentation/1.2-API-Interfacing.md)

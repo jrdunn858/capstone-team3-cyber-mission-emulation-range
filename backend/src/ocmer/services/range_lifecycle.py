@@ -13,8 +13,9 @@ creation by driving Docker Compose from code (no manual docker commands):
   created but not started, matching the contract. The image is built from
   the Linux target template (docker/linux) only when it is missing.
 
-``start`` is implemented (it starts the range's existing containers with
-``docker start``). ``stop`` and ``destroy`` are not implemented yet.
+``start`` and ``stop`` are implemented (both act on the range's existing
+containers with ``docker start`` / ``docker stop``). ``destroy`` is not
+implemented yet.
 """
 
 from __future__ import annotations
@@ -41,6 +42,13 @@ PROFILE_CONFIG_DIRS = {
 }
 
 _RANGE_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+
+_STOPPED_STATES = frozenset({"exited", "created"})
+"""Docker container states that count as stopped for lifecycle purposes.
+
+``created`` is included because a created-but-never-started container is
+already stopped from the range's point of view.
+"""
 
 
 class RangeError(Exception):
@@ -191,8 +199,50 @@ class DockerComposeRangeLifecycle:
         }
 
     def stop(self, range_id: str) -> dict:
-        """Stop an environment while preserving its containers."""
-        raise NotImplementedError("stop() is not implemented yet")
+        """Stop an environment while preserving its containers.
+
+        Stops every running target container of the range's Compose project
+        with ``docker stop``. Containers are preserved (Docker state
+        ``exited``) and the range can be started again with ``start()``;
+        the range's network is left in place. Created-but-never-started
+        containers count as stopped.
+
+        Stopping an already-stopped range is a no-op that returns the same
+        response with an ``already stopped`` message. Raises
+        ``InvalidRangeError`` for a bad range_id, ``RangeNotFoundError``
+        when the range does not exist, and ``RangeOperationError`` when
+        Docker fails to stop a container or any container is still not
+        stopped afterwards.
+        """
+        project = self._project_for_existing_range(range_id)
+        states = dict(self._list_container_states(project))
+        if not states:
+            raise RangeNotFoundError(f"no range with range_id {range_id!r} exists")
+
+        already_stopped = all(state in _STOPPED_STATES for state in states.values())
+        running = sorted(name for name, state in states.items() if state == "running")
+        if running:
+            self._run(["docker", "stop", *running])
+
+        states = dict(self._list_container_states(project))
+        not_stopped = {
+            name: state for name, state in states.items() if state not in _STOPPED_STATES
+        }
+        if not_stopped:
+            raise RangeOperationError(
+                f"range {range_id!r} failed to stop; container states: {states}"
+            )
+
+        return {
+            "range_id": range_id,
+            "status": "stopped",
+            "containers": [{"name": name, "status": "stopped"} for name in sorted(states)],
+            "message": (
+                "Environment is already stopped."
+                if already_stopped
+                else "Environment stopped successfully. Containers are preserved."
+            ),
+        }
 
     def destroy(self, range_id: str) -> dict:
         """Remove an environment and its managed resources."""
