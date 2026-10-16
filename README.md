@@ -71,6 +71,13 @@ with:
 uv run python scripts/destroy_range.py range-001
 ```
 
+Show the active environment and its resources with:
+
+```bash
+uv run python scripts/range_status.py range-001    # one range, full report
+uv run python scripts/range_status.py              # every range, active marked
+```
+
 Show a range's containers and network with:
 
 ```powershell

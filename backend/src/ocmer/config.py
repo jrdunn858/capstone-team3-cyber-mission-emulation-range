@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     # Range lifecycle (environment creation)
     target_image: str = "ocmer-linux-target:latest"
     compose_file: Path = _REPO_ROOT / "compose.yaml"
+    data_dir: Path = _REPO_ROOT / "data"
 
 
 settings = Settings()

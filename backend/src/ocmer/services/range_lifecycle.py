@@ -17,13 +17,21 @@ creation by driving Docker Compose from code (no manual docker commands):
 on the range's existing containers with ``docker start`` / ``docker stop``;
 ``destroy`` force-removes the containers and the range's network with
 ``docker rm`` / ``docker network rm``). The full lifecycle is available.
+
+Task 1.2.4 adds state tracking: every lifecycle operation updates a range
+registry (``data/ranges.json``) recording what Docker cannot (profile,
+replicas, timestamps), and the ``status``/``list`` query methods merge that
+registry with live Docker inspection to report the active environment and
+its resources. Docker remains the source of truth for runtime state.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Protocol
 
@@ -50,6 +58,20 @@ _STOPPED_STATES = frozenset({"exited", "created"})
 ``created`` is included because a created-but-never-started container is
 already stopped from the range's point of view.
 """
+
+
+def _utcnow() -> str:
+    """UTC timestamp for registry entries, ISO 8601 format."""
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _report_state(docker_state: str) -> str:
+    """Map a Docker container state to the status wording used in responses."""
+    if docker_state == "running":
+        return "running"
+    if docker_state == "exited":
+        return "stopped"
+    return docker_state
 
 
 class RangeError(Exception):
@@ -111,6 +133,7 @@ class DockerComposeRangeLifecycle:
         if not self._compose_file.is_file():
             raise RangeOperationError(f"Compose file not found: {self._compose_file}")
         self._repo_root = self._compose_file.parent
+        self._registry_path = Path(settings.data_dir) / "ranges.json"
 
     def create(
         self,
@@ -144,6 +167,7 @@ class DockerComposeRangeLifecycle:
         )
 
         containers = self._list_containers(project)
+        self._record_range(range_id, project=project, profile=profile, replicas=replicas)
         return {
             "range_id": range_id,
             "status": "created",
@@ -187,6 +211,9 @@ class DockerComposeRangeLifecycle:
             raise RangeOperationError(
                 f"range {range_id!r} failed to start; container states: {statuses}"
             )
+
+        if not already_running:
+            self._stamp_range(range_id, "last_started_at")
 
         return {
             "range_id": range_id,
@@ -233,6 +260,9 @@ class DockerComposeRangeLifecycle:
             raise RangeOperationError(
                 f"range {range_id!r} failed to stop; container states: {states}"
             )
+
+        if not already_stopped:
+            self._stamp_range(range_id, "last_stopped_at")
 
         return {
             "range_id": range_id,
@@ -287,6 +317,8 @@ class DockerComposeRangeLifecycle:
                 f"network exists: {self._network_exists(network)}"
             )
 
+        self._remove_range_record(range_id)
+
         return {
             "range_id": range_id,
             "status": "destroyed",
@@ -294,6 +326,158 @@ class DockerComposeRangeLifecycle:
             "removed_network": network,
             "message": "Environment destroyed successfully.",
         }
+
+    def status(self, range_id: str) -> dict:
+        """Report a range's state and resources (task 1.2.4).
+
+        Merges the range registry (profile, replicas, timestamps) with live
+        Docker inspection (container states, network). The overall status is
+        ``running`` when every container runs, ``created`` when all are
+        created but never started, ``stopped`` when all are stopped or
+        created, ``partial`` when states are mixed or resources are missing,
+        and ``missing`` when the range's resources are gone (e.g. removed
+        outside the lifecycle). ``active`` is true only for ``running``
+        ranges. Raises ``InvalidRangeError`` for a bad range_id and
+        ``RangeNotFoundError`` when neither a registry entry nor Docker
+        resources exist for the range_id.
+        """
+        project = self._project_for_existing_range(range_id)
+        entry = self._load_registry().get("ranges", {}).get(range_id)
+        states = dict(self._list_container_states(project))
+        network = f"{project}-network"
+        network_exists = self._network_exists(network)
+
+        if not entry and not states and not network_exists:
+            raise RangeNotFoundError(f"no range with range_id {range_id!r} exists")
+
+        state_values = set(states.values())
+        if state_values == {"running"}:
+            status = "running"
+        elif not state_values:
+            status = "missing" if not network_exists else "partial"
+        elif state_values == {"created"}:
+            status = "created"
+        elif state_values <= _STOPPED_STATES:
+            status = "stopped"
+        else:
+            status = "partial"
+
+        report = {
+            "range_id": range_id,
+            "status": status,
+            "active": status == "running",
+            "profile": entry.get("profile", "unknown") if entry else "unknown",
+            "replicas": entry.get("replicas", len(states)) if entry else len(states),
+            "created_at": entry.get("created_at") if entry else None,
+            "last_started_at": entry.get("last_started_at") if entry else None,
+            "last_stopped_at": entry.get("last_stopped_at") if entry else None,
+            "containers": [
+                {"name": name, "status": _report_state(state)}
+                for name, state in sorted(states.items())
+            ],
+            "network": {"name": network, "exists": network_exists},
+            "message": f"Environment is {status}{' (active)' if status == 'running' else ''}.",
+        }
+        return report
+
+    def list(self) -> dict:
+        """List every known range and which are active (task 1.2.4).
+
+        Combines registry entries with ranges discovered from Docker
+        (containers whose Compose project starts with ``ocmer-``), so ranges
+        created outside the registry are still reported. ``active_ranges``
+        names the ranges whose containers are all running.
+        """
+        registry = self._load_registry().get("ranges", {})
+        range_ids = set(registry) | {
+            project.removeprefix(f"{PROJECT_PREFIX}-") for project in self._discover_projects()
+        }
+
+        ranges = []
+        active_ranges = []
+        for range_id in sorted(range_ids):
+            try:
+                report = self.status(range_id)
+            except RangeError:
+                continue
+            ranges.append(
+                {
+                    "range_id": report["range_id"],
+                    "status": report["status"],
+                    "active": report["active"],
+                    "containers": len(report["containers"]),
+                    "profile": report["profile"],
+                }
+            )
+            if report["active"]:
+                active_ranges.append(report["range_id"])
+
+        return {
+            "ranges": ranges,
+            "active_ranges": active_ranges,
+            "message": f"{len(active_ranges)} of {len(ranges)} range(s) active.",
+        }
+
+    # ------------------------------------------------------------------
+    # Range registry (data/ranges.json)
+    # ------------------------------------------------------------------
+
+    def _load_registry(self) -> dict:
+        """Read the range registry, returning an empty structure if absent."""
+        if not self._registry_path.is_file():
+            return {"ranges": {}}
+        try:
+            registry = json.loads(self._registry_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {"ranges": {}}
+        if not isinstance(registry, dict) or not isinstance(registry.get("ranges"), dict):
+            return {"ranges": {}}
+        return registry
+
+    def _save_registry(self, registry: dict) -> None:
+        """Write the range registry, creating the data directory if needed."""
+        self._registry_path.parent.mkdir(parents=True, exist_ok=True)
+        self._registry_path.write_text(
+            json.dumps(registry, indent=2) + "\n", encoding="utf-8"
+        )
+
+    def _record_range(self, range_id: str, **entry: object) -> None:
+        """Add or replace a range's registry entry (used by create)."""
+        registry = self._load_registry()
+        registry.setdefault("ranges", {})[range_id] = {
+            "range_id": range_id,
+            "created_at": _utcnow(),
+            **entry,
+        }
+        self._save_registry(registry)
+
+    def _stamp_range(self, range_id: str, key: str) -> None:
+        """Set a timestamp field on a range's registry entry (start/stop)."""
+        registry = self._load_registry()
+        entry = registry.get("ranges", {}).get(range_id)
+        if entry is not None:
+            entry[key] = _utcnow()
+            self._save_registry(registry)
+
+    def _remove_range_record(self, range_id: str) -> None:
+        """Delete a range's registry entry (used by destroy)."""
+        registry = self._load_registry()
+        if registry.get("ranges", {}).pop(range_id, None) is not None:
+            self._save_registry(registry)
+
+    def _discover_projects(self) -> set[str]:
+        """Compose projects of range containers known to Docker."""
+        result = self._run(
+            [
+                "docker",
+                "ps",
+                "-a",
+                "--format",
+                "{{.Label \"com.docker.compose.project\"}}",
+            ]
+        )
+        projects = {p for p in result.stdout.split() if p}
+        return {p for p in projects if p.startswith(f"{PROJECT_PREFIX}-")}
 
     def _validate_new_range(self, range_id: str, profile: str, replicas: int) -> str:
         """Validate the request and return the Compose project name."""
