@@ -13,9 +13,10 @@ creation by driving Docker Compose from code (no manual docker commands):
   created but not started, matching the contract. The image is built from
   the Linux target template (docker/linux) only when it is missing.
 
-``start`` and ``stop`` are implemented (both act on the range's existing
-containers with ``docker start`` / ``docker stop``). ``destroy`` is not
-implemented yet.
+``start``, ``stop`` and ``destroy`` are implemented (``start``/``stop`` act
+on the range's existing containers with ``docker start`` / ``docker stop``;
+``destroy`` force-removes the containers and the range's network with
+``docker rm`` / ``docker network rm``). The full lifecycle is available.
 """
 
 from __future__ import annotations
@@ -245,8 +246,54 @@ class DockerComposeRangeLifecycle:
         }
 
     def destroy(self, range_id: str) -> dict:
-        """Remove an environment and its managed resources."""
-        raise NotImplementedError("destroy() is not implemented yet")
+        """Remove an environment and its managed resources.
+
+        Force-removes every target container of the range's Compose project
+        and the range's network, regardless of whether the containers are
+        running, stopped or merely created. Direct ``docker`` commands are
+        used instead of ``docker compose down`` because Compose would resolve
+        the repository ``.env`` (whose ``TARGET_NETWORK`` names a different
+        network) and could remove the wrong network.
+
+        The target image is deliberately **not** removed: it is the shared
+        Linux target template, not a per-range resource, and is reused by
+        other ranges. Destroyed resources cannot be recovered; unlike
+        ``stop``, a destroyed range cannot be started again and must be
+        recreated with ``create()``.
+
+        A range is considered to exist while it has containers or a network;
+        destroying an already-destroyed range raises ``RangeNotFoundError``.
+        Also raises ``InvalidRangeError`` for a bad range_id and
+        ``RangeOperationError`` when Docker fails or resources remain
+        afterwards.
+        """
+        project = self._project_for_existing_range(range_id)
+        network = f"{project}-network"
+        containers = self._list_containers(project)
+        network_exists = self._network_exists(network)
+        if not containers and not network_exists:
+            raise RangeNotFoundError(f"no range with range_id {range_id!r} exists")
+
+        if containers:
+            self._run(["docker", "rm", "-f", *containers])
+        if network_exists:
+            self._run(["docker", "network", "rm", network])
+
+        remaining = self._list_containers(project)
+        if remaining or self._network_exists(network):
+            raise RangeOperationError(
+                f"range {range_id!r} failed to destroy; "
+                f"remaining containers: {remaining or 'none'}, "
+                f"network exists: {self._network_exists(network)}"
+            )
+
+        return {
+            "range_id": range_id,
+            "status": "destroyed",
+            "removed_containers": containers,
+            "removed_network": network,
+            "message": "Environment destroyed successfully.",
+        }
 
     def _validate_new_range(self, range_id: str, profile: str, replicas: int) -> str:
         """Validate the request and return the Compose project name."""
@@ -317,6 +364,10 @@ class DockerComposeRangeLifecycle:
 
     def _image_exists(self, image: str) -> bool:
         result = self._run(["docker", "image", "inspect", image], check=False)
+        return result.returncode == 0
+
+    def _network_exists(self, network: str) -> bool:
+        result = self._run(["docker", "network", "inspect", network], check=False)
         return result.returncode == 0
 
     def _list_containers(self, project: str) -> list[str]:

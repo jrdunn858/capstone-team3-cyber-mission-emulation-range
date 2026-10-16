@@ -64,6 +64,13 @@ Stop a running environment while preserving its containers for restart with:
 uv run python scripts/stop_range.py range-001
 ```
 
+Destroy an environment, removing its containers and network (irreversible),
+with:
+
+```bash
+uv run python scripts/destroy_range.py range-001
+```
+
 Show a range's containers and network with:
 
 ```powershell
