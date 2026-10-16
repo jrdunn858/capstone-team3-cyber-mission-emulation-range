@@ -47,3 +47,7 @@ dist/
 /blob-report/
 /playwright/.cache/
 /playwright/.auth/
+
+
+# Other
+AGENTS.md
