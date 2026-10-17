@@ -10,6 +10,9 @@ export const EMPTY = '—'
 // Medium date and short time in the viewer's own locale and time zone, e.g. "Oct 5, 2026, 10:02 AM".
 const dateTimeFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 
+// Time with seconds and no date, in the viewer's locale and time zone, e.g. "10:02:15 AM".
+const timeFormat = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' })
+
 /** Parse an ISO timestamp, or return null if it is missing or not a valid date. */
 function parse(iso: string | null): Date | null {
   if (iso === null) return null
@@ -25,6 +28,17 @@ export function formatDateTime(iso: string | null): string {
   if (iso === null) return EMPTY
   const date = parse(iso)
   return date ? dateTimeFormat.format(date) : iso
+}
+
+/**
+ * Just the local time of a timestamp, with seconds, e.g. "10:02:15 AM". Used where everything
+ * shown is from the same run, such as the event log (5.3.7), so the date would only repeat.
+ * Returns EMPTY for null, and the original text if it isn't a valid date.
+ */
+export function formatTime(iso: string | null): string {
+  if (iso === null) return EMPTY
+  const date = parse(iso)
+  return date ? timeFormat.format(date) : iso
 }
 
 /**

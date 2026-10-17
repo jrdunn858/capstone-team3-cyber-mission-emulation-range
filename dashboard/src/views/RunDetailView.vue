@@ -1,17 +1,18 @@
 <script setup lang="ts">
 // Run detail page (task 5.3.4): the header for one run, with its status, scenario, target
-// template, start and end time, and duration, followed by its measurements (5.3.6) and test case
-// results (5.3.5). The event log (5.3.7) goes below those, and the kill switch (5.4.2) goes in
-// the title row.
+// template, start and end time, and duration, followed by its measurements (5.3.6), test case
+// results (5.3.5) and event log (5.3.7). The kill switch (5.4.2) goes in the title row.
 //
-// The run comes from the run detail store (5.3.3), which loads it from the API, or from the mock
-// fixtures in mock mode. While it loads, if loading fails, or if no run has this ID, the page
-// shows a loading, error or "not found" state instead.
+// The run and its events come from the run detail store (5.3.3), which loads them from the API,
+// or from the mock fixtures in mock mode. While the run loads, if loading fails, or if no run has
+// this ID, the page shows a loading, error or "not found" state instead. The events load
+// separately, so the event log has its own loading and error states.
 import { watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import ProgressSpinner from 'primevue/progressspinner'
 
 import ErrorMessage from '@/components/ErrorMessage.vue'
+import EventLogPanel from '@/components/EventLogPanel.vue'
 import RunMetricsPanel from '@/components/RunMetricsPanel.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import TestCaseResultsTable from '@/components/TestCaseResultsTable.vue'
@@ -23,16 +24,21 @@ const props = defineProps<{ runId: string }>()
 
 const store = useRunDetailStore()
 // storeToRefs keeps the state reactive when it is pulled out of the store.
-const { run, loading, error, notFound } = storeToRefs(store)
+const { run, loading, error, notFound, events, eventsLoading, eventsError } = storeToRefs(store)
 
-// Load the run when the page opens and whenever the run ID in the URL changes. Vue reuses this
-// page when going from one run straight to another, so loading only when the page opens would
-// keep showing the first run. Durations of running runs are as of this load.
-watch(
-  () => props.runId,
-  (runId) => store.fetchRun(runId),
-  { immediate: true },
-)
+/**
+ * Load the run and its events at the same time. fetchRun goes first because, when the run ID
+ * has changed, it clears the previous run's events before the new ones are requested.
+ */
+function load(runId: string) {
+  store.fetchRun(runId)
+  store.fetchEvents(runId)
+}
+
+// Load when the page opens and whenever the run ID in the URL changes. Vue reuses this page
+// when going from one run straight to another, so loading only when the page opens would keep
+// showing the first run. Durations of running runs are as of this load.
+watch(() => props.runId, load, { immediate: true })
 </script>
 
 <template>
@@ -46,11 +52,11 @@ watch(
     <p>There is no run with the ID <strong>{{ runId }}</strong>.</p>
   </template>
 
-  <!-- Error: the run couldn't be loaded. Try again reloads it; the message stays until the new
-       request finishes. -->
+  <!-- Error: the run couldn't be loaded. Try again reloads the run and its events; the message
+       stays until the new request finishes. -->
   <template v-else-if="error">
     <h1>Run {{ runId }}</h1>
-    <ErrorMessage :message="error" :loading="loading" @retry="store.fetchRun(runId)" />
+    <ErrorMessage :message="error" :loading="loading" @retry="load(runId)" />
   </template>
 
   <!-- Loading: the run hasn't arrived yet. A refresh of the same run keeps it on screen instead. -->
@@ -93,6 +99,12 @@ watch(
     <!-- Right under the header, so a failed cleanup is visible without scrolling. -->
     <RunMetricsPanel :run="run" />
     <TestCaseResultsTable :test-cases="run.test_cases" />
+    <EventLogPanel
+      :events="events"
+      :loading="eventsLoading"
+      :error="eventsError"
+      @retry="store.fetchEvents(runId)"
+    />
   </template>
 </template>
 
