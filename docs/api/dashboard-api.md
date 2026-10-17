@@ -75,16 +75,20 @@ Center has stopped it (target: within 10 seconds); the dashboard polls the run d
 **Attacker events** come from the run's JSON Lines log (4.4). Each event has `timestamp`,
 `run_id`, optional `test_case_id`, `action` and optional `detail`.
 
-## Open questions for the team
+## Questions settled by the scenario schema
 
-These don't change this contract, but they affect the scenario and run tables behind it.
+This contract left two questions open. The scenario schema (2.1.1, `data/scenario.schema.json`)
+answered both, without changing this contract.
 
-- **Does a scenario name its target template?** The backlog (2.1.1) puts the target template
-  inside the scenario. The ERD instead keeps Scenario and Environment separate and combines them
-  in a Test Plan, so one scenario can run against many environments without being copied. The
-  ERD also has no Run entity yet.
-- **Where is the capability under test recorded?** No schema yet records which exploit or tool
-  (and which version) a run evaluated, which comparing runs across exploit versions would need.
+- **Does a scenario name its target template?** Yes, exactly one `target_template`, as in the
+  backlog, rather than the ERD's separate Scenario and Environment joined in a Test Plan. To test
+  a capability on several environments, write one scenario per template, or vary
+  `environment_config`. Every run of a scenario therefore uses the same template.
+- **Where is the capability under test recorded?** In the scenario's `vulnerability` (`id`,
+  `name`, `version`). A run links to its scenario through `scenario_id`, so runs don't repeat
+  these fields. The schema describes `version` as the version of the vulnerability definition or
+  capability under test; comparing runs across exploit versions would need the exploit and its
+  version as their own scenario field.
 
 ## Changing the contract
 
