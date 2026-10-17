@@ -28,20 +28,72 @@ Task 1.2.6 adds failure handling so operations cannot leave the system in an
 undefined state: a failed ``create`` rolls back partially created resources,
 a failed ``start`` returns the range to its stopped state, and ``destroy``
 is best-effort with an actionable report of anything it could not remove.
+
+Task 1.2.7 adds logging: every lifecycle operation, failure, and rollback is
+logged through the ``ocmer.lifecycle`` logger with the environment identifier
+(``range_id``) and operation details in every entry. Call
+``setup_lifecycle_logging()`` to log to the console and to
+``data/lifecycle.log``.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import subprocess
 import time
+from collections.abc import Callable
+from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Protocol
 
 from ocmer.config import settings
+
+logger = logging.getLogger("ocmer.lifecycle")
+
+LOG_FILE_NAME = "lifecycle.log"
+"""Name of the lifecycle log file inside the data directory."""
+
+
+def setup_lifecycle_logging(
+    level: int = logging.INFO,
+    log_file: str | Path | None = None,
+) -> Path | None:
+    """Configure lifecycle logging (task 1.2.7).
+
+    Installs a console handler (stderr, so script JSON output on stdout
+    stays pipeable) and a file handler. The log file defaults to
+    ``<OCMER_DATA_DIR>/lifecycle.log``, which is gitignored runtime data.
+    Returns the log file path, or ``None`` when the file could not be
+    opened (console logging still works). Safe to call more than once per
+    process.
+    """
+    logger.setLevel(level)
+    if not logger.handlers:
+        console = logging.StreamHandler()
+        console.setFormatter(logging.Formatter("%(levelname)s %(message)s"))
+        logger.addHandler(console)
+        logger.propagate = False
+
+    path = Path(log_file) if log_file is not None else Path(settings.data_dir) / LOG_FILE_NAME
+    has_file_handler = any(isinstance(h, logging.FileHandler) for h in logger.handlers)
+    if has_file_handler:
+        return path
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        file_handler = logging.FileHandler(path, encoding="utf-8")
+        file_handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+        logger.addHandler(file_handler)
+    except OSError as exc:
+        with suppress(Exception):
+            logger.warning(
+                "op=logging event=file_handler_failed path=%s error=%s", path, exc
+            )
+        return None
+    return path
 
 COMPOSE_SERVICE = "linux-target"
 """Service name of the Linux target in compose.yaml."""
@@ -163,6 +215,27 @@ class DockerComposeRangeLifecycle:
         self._repo_root = self._compose_file.parent
         self._registry_path = Path(settings.data_dir) / "ranges.json"
 
+    def _log(self, level: int, range_id: str, op: str, event: str, **fields: object) -> None:
+        """Emit a log entry that always carries the environment identifier."""
+        parts = [f"range_id={range_id}", f"op={op}", f"event={event}"]
+        parts += [f"{key}={value}" for key, value in fields.items() if value is not None]
+        logger.log(level, " ".join(parts))
+
+    def _run_logged(self, op: str, range_id: str, operation: Callable[[], dict], **fields: object) -> dict:
+        """Run a lifecycle operation, logging begin/success/failed (task 1.2.7).
+
+        Every entry includes the environment identifier. Failures log the
+        first line of the error (the summary, not the Docker traceback).
+        """
+        self._log(logging.INFO, range_id, op, "begin", **fields)
+        try:
+            result = operation()
+        except RangeError as exc:
+            self._log(logging.ERROR, range_id, op, "failed", error=str(exc).splitlines()[0])
+            raise
+        self._log(logging.INFO, range_id, op, "success", status=result.get("status"))
+        return result
+
     def create(
         self,
         range_id: str,
@@ -178,11 +251,29 @@ class DockerComposeRangeLifecycle:
         if the range already exists, and ``RangeOperationError`` when a
         Docker operation fails.
         """
+        return self._run_logged(
+            "create",
+            range_id,
+            lambda: self._create(range_id, profile=profile, replicas=replicas),
+            profile=profile,
+            replicas=replicas,
+        )
+
+    def _create(
+        self,
+        range_id: str,
+        profile: str = "baseline",
+        replicas: int = 1,
+    ) -> dict:
+        """Implementation of create(); logging is handled by the public method."""
         project = self._validate_new_range(range_id, profile, replicas)
         network = f"{project}-network"
         env = self._compose_env(project, profile, network)
 
         if not self._image_exists(settings.target_image):
+            self._log(
+                logging.INFO, range_id, "create", "building_image", image=settings.target_image
+            )
             self._compose(project, env, "build")
 
         try:
@@ -196,6 +287,15 @@ class DockerComposeRangeLifecycle:
             )
         except RangeOperationError as exc:
             leftovers = self._rollback_failed_create(project, network)
+            self._log(
+                logging.WARNING,
+                range_id,
+                "create",
+                "rolled_back",
+                project=project,
+                network=network,
+                leftovers="; ".join(leftovers) if leftovers else "none",
+            )
             raise RangeOperationError(
                 f"creation of range {range_id!r} failed and was rolled back; "
                 + (
@@ -236,6 +336,10 @@ class DockerComposeRangeLifecycle:
         Docker fails to start a container or any container is not
         running afterwards.
         """
+        return self._run_logged("start", range_id, lambda: self._start(range_id))
+
+    def _start(self, range_id: str) -> dict:
+        """Implementation of start(); logging is handled by the public method."""
         project = self._project_for_existing_range(range_id)
         containers = self._list_containers(project)
         if not containers:
@@ -249,6 +353,14 @@ class DockerComposeRangeLifecycle:
                 self._run(["docker", "start", *containers])
             except RangeOperationError as exc:
                 states = self._rollback_failed_start(project)
+                self._log(
+                    logging.WARNING,
+                    range_id,
+                    "start",
+                    "rolled_back",
+                    project=project,
+                    states="; ".join(f"{n}={s}" for n, s in sorted(states.items())),
+                )
                 raise RangeOperationError(
                     f"startup of range {range_id!r} failed; the range was rolled back "
                     f"to a stopped state (container states: {states}). "
@@ -297,6 +409,10 @@ class DockerComposeRangeLifecycle:
         Docker fails to stop a container or any container is still not
         stopped afterwards.
         """
+        return self._run_logged("stop", range_id, lambda: self._stop(range_id))
+
+    def _stop(self, range_id: str) -> dict:
+        """Implementation of stop(); logging is handled by the public method."""
         project = self._project_for_existing_range(range_id)
         states = dict(self._list_container_states(project))
         if not states:
@@ -352,6 +468,10 @@ class DockerComposeRangeLifecycle:
         ``RangeOperationError`` when Docker fails or resources remain
         afterwards.
         """
+        return self._run_logged("destroy", range_id, lambda: self._destroy(range_id))
+
+    def _destroy(self, range_id: str) -> dict:
+        """Implementation of destroy(); logging is handled by the public method."""
         project = self._project_for_existing_range(range_id)
         network = f"{project}-network"
         containers = self._list_containers(project)

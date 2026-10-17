@@ -24,6 +24,7 @@ import sys
 from ocmer.services.range_lifecycle import (
     DockerComposeRangeLifecycle,
     RangeError,
+    setup_lifecycle_logging,
 )
 
 
@@ -36,6 +37,7 @@ def main() -> int:
     parser.add_argument("--replicas", type=int, default=1, help="number of target containers (default: 1)")
     args = parser.parse_args()
 
+    setup_lifecycle_logging()
     lifecycle = DockerComposeRangeLifecycle()
     try:
         result = lifecycle.create(args.range_id, profile=args.profile, replicas=args.replicas)

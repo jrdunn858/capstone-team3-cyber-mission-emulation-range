@@ -100,6 +100,22 @@ docker ps -a --filter label=com.docker.compose.project=ocmer-range-001
 See [Documentation/1.2-API-Interfacing.md](Documentation/1.2-API-Interfacing.md)
 for the lifecycle contract, naming scheme, and error behavior.
 
+### Lifecycle Logging Information
+
+All lifecycle events made through the above commands and their errors/warnings are logged in data/lifecycle.log
+
+To clear this use the command:
+
+```powershell
+Clear-Content data/lifecycle.log
+```
+
+To remove one entry use:
+
+```powershell
+Remove-Item data/lifecycle.log
+```
+
 ## Backend API
 
 ### Run the backend in Docker (preferred)

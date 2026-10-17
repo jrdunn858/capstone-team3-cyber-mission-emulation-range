@@ -22,6 +22,7 @@ import sys
 from ocmer.services.range_lifecycle import (
     DockerComposeRangeLifecycle,
     RangeError,
+    setup_lifecycle_logging,
 )
 
 
@@ -32,6 +33,7 @@ def main() -> int:
     parser.add_argument("range_id", help="logical range ID, e.g. range-001")
     args = parser.parse_args()
 
+    setup_lifecycle_logging()
     lifecycle = DockerComposeRangeLifecycle()
     try:
         result = lifecycle.stop(args.range_id)
