@@ -17,6 +17,17 @@ operator can stop a pending or running run with the Kill Switch (`killed`); a sy
 ends it with `error`. Running the same scenario again creates a new run. The model docstring
 in `schemas/runs.py` explains this in more detail.
 
+Each run has its own environment: a range in the target environment lifecycle (1.2,
+`services/range_lifecycle.py`) whose `range_id` is the run's `run_id`. Run `run-0007` uses
+Compose project `ocmer-run-0007` and network `ocmer-run-0007-network`, so the lifecycle log,
+the cleanup check (1.4) and the dashboard all name the run the same way. Run IDs therefore
+follow the lifecycle's range ID rule: lowercase letters, digits, `-` and `_`, starting with a
+letter or digit. Killing a run tears its environment down with the lifecycle's `destroy`,
+which force-removes the containers, so the run ends within 5.4.1's 10 seconds; `stop` can
+wait 10 seconds for the targets to shut down. The teardown result becomes the run's cleanup
+fields: `verified` when nothing is left (including a pending run killed before its
+environment was created), or `failed` with `cleanup_error` listing what remains.
+
 ## Endpoints
 
 | Method | Path | Success | Errors | Implemented in |
