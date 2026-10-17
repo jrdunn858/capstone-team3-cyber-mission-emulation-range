@@ -20,6 +20,7 @@ import sys
 from ocmer.services.range_lifecycle import (
     DockerComposeRangeLifecycle,
     RangeError,
+    setup_lifecycle_logging,
 )
 
 
@@ -34,6 +35,7 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    setup_lifecycle_logging()
     lifecycle = DockerComposeRangeLifecycle()
     try:
         result = lifecycle.status(args.range_id) if args.range_id else lifecycle.list()
