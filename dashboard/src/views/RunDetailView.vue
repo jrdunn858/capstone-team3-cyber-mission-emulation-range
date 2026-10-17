@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Run detail page (task 5.3.4): the header for one run, with its status, scenario, target
-// template, start and end time, and duration, followed by the test case results (5.3.5). The
-// measurements (5.3.6) and event log (5.3.7) go below those, and the kill switch (5.4.2) goes in
+// template, start and end time, and duration, followed by its measurements (5.3.6) and test case
+// results (5.3.5). The event log (5.3.7) goes below those, and the kill switch (5.4.2) goes in
 // the title row.
 //
 // The run comes from the run detail store (5.3.3), which loads it from the API, or from the mock
@@ -12,6 +12,7 @@ import { storeToRefs } from 'pinia'
 import ProgressSpinner from 'primevue/progressspinner'
 
 import ErrorMessage from '@/components/ErrorMessage.vue'
+import RunMetricsPanel from '@/components/RunMetricsPanel.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import TestCaseResultsTable from '@/components/TestCaseResultsTable.vue'
 import { useRunDetailStore } from '@/stores/runDetail'
@@ -89,6 +90,8 @@ watch(
       </div>
     </dl>
 
+    <!-- Right under the header, so a failed cleanup is visible without scrolling. -->
+    <RunMetricsPanel :run="run" />
     <TestCaseResultsTable :test-cases="run.test_cases" />
   </template>
 </template>
