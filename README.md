@@ -37,6 +37,69 @@ $ ./exit.ps1
 You cannot stop the network through any other commands listed in this document other than the exit.ps1 script.
 - $ ./exit.ps1
 
+## Range Environments (from code)
+
+Target environments (ranges) can be created programmatically from the Linux
+target template, without running Docker commands by hand. Each range gets its
+own Compose project (`ocmer-<range_id>`) and its own internal network, so
+ranges are isolated from each other and from the manual `scale.ps1` workflow.
+
+From the `backend/` directory (requires [uv](https://docs.astral.sh/uv/)):
+
+```bash
+uv run python scripts/create_range.py range-001 --replicas 3
+uv run python scripts/create_range.py range-002 --profile lab --replicas 2
+```
+
+Containers are created but not started, per the lifecycle contract. Start a
+created or stopped environment with:
+
+```bash
+uv run python scripts/start_range.py range-001
+```
+
+Stop a running environment while preserving its containers for restart with:
+
+```bash
+uv run python scripts/stop_range.py range-001
+```
+
+Destroy an environment, removing its containers and network (irreversible),
+with:
+
+```bash
+uv run python scripts/destroy_range.py range-001
+```
+
+Show the active environment and its resources with:
+
+```bash
+uv run python scripts/range_status.py range-001    # one range, full report
+uv run python scripts/range_status.py              # every range, active marked
+```
+
+Show a range's containers and network with:
+
+```powershell
+docker compose -p ocmer-range-001 ps -a
+docker network inspect ocmer-range-001-network
+```
+
+Show a started range's running containers with:
+
+```powershell
+docker ps --filter label=com.docker.compose.project=ocmer-range-001
+```
+
+Show a stopped range's preserved containers with:
+
+```powershell
+docker ps -a --filter label=com.docker.compose.project=ocmer-range-001
+```
+
+See [Documentation/1.2-API-Interfacing.md](Documentation/1.2-API-Interfacing.md)
+for the lifecycle contract, naming scheme, and error behavior.
+
 ## Backend API
 
 ### Run the backend in Docker (preferred)
