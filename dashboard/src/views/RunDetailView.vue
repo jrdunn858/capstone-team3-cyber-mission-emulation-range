@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Run detail page (task 5.3.4): the header for one run, with its status, scenario, target
 // template, start and end time, and duration, followed by its measurements (5.3.6), test case
-// results (5.3.5) and event log (5.3.7). The kill switch (5.4.2) goes in the title row.
+// results (5.3.5) and event log (5.3.7). The kill switch (5.4.2) is in the title row.
 //
 // The run and its events come from the run detail store (5.3.3), which loads them from the API,
 // or from the mock fixtures in mock mode. While the run loads, if loading fails, or if no run has
@@ -13,6 +13,7 @@ import ProgressSpinner from 'primevue/progressspinner'
 
 import ErrorMessage from '@/components/ErrorMessage.vue'
 import EventLogPanel from '@/components/EventLogPanel.vue'
+import KillSwitchButton from '@/components/KillSwitchButton.vue'
 import RunMetricsPanel from '@/components/RunMetricsPanel.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import TestCaseResultsTable from '@/components/TestCaseResultsTable.vue'
@@ -65,10 +66,12 @@ watch(() => props.runId, load, { immediate: true })
   </div>
 
   <template v-else>
-    <!-- Title row: run ID and status. The kill switch (5.4.2) goes at the right end. -->
+    <!-- Title row: run ID and status, with the kill switch at the right end while the run is
+         active. -->
     <div class="title-row">
       <h1>Run {{ run.run_id }}</h1>
       <StatusBadge :status="run.status" />
+      <KillSwitchButton :run="run" class="kill-switch" />
     </div>
 
     <!-- A run that hasn't started or ended yet shows "—" for those times. Times are in the
@@ -120,6 +123,11 @@ watch(() => props.runId, load, { immediate: true })
   flex-wrap: wrap;
   align-items: center;
   gap: 0.75rem;
+}
+
+/* Push the kill switch to the right end of the title row. */
+.kill-switch {
+  margin-left: auto;
 }
 
 /* Fields side by side, wrapping onto more rows in narrow windows. Styled like the runs table. */
