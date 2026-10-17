@@ -74,6 +74,12 @@ from the scenario file (2.1.2).
 kill record are fields on `RunDetail` rather than nested objects. The only nesting is
 `RunDetail.test_cases`, since a run has many test cases.
 
+**Measurements** use Docker's own numbers (`docker stats`). `peak_cpu_percent` is percent of one
+CPU core, added up across the run's containers at each sample, and the highest total during the
+run, so it can exceed 100: 200 means two full cores. `peak_memory_mb` is the highest combined
+memory use, in MB. Both are 0 or more.
+*Jacob (2.1.4): the run table's 0–100 check on `peak_cpu_percent` should be "0 or more".*
+
 **Missing data is `null`, not `0`.** `peak_cpu_percent`, `peak_memory_mb` and `cleanup_status`
 are null when they were not recorded, so the dashboard can show "Not recorded".
 `killed_by`, `killed_at` and `kill_reason` are null unless the run was killed.

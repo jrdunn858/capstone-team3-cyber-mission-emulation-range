@@ -113,8 +113,19 @@ class RunDetail(RunSummary):
             "template can differ here, which is how the dashboard shows which environment change broke a test."
         )
     )
-    peak_cpu_percent: float | None
-    peak_memory_mb: float | None
+    peak_cpu_percent: float | None = Field(
+        ge=0,
+        description=(
+            "Highest CPU use during the run, as Docker reports it: percent of one CPU core, added up across "
+            "the run's containers, so it can exceed 100. Null if not recorded."
+        ),
+    )
+    peak_memory_mb: float | None = Field(
+        ge=0,
+        description=(
+            "Highest memory use during the run in MB, added up across the run's containers. Null if not recorded."
+        ),
+    )
     cleanup_status: CleanupStatus | None = Field(description="Null until teardown has been verified.")
     cleanup_error: str | None = Field(
         description="When cleanup failed, what was left behind or why verification failed."
