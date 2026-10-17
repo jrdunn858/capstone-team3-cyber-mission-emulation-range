@@ -1,9 +1,9 @@
 # Dashboard API contract (task 5.1.1)
 
 Draft contract between the FastAPI backend and the Vue dashboard. The source of truth is
-`backend/src/ocmer/api/schemas/runs.py`; [`openapi.json`](openapi.json) is generated from it.
-Run the API and open <http://127.0.0.1:8000/docs> to see every endpoint with example
-requests and responses.
+`backend/src/ocmer/api/schemas/runs.py`; [`openapi.json`](openapi.json) is generated from it and
+covers only the dashboard endpoints below. Run the API and open <http://127.0.0.1:8000/docs> to
+see every endpoint in the backend, including these, with example requests and responses.
 
 ## What a run is
 
