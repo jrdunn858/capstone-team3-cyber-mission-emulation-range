@@ -1,8 +1,8 @@
 <script setup lang="ts">
 // Run detail page (task 5.3.4): the header for one run, with its status, scenario, target
-// template, start and end time, and duration. The test case results (5.3.5), measurements
-// (5.3.6) and event log (5.3.7) go below the header, and the kill switch (5.4.2) goes in the
-// title row.
+// template, start and end time, and duration, followed by the test case results (5.3.5). The
+// measurements (5.3.6) and event log (5.3.7) go below those, and the kill switch (5.4.2) goes in
+// the title row.
 //
 // The run comes from the run detail store (5.3.3), which loads it from the API, or from the mock
 // fixtures in mock mode. While it loads, if loading fails, or if no run has this ID, the page
@@ -13,6 +13,7 @@ import ProgressSpinner from 'primevue/progressspinner'
 
 import ErrorMessage from '@/components/ErrorMessage.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
+import TestCaseResultsTable from '@/components/TestCaseResultsTable.vue'
 import { useRunDetailStore } from '@/stores/runDetail'
 import { formatDateTime, formatDuration, formatUtc } from '@/utils/format'
 
@@ -87,6 +88,8 @@ watch(
         <dd>{{ formatDuration(run.duration_seconds) }}</dd>
       </div>
     </dl>
+
+    <TestCaseResultsTable :test-cases="run.test_cases" />
   </template>
 </template>
 
