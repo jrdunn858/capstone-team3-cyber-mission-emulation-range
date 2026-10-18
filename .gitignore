@@ -10,6 +10,8 @@ compose.override.yaml
 # Runtime / persistent data
 data/*
 !data/.gitkeep
+!data/scenario.schema.json
+!data/scenario.example.json
 *.db
 *.sqlite
 *.sqlite3
@@ -47,3 +49,7 @@ dist/
 /blob-report/
 /playwright/.cache/
 /playwright/.auth/
+
+
+# Other
+AGENTS.md

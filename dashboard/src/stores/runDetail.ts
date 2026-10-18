@@ -1,8 +1,9 @@
 // Run detail store (task 5.3.3).
 //
 // Holds the run that the run detail page (5.3.4) is showing, and its attacker events for the
-// event log panel (5.3.7), with the request state around each. Pages call fetchRun() and
-// fetchEvents() and display the state below; they never call the API client themselves.
+// event log panel (5.3.7), with the request state around each, and sends the kill switch's
+// requests (5.4.2). Pages call fetchRun(), fetchEvents() and killRun() and display the state
+// below; they never call the API client themselves.
 //
 //   Pages  ->  this store  ->  API client (src/api/client.ts)  ->  backend API or mock data
 //
@@ -12,7 +13,7 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 
-import { ApiError, getRun, listRunEvents } from '@/api/client'
+import { ApiError, getRun, killRun as requestKill, listRunEvents } from '@/api/client'
 import type { AttackerEvent, RunDetail } from '@/api/types'
 
 // How a Pinia store works: defineStore runs this setup function once, the first time any page
@@ -45,17 +46,34 @@ export const useRunDetailStore = defineStore('runDetail', () => {
   /** Message for the event log panel to show when the last fetchEvents failed. */
   const eventsError = ref<string | null>(null)
 
+  /** True while a killRun request is in progress. */
+  const killing = ref(false)
+
+  /** Message for the kill switch dialog when the last killRun failed (5.4.3), or null. */
+  const killError = ref<string | null>(null)
+
+  /**
+   * True once a kill request for this run has been accepted. The run stays pending or running
+   * until the Testing Center has stopped it, so the kill switch uses this to show "Kill
+   * requested…" instead of offering to kill the run again.
+   */
+  const killRequested = ref(false)
+
   /** Increase with each request, so only the latest one updates the store. */
   let latestRunRequest = 0
   let latestEventsRequest = 0
+
+  /** The run ID the state above belongs to: the ID passed to the latest fetchRun. */
+  let currentRunId: string | null = null
 
   /**
    * Load one run (GET /api/runs/{runId}) into run.
    *
    * Called by the run detail page when it opens (5.3.4), and later on a timer while the run is
-   * active (5.7.1). When runId is a different run from the one shown, the old run and its events
-   * are cleared right away so the page never shows one run's data under another run's ID; when
-   * it is the same run, the current data stays in place until the new data arrives.
+   * active (5.7.1). When runId is a different run from the last one requested, the old run, its
+   * events and any error or not-found state are cleared right away, so the page never shows one
+   * run's data or error under another run's ID. When it is the same run (a refresh, or Try
+   * again), the current data or error stays in place until the new result arrives.
    *
    * On success, run holds the run and error and notFound are cleared. On a 404, notFound is set.
    * On any other failure, error holds a message the page can display. In both failure cases run
@@ -66,11 +84,18 @@ export const useRunDetailStore = defineStore('runDetail', () => {
     // the user opens another run), the newer call gets a higher number and this result is
     // discarded below.
     const request = ++latestRunRequest
-    // Opening a different run: clear the old run's data now, before the new run arrives.
-    if (run.value?.run_id !== runId) {
+    // Opening a different run: clear everything from the previous run now, before the new run
+    // arrives. This compares with the last requested ID rather than run.run_id, because after a
+    // failed load run is null but its error or not-found state is still showing.
+    if (runId !== currentRunId) {
+      currentRunId = runId
       run.value = null
+      error.value = null
+      notFound.value = false
       events.value = []
       eventsError.value = null
+      killError.value = null
+      killRequested.value = false
     }
     loading.value = true
     try {
@@ -122,7 +147,52 @@ export const useRunDetailStore = defineStore('runDetail', () => {
     }
   }
 
-  return { run, loading, error, notFound, events, eventsLoading, eventsError, fetchRun, fetchEvents }
+  /**
+   * Ask the backend to kill a pending or running run (POST /api/runs/{runId}/kill), recording why
+   * and, optionally, who. Called by the kill switch when the operator confirms (5.4.2).
+   *
+   * Returns true when the request was accepted: killRequested is set and the run is reloaded to
+   * pick up its new status. Returns false when it failed, with killError holding the API's
+   * message for the dialog (5.4.3). A 409 (the run already finished) or 404 (it no longer exists)
+   * means the page is out of date, so the run is reloaded to show its real state; other failures,
+   * such as the server being unreachable, leave the page as it is. Never throws.
+   */
+  async function killRun(runId: string, reason: string, requestedBy?: string): Promise<boolean> {
+    killing.value = true
+    killError.value = null
+    let failure: string | null = null
+    let reload = true
+    try {
+      await requestKill(runId, { reason, requested_by: requestedBy })
+    } catch (caught) {
+      failure = errorMessage(caught, 'Something went wrong sending the kill request.')
+      reload = caught instanceof ApiError && (caught.status === 409 || caught.status === 404)
+    } finally {
+      killing.value = false
+    }
+    // Leave the state alone if the operator has opened a different run in the meantime.
+    if (runId !== currentRunId) return failure === null
+    killError.value = failure
+    if (failure === null) killRequested.value = true
+    if (reload) await fetchRun(runId)
+    return failure === null
+  }
+
+  return {
+    run,
+    loading,
+    error,
+    notFound,
+    events,
+    eventsLoading,
+    eventsError,
+    killing,
+    killError,
+    killRequested,
+    fetchRun,
+    fetchEvents,
+    killRun,
+  }
 })
 
 /** The message to show for a failed request: the API's message, or a fallback. */
