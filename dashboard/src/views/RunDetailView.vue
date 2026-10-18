@@ -1,8 +1,165 @@
 <script setup lang="ts">
-defineProps<{ runId: string }>()
+// Run detail page (task 5.3.4): the header for one run, with its status, scenario, target
+// template, start and end time, and duration, followed by its measurements (5.3.6), test case
+// results (5.3.5) and event log (5.3.7). The kill switch (5.4.2) is in the title row.
+//
+// The run and its events come from the run detail store (5.3.3), which loads them from the API,
+// or from the mock fixtures in mock mode. While the run loads, if loading fails, or if no run has
+// this ID, the page shows a loading, error or "not found" state instead. The events load
+// separately, so the event log has its own loading and error states.
+import { watch } from 'vue'
+import { storeToRefs } from 'pinia'
+import ProgressSpinner from 'primevue/progressspinner'
+
+import ErrorMessage from '@/components/ErrorMessage.vue'
+import EventLogPanel from '@/components/EventLogPanel.vue'
+import KillSwitchButton from '@/components/KillSwitchButton.vue'
+import RunMetricsPanel from '@/components/RunMetricsPanel.vue'
+import StatusBadge from '@/components/StatusBadge.vue'
+import TestCaseResultsTable from '@/components/TestCaseResultsTable.vue'
+import { useRunDetailStore } from '@/stores/runDetail'
+import { formatDateTime, formatDuration, formatUtc } from '@/utils/format'
+
+// The run ID from the URL (/runs/:runId), passed in by the router.
+const props = defineProps<{ runId: string }>()
+
+const store = useRunDetailStore()
+// storeToRefs keeps the state reactive when it is pulled out of the store.
+const { run, loading, error, notFound, events, eventsLoading, eventsError } = storeToRefs(store)
+
+/**
+ * Load the run and its events at the same time. fetchRun goes first because, when the run ID
+ * has changed, it clears the previous run's events before the new ones are requested.
+ */
+function load(runId: string) {
+  store.fetchRun(runId)
+  store.fetchEvents(runId)
+}
+
+// Load when the page opens and whenever the run ID in the URL changes. Vue reuses this page
+// when going from one run straight to another, so loading only when the page opens would keep
+// showing the first run. Durations of running runs are as of this load.
+watch(() => props.runId, load, { immediate: true })
 </script>
 
 <template>
-  <h1>Run {{ runId }}</h1>
-  <p>Test-case results, measurements and cleanup status for one run. Built in task 5.3.4.</p>
+  <RouterLink :to="{ name: 'runs' }" class="back-link">
+    <span class="pi pi-arrow-left" aria-hidden="true" /> All runs
+  </RouterLink>
+
+  <!-- Not found: the API says no run has this ID. -->
+  <template v-if="notFound">
+    <h1>Run not found</h1>
+    <p>There is no run with the ID <strong>{{ runId }}</strong>.</p>
+  </template>
+
+  <!-- Error: the run couldn't be loaded. Try again reloads the run and its events; the message
+       stays until the new request finishes. -->
+  <template v-else-if="error">
+    <h1>Run {{ runId }}</h1>
+    <ErrorMessage :message="error" :loading="loading" @retry="load(runId)" />
+  </template>
+
+  <!-- Loading: the run hasn't arrived yet. A refresh of the same run keeps it on screen instead. -->
+  <div v-else-if="!run" class="loading">
+    <ProgressSpinner stroke-width="4" aria-label="Loading run" class="spinner" />
+  </div>
+
+  <template v-else>
+    <!-- Title row: run ID and status, with the kill switch at the right end while the run is
+         active. -->
+    <div class="title-row">
+      <h1>Run {{ run.run_id }}</h1>
+      <StatusBadge :status="run.status" />
+      <KillSwitchButton :run="run" class="kill-switch" />
+    </div>
+
+    <!-- A run that hasn't started or ended yet shows "—" for those times. Times are in the
+         viewer's local time, with the exact UTC time on hover. -->
+    <dl class="run-fields">
+      <div>
+        <dt>Scenario</dt>
+        <dd :title="run.scenario_id">{{ run.scenario_name }}</dd>
+      </div>
+      <div>
+        <dt>Target template</dt>
+        <dd>{{ run.target_template }}</dd>
+      </div>
+      <div>
+        <dt>Started</dt>
+        <dd :title="formatUtc(run.started_at)">{{ formatDateTime(run.started_at) }}</dd>
+      </div>
+      <div>
+        <dt>Ended</dt>
+        <dd :title="formatUtc(run.ended_at)">{{ formatDateTime(run.ended_at) }}</dd>
+      </div>
+      <div>
+        <dt>Duration</dt>
+        <dd>{{ formatDuration(run.duration_seconds) }}</dd>
+      </div>
+    </dl>
+
+    <!-- Right under the header, so a failed cleanup is visible without scrolling. -->
+    <RunMetricsPanel :run="run" />
+    <TestCaseResultsTable :test-cases="run.test_cases" />
+    <EventLogPanel
+      :events="events"
+      :loading="eventsLoading"
+      :error="eventsError"
+      @retry="store.fetchEvents(runId)"
+    />
+  </template>
 </template>
+
+<style scoped>
+.back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+/* Push the kill switch to the right end of the title row. */
+.kill-switch {
+  margin-left: auto;
+}
+
+/* Fields side by side, wrapping onto more rows in narrow windows. Styled like the runs table. */
+.run-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+  gap: 1rem 2rem;
+  margin: 0;
+  padding: 1rem 1.25rem;
+  background: var(--p-content-background);
+  border: 1px solid var(--p-content-border-color);
+  border-radius: var(--p-content-border-radius);
+}
+
+.run-fields dt {
+  font-size: 0.875rem;
+  color: var(--p-text-muted-color);
+  margin-bottom: 0.25rem;
+}
+
+.run-fields dd {
+  margin: 0;
+}
+
+.loading {
+  display: flex;
+  justify-content: center;
+  padding: 3rem 0;
+}
+
+.spinner {
+  width: 2.5rem;
+  height: 2.5rem;
+}
+</style>

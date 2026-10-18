@@ -1,4 +1,8 @@
-"""Write the API's OpenAPI schema to docs/api/openapi.json for contract review.
+"""Write the dashboard API's OpenAPI schema to docs/api/openapi.json for contract review.
+
+The file covers only the dashboard endpoints (the /api/runs router), so it changes only when the
+dashboard contract does. Every endpoint, including other parts of the backend, is listed at
+/docs when the API is running.
 
 Run from backend/: uv run python -m ocmer.api.openapi_export
 """
@@ -6,13 +10,20 @@ Run from backend/: uv run python -m ocmer.api.openapi_export
 import json
 from pathlib import Path
 
+from fastapi import FastAPI
+
 from ocmer.api.app import app
+from ocmer.api.routes import runs
 
 SCHEMA_PATH = Path(__file__).resolve().parents[4] / "docs" / "api" / "openapi.json"
 
 
 def render() -> str:
-    return json.dumps(app.openapi(), indent=2) + "\n"
+    # A separate app holding only the dashboard router, with the main app's title and version, so
+    # routers that other tasks add to the main app don't change this file.
+    contract = FastAPI(title=app.title, description=app.description, version=app.version)
+    contract.include_router(runs.router)
+    return json.dumps(contract.openapi(), indent=2) + "\n"
 
 
 def main() -> None:
