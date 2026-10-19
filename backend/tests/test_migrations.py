@@ -97,7 +97,13 @@ def test_app_startup_builds_the_empty_database(empty_database_url, monkeypatch):
 
 def test_app_startup_fails_fast_when_postgres_is_down(monkeypatch):
     # Nothing listens on port 1, so the connection is refused straight away.
-    monkeypatch.setattr(app_module.settings, "database_url", "postgresql://postgres@127.0.0.1:1/ocmer")
+    # The timeout is set here too: some firewalls drop the packets instead of
+    # refusing them, which would otherwise hang this test for minutes.
+    monkeypatch.setattr(
+        app_module.settings,
+        "database_url",
+        "postgresql://postgres@127.0.0.1:1/ocmer?connect_timeout=5",
+    )
     monkeypatch.setattr(app_module.settings, "migrate_on_startup", True)
     with pytest.raises(psycopg.OperationalError):
         with TestClient(app_module.app):

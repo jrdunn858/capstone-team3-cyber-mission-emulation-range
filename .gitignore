@@ -10,8 +10,10 @@ compose.override.yaml
 # Runtime / persistent data
 data/*
 !data/.gitkeep
+!data/storagePlan.md
 !data/scenario.schema.json
 !data/scenario.example.json
+!data/scenario_schema_spec.txt
 *.db
 *.sqlite
 *.sqlite3
