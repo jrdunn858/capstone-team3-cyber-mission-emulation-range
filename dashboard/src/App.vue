@@ -47,4 +47,26 @@ body {
 .page {
   padding: 1rem 1.5rem;
 }
+
+/* Links in pages use the theme's green: a darker shade in light mode so the text is easy to
+   read on white, and the theme's primary green in dark mode. */
+:root {
+  --link-color: var(--p-primary-700);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --link-color: var(--p-primary-color);
+  }
+}
+
+/* :where() gives this rule the lowest priority, so PrimeVue components keep their own link styles. */
+:where(.page) a {
+  color: var(--link-color);
+  text-decoration: none;
+}
+
+:where(.page) a:hover {
+  text-decoration: underline;
+}
 </style>
