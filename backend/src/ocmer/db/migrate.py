@@ -21,14 +21,18 @@ MIGRATION_LOCK_ID = 7_352_001
 def find_migrations() -> list[tuple[str, Path]]:
     """Return (version, path) for every migration file, sorted by version."""
     found = []
+
     for path in sorted(MIGRATIONS_DIR.glob("*.sql")):
         match = MIGRATION_NAME.match(path.name)
         if match is None:
             raise ValueError(f"Migration file {path.name} should be named like 0001_short_name.sql")
         found.append((match.group(1), path))
+
     versions = [version for version, _ in found]
+
     if len(versions) != len(set(versions)):
         raise ValueError(f"Two migration files share a number in {MIGRATIONS_DIR}")
+    
     return found
 
 
@@ -57,11 +61,14 @@ def run_migrations(conn: psycopg.Connection) -> list[str]:
             with conn.transaction():
                 try:
                     conn.execute(path.read_text(encoding="utf-8"))
+
                 except psycopg.Error as exc:
                     raise RuntimeError(f"Migration {path.name} failed: {exc}") from exc
+                
                 conn.execute(
                     "INSERT INTO ocmer.schema_migrations (version, name) VALUES (%s, %s)",
                     (version, path.name),
                 )
             applied_now.append(path.name)
+            
     return applied_now
