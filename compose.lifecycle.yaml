@@ -1,0 +1,11 @@
+# Added on top of compose.yaml by the range lifecycle (backend/src/ocmer/services/range_lifecycle.py),
+# never on its own. The manual workflow (scale.ps1, exit.ps1) uses compose.yaml alone and keeps
+# its config mount.
+#
+# The lifecycle copies each profile's config into the targets itself (docker cp) instead of
+# mounting it, because a file mount requested from inside a container (the backend, with the
+# host's Docker socket) is looked up in Docker's own file system, such as Docker Desktop's VM,
+# and comes up empty there. !reset removes the mount that compose.yaml defines.
+services:
+  linux-target:
+    volumes: !reset []
