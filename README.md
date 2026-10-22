@@ -118,20 +118,59 @@ Remove-Item data/lifecycle.log
 
 ## Backend API
 
-### Run the backend in Docker (preferred)
+### Run the backend (preferred)
 
-The backend has its own image, which the application's Docker Compose file will start
-alongside the frontend. To build and run it on its own, from the repository root:
+With Docker Desktop running, from the repository root:
 
-```bash
-docker build -t ocmer-backend backend
-docker run --rm -p 8000:8000 ocmer-backend
+```powershell
+./run-backend.ps1            # build and start; API docs at http://127.0.0.1:8000/docs
+docker stop ocmer-backend    # stop it
 ```
-Open <http://127.0.0.1:8000/docs> for API documentation. 
 
-### Run locally
+The script builds the images it needs and starts the backend in Docker with access to this
+computer's Docker, so the range lifecycle (1.2) can create and manage target environments
+("Docker outside of Docker": they appear in `docker ps` here). Options: `-ApiOnly` (no Docker
+access), `-Port 8001`, `-Foreground` (logs in this terminal) and `-NoBuild`.
 
-Requires [uv](https://docs.astral.sh/uv/), which installs the pinned Python version (3.13) and dependencies.
+The API is published on `127.0.0.1` only. With Docker access, the backend can control every
+container on this computer, and the API has no sign-in yet.
+
+#### Without the script
+
+The same thing by hand, from the repository root (run `./build.ps1` once first for the target
+image):
+
+```powershell
+docker build -t ocmer-backend backend
+docker run --rm --name ocmer-backend -p 127.0.0.1:8000:8000 `
+  -v /var/run/docker.sock:/var/run/docker.sock `
+  -v "${PWD}:/repo:ro" -v "${PWD}/data:/repo/data" `
+  -e OCMER_COMPOSE_FILE=/repo/compose.yaml -e OCMER_DATA_DIR=/repo/data `
+  -e OCMER_OLLAMA_BASE_URL=http://host.docker.internal:11434 `
+  ocmer-backend
+```
+
+The socket gives the container this computer's Docker, the `/repo` mounts let the lifecycle find
+`compose.yaml` and share its registry and log with `backend/scripts`, and the Ollama URL points
+at Ollama on this computer. For the API only, leave out the three `-v` options and the
+`OCMER_COMPOSE_FILE` and `OCMER_DATA_DIR` settings.
+
+#### Troubleshooting
+
+- **"can't be used by a non-root user" in the log:** the Docker socket's group isn't allowed to
+  write to it. Use a Docker socket proxy rather than running the backend as root.
+- **Running a command as the backend's user** (plain `docker exec` runs as root and would hide
+  permission problems):
+
+  ```bash
+  docker exec ocmer-backend docker-entrypoint.sh docker ps
+  ```
+
+### Run locally (without Docker)
+
+Requires [uv](https://docs.astral.sh/uv/), which installs the pinned Python version (3.13) and
+dependencies. If Windows blocks `uvicorn.exe` (Smart App Control), use `./run-backend.ps1`
+instead.
 
 ```bash
 cd backend

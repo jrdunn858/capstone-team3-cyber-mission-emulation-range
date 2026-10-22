@@ -12,6 +12,11 @@ creation by driving Docker Compose from code (no manual docker commands):
 - Creation uses ``docker compose up --no-start`` so target containers are
   created but not started, matching the contract. The image is built from
   the Linux target template (docker/linux) only when it is missing.
+- The profile's config is copied into each target with ``docker cp``
+  before it starts, rather than mounted. ``compose.lifecycle.yaml`` removes
+  ``compose.yaml``'s config mount for lifecycle commands, because a mount
+  requested from inside a container (the backend, using the host's Docker
+  socket) is looked up in Docker's own file system and comes up empty.
 
 ``start``, ``stop`` and ``destroy`` are implemented (``start``/``stop`` act
 on the range's existing containers with ``docker start`` / ``docker stop``;
@@ -42,7 +47,9 @@ import json
 import logging
 import os
 import re
+import shutil
 import subprocess
+import tempfile
 import time
 from collections.abc import Callable
 from contextlib import suppress
@@ -97,6 +104,12 @@ def setup_lifecycle_logging(
 
 COMPOSE_SERVICE = "linux-target"
 """Service name of the Linux target in compose.yaml."""
+
+LIFECYCLE_COMPOSE_OVERRIDE = "compose.lifecycle.yaml"
+"""Compose file added on top of compose.yaml for lifecycle commands, next to it.
+
+It removes compose.yaml's config mount; ``create`` copies the config in instead.
+"""
 
 PROJECT_PREFIX = "ocmer"
 """Compose project names are ``<PROJECT_PREFIX>-<range_id>``."""
@@ -213,6 +226,9 @@ class DockerComposeRangeLifecycle:
         if not self._compose_file.is_file():
             raise RangeOperationError(f"Compose file not found: {self._compose_file}")
         self._repo_root = self._compose_file.parent
+        self._compose_override = self._repo_root / LIFECYCLE_COMPOSE_OVERRIDE
+        if not self._compose_override.is_file():
+            raise RangeOperationError(f"Compose file not found: {self._compose_override}")
         self._registry_path = Path(settings.data_dir) / "ranges.json"
 
     def _log(self, level: int, range_id: str, op: str, event: str, **fields: object) -> None:
@@ -246,7 +262,8 @@ class DockerComposeRangeLifecycle:
 
         Builds the target image from the Linux target template if it is
         missing, then creates ``replicas`` target containers on a dedicated
-        internal network. Raises ``InvalidRangeError`` for a bad range_id,
+        internal network and copies the profile's config into each of them.
+        Raises ``InvalidRangeError`` for a bad range_id,
         unknown profile or replica count below 1, ``DuplicateRangeError``
         if the range already exists, and ``RangeOperationError`` when a
         Docker operation fails.
@@ -285,6 +302,8 @@ class DockerComposeRangeLifecycle:
                 "--scale",
                 f"{COMPOSE_SERVICE}={replicas}",
             )
+            # Inside the try, so a failed copy is rolled back like a failed creation.
+            self._copy_profile_config(profile, self._list_containers(project))
         except RangeOperationError as exc:
             leftovers = self._rollback_failed_create(project, network)
             self._log(
@@ -705,10 +724,32 @@ class DockerComposeRangeLifecycle:
                 "TARGET_IMAGE": settings.target_image,
                 "TARGET_NETWORK": network,
                 "TARGET_PROFILE": profile,
+                # compose.yaml still reads this, although compose.lifecycle.yaml removes the
+                # mount that uses it; the config is copied in by _copy_profile_config instead.
                 "TARGET_CONFIG_DIR": f"./config/{PROFILE_CONFIG_DIRS[profile]}",
             }
         )
         return env
+
+    def _copy_profile_config(self, profile: str, containers: list[str]) -> None:
+        """Copy the profile's config files into each target's /etc/ocmer/config.
+
+        Runs after ``up --no-start`` and before the targets start. ``docker cp``
+        reads the files where this code runs and sends them to Docker, so it
+        works from the host and from inside the backend container alike, unlike
+        a file mount.
+        """
+        config_dir = self._repo_root / "config" / PROFILE_CONFIG_DIRS[profile]
+        try:
+            with tempfile.TemporaryDirectory() as staging:
+                # docker cp needs the destination's parent folder to exist, and the target
+                # image has no /etc/ocmer, so stage the files as ocmer/config/ and copy that
+                # whole folder into /etc.
+                shutil.copytree(config_dir, Path(staging) / "ocmer" / "config")
+                for container in containers:
+                    self._run(["docker", "cp", str(Path(staging) / "ocmer"), f"{container}:/etc/"])
+        except OSError as exc:
+            raise RangeOperationError(f"could not stage the config in {config_dir}: {exc}") from exc
 
     def _project_for_existing_range(self, range_id: str) -> str:
         """Validate range_id and return the Compose project name for it."""
@@ -849,6 +890,9 @@ class DockerComposeRangeLifecycle:
             str(self._repo_root),
             "-f",
             str(self._compose_file),
+            # Removes compose.yaml's config mount; see LIFECYCLE_COMPOSE_OVERRIDE.
+            "-f",
+            str(self._compose_override),
             "-p",
             project,
             *args,
