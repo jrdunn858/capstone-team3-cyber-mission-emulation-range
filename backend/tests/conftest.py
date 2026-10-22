@@ -4,6 +4,7 @@ from pathlib import Path
 import psycopg
 import pytest
 from psycopg import sql
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 from ocmer.config import settings
 from ocmer.db.setup import prepare_database, with_timeout
@@ -17,6 +18,7 @@ def drop_database(name):
         conn.execute(sql.SQL('DROP DATABASE IF EXISTS {} WITH (FORCE)').format(sql.Identifier(name)))
 
 
+@pytest.fixture(scope='session')
 def postgres_available():
     try:
         with psycopg.connect(MAINTENANCE_URL) as conn:
@@ -26,15 +28,20 @@ def postgres_available():
         return False
 
 
-@pytest.fixture(scope='session')
+@pytest.fixture
 def empty_database_url(postgres_available, request):
+    """The URL of the `ocmer` database, dropped before and after each test.
+
+    PostgreSQL is skipped when it isn't running. The fixture starts each test
+    from a clean slate: `ocmer` is dropped first, so tests that need a database
+    create it themselves with `prepare_database()`. It's dropped again on
+    teardown so tests never share state.
+    """
     if not postgres_available:
         request.skip_test('PostgreSQL is not running; skipping database tests')
     name = conninfo_to_dict(settings.database_url)['dbname']
     drop_database(name)
-    url = make_conninfo(settings.database_url, dbname=name)
-    prepare_database(url)
-    yield url
+    yield make_conninfo(settings.database_url, dbname=name)
     drop_database(name)
 
 
