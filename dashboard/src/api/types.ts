@@ -106,9 +106,13 @@ export interface RunDetail extends RunSummary {
    * the dashboard shows which environment change broke a test.
    */
   environment_config: Record<string, string>
-  /** Highest CPU use during the run, as a percentage; null if not recorded. */
+  /**
+   * Highest CPU use during the run, as Docker reports it: percent of one CPU core, added up
+   * across the run's containers, so it can exceed 100 (200 means two full cores). Null if not
+   * recorded.
+   */
   peak_cpu_percent: number | null
-  /** Highest memory use during the run, in MB; null if not recorded. */
+  /** Highest memory use during the run in MB, added up across the run's containers; null if not recorded. */
   peak_memory_mb: number | null
   /** Result of the post-teardown check; null until teardown has been verified. */
   cleanup_status: CleanupStatus | null

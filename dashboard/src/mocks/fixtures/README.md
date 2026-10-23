@@ -34,4 +34,5 @@ Together the six runs cover every run status the StatusBadge shows (5.2.4).
 Keep them consistent with the contract: field names and enum values from
 `backend/src/ocmer/api/schemas/runs.py`, each `runs.json` entry matching its detail file,
 `duration_seconds` equal to `ended_at` minus `started_at`, and no `pending` test cases on a
-finished run.
+finished run. A scenario names one target template (scenario schema, 2.1.1), so every run of
+the same `scenario_id` uses the same `target_template`.

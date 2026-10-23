@@ -14,7 +14,7 @@
   "peak_cpu_percent": 41.0,
   "peak_memory_mb": null,
   "cleanup_status": "failed",
-  "cleanup_error": "Placeholder: container ocmer-run-0002-target-1 and network ocmer-run-0002-net were still present after teardown",
+  "cleanup_error": "Placeholder: container ocmer-run-0002-linux-target-1 and network ocmer-run-0002-network were still present after teardown",
   "killed_by": null,
   "killed_at": null,
   "kill_reason": null,

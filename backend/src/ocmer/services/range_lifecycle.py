@@ -1,0 +1,915 @@
+"""Target-environment lifecycle service.
+
+Task 1.2.1 defined the ``RangeLifecycle`` contract below. This module also
+provides ``DockerComposeRangeLifecycle``, which implements environment
+creation by driving Docker Compose from code (no manual docker commands):
+
+- Each logical range maps to its own Compose project named
+  ``ocmer-<range_id>``, so the containers and networks of separate ranges
+  never mix and lifecycle operations stay isolated to one range.
+- Each range gets its own internal bridge network named
+  ``ocmer-<range_id>-network``.
+- Creation uses ``docker compose up --no-start`` so target containers are
+  created but not started, matching the contract. The image is built from
+  the Linux target template (docker/linux) only when it is missing.
+- The profile's config is copied into each target with ``docker cp``
+  before it starts, rather than mounted. ``compose.lifecycle.yaml`` removes
+  ``compose.yaml``'s config mount for lifecycle commands, because a mount
+  requested from inside a container (the backend, using the host's Docker
+  socket) is looked up in Docker's own file system and comes up empty.
+
+``start``, ``stop`` and ``destroy`` are implemented (``start``/``stop`` act
+on the range's existing containers with ``docker start`` / ``docker stop``;
+``destroy`` force-removes the containers and the range's network with
+``docker rm`` / ``docker network rm``). The full lifecycle is available.
+
+Task 1.2.4 adds state tracking: every lifecycle operation updates a range
+registry (``data/ranges.json``) recording what Docker cannot (profile,
+replicas, timestamps), and the ``status``/``list`` query methods merge that
+registry with live Docker inspection to report the active environment and
+its resources. Docker remains the source of truth for runtime state.
+
+Task 1.2.6 adds failure handling so operations cannot leave the system in an
+undefined state: a failed ``create`` rolls back partially created resources,
+a failed ``start`` returns the range to its stopped state, and ``destroy``
+is best-effort with an actionable report of anything it could not remove.
+
+Task 1.2.7 adds logging: every lifecycle operation, failure, and rollback is
+logged through the ``ocmer.lifecycle`` logger with the environment identifier
+(``range_id``) and operation details in every entry. Call
+``setup_lifecycle_logging()`` to log to the console and to
+``data/lifecycle.log``.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+from collections.abc import Callable
+from contextlib import suppress
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Protocol
+
+from ocmer.config import settings
+
+logger = logging.getLogger("ocmer.lifecycle")
+
+LOG_FILE_NAME = "lifecycle.log"
+"""Name of the lifecycle log file inside the data directory."""
+
+
+def setup_lifecycle_logging(
+    level: int = logging.INFO,
+    log_file: str | Path | None = None,
+) -> Path | None:
+    """Configure lifecycle logging (task 1.2.7).
+
+    Installs a console handler (stderr, so script JSON output on stdout
+    stays pipeable) and a file handler. The log file defaults to
+    ``<OCMER_DATA_DIR>/lifecycle.log``, which is gitignored runtime data.
+    Returns the log file path, or ``None`` when the file could not be
+    opened (console logging still works). Safe to call more than once per
+    process.
+    """
+    logger.setLevel(level)
+    if not logger.handlers:
+        console = logging.StreamHandler()
+        console.setFormatter(logging.Formatter("%(levelname)s %(message)s"))
+        logger.addHandler(console)
+        logger.propagate = False
+
+    path = Path(log_file) if log_file is not None else Path(settings.data_dir) / LOG_FILE_NAME
+    has_file_handler = any(isinstance(h, logging.FileHandler) for h in logger.handlers)
+    if has_file_handler:
+        return path
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        file_handler = logging.FileHandler(path, encoding="utf-8")
+        file_handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+        logger.addHandler(file_handler)
+    except OSError as exc:
+        with suppress(Exception):
+            logger.warning(
+                "op=logging event=file_handler_failed path=%s error=%s", path, exc
+            )
+        return None
+    return path
+
+COMPOSE_SERVICE = "linux-target"
+"""Service name of the Linux target in compose.yaml."""
+
+LIFECYCLE_COMPOSE_OVERRIDE = "compose.lifecycle.yaml"
+"""Compose file added on top of compose.yaml for lifecycle commands, next to it.
+
+It removes compose.yaml's config mount; ``create`` copies the config in instead.
+"""
+
+PROJECT_PREFIX = "ocmer"
+"""Compose project names are ``<PROJECT_PREFIX>-<range_id>``."""
+
+PROFILE_CONFIG_DIRS = {
+    # profile -> config directory, relative to the repository root
+    "baseline": "default",
+    "default": "default",
+    "lab": "lab",
+}
+
+_RANGE_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+
+_STOPPED_STATES = frozenset({"exited", "created"})
+"""Docker container states that count as stopped for lifecycle purposes.
+
+``created`` is included because a created-but-never-started container is
+already stopped from the range's point of view.
+"""
+
+
+_ROLLBACK_ATTEMPTS = 3
+"""Removal attempts per resource during a failed-create rollback."""
+
+_ROLLBACK_RETRY_SECONDS = 1.0
+"""Delay between rollback attempts; compose can hold failed resources in a
+transient ``marked for removal`` state right after an error."""
+
+
+def _utcnow() -> str:
+    """UTC timestamp for registry entries, ISO 8601 format."""
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _report_state(docker_state: str) -> str:
+    """Map a Docker container state to the status wording used in responses."""
+    if docker_state == "running":
+        return "running"
+    if docker_state == "exited":
+        return "stopped"
+    return docker_state
+
+
+def _failure_hint(detail: str) -> str:
+    """Best-effort actionable hint for common Docker failure causes."""
+    lowered = detail.lower()
+    if "could not be found" in lowered and "wsl" in lowered:
+        return " Hint: the Docker daemon appears to be unreachable; is Docker Desktop running?"
+    if "pull access denied" in lowered or "unable to find image" in lowered or "manifest unknown" in lowered:
+        return " Hint: the target image is missing; build it with ./build.ps1 (or fix OCMER_TARGET_IMAGE)."
+    if "network not found" in lowered:
+        return " Hint: the range's network was removed outside the lifecycle; destroy and recreate the range."
+    if "active endpoints" in lowered or "has active endpoints" in lowered:
+        return " Hint: something outside the range is still attached to its network; disconnect it first."
+    return ""
+
+
+class RangeError(Exception):
+    """Base class for range lifecycle failures."""
+
+
+class InvalidRangeError(RangeError):
+    """The request was invalid (bad range_id, profile or replica count)."""
+
+
+class DuplicateRangeError(RangeError):
+    """A range with the requested range_id already exists."""
+
+
+class RangeNotFoundError(RangeError):
+    """No range exists with the requested range_id."""
+
+
+class RangeOperationError(RangeError):
+    """A Docker operation required by the lifecycle request failed."""
+
+
+class RangeLifecycle(Protocol):
+    """Interface for managing target environment lifecycles."""
+
+    def create(
+        self,
+        range_id: str,
+        profile: str = "baseline",
+        replicas: int = 1,
+    ) -> dict:
+        """Create an environment without starting its targets."""
+        ...
+
+    def start(self, range_id: str) -> dict:
+        """Start a previously created or stopped environment."""
+        ...
+
+    def stop(self, range_id: str) -> dict:
+        """Stop an environment while preserving its containers."""
+        ...
+
+    def destroy(self, range_id: str) -> dict:
+        """Remove an environment and its managed resources."""
+        ...
+
+
+class DockerComposeRangeLifecycle:
+    """``RangeLifecycle`` implementation backed by Docker Compose.
+
+    Every range is a distinct Compose project (``ocmer-<range_id>``) built
+    from the repository's compose.yaml target template, so ranges are
+    isolated from each other and from any manually started Compose
+    projects such as the plain ``ocmer`` project used by scale.ps1.
+    """
+
+    def __init__(self, compose_file: str | Path | None = None) -> None:
+        self._compose_file = Path(compose_file) if compose_file else Path(settings.compose_file)
+        if not self._compose_file.is_file():
+            raise RangeOperationError(f"Compose file not found: {self._compose_file}")
+        self._repo_root = self._compose_file.parent
+        self._compose_override = self._repo_root / LIFECYCLE_COMPOSE_OVERRIDE
+        if not self._compose_override.is_file():
+            raise RangeOperationError(f"Compose file not found: {self._compose_override}")
+        self._registry_path = Path(settings.data_dir) / "ranges.json"
+
+    def _log(self, level: int, range_id: str, op: str, event: str, **fields: object) -> None:
+        """Emit a log entry that always carries the environment identifier."""
+        parts = [f"range_id={range_id}", f"op={op}", f"event={event}"]
+        parts += [f"{key}={value}" for key, value in fields.items() if value is not None]
+        logger.log(level, " ".join(parts))
+
+    def _run_logged(self, op: str, range_id: str, operation: Callable[[], dict], **fields: object) -> dict:
+        """Run a lifecycle operation, logging begin/success/failed (task 1.2.7).
+
+        Every entry includes the environment identifier. Failures log the
+        first line of the error (the summary, not the Docker traceback).
+        """
+        self._log(logging.INFO, range_id, op, "begin", **fields)
+        try:
+            result = operation()
+        except RangeError as exc:
+            self._log(logging.ERROR, range_id, op, "failed", error=str(exc).splitlines()[0])
+            raise
+        self._log(logging.INFO, range_id, op, "success", status=result.get("status"))
+        return result
+
+    def create(
+        self,
+        range_id: str,
+        profile: str = "baseline",
+        replicas: int = 1,
+    ) -> dict:
+        """Create an environment without starting its targets.
+
+        Builds the target image from the Linux target template if it is
+        missing, then creates ``replicas`` target containers on a dedicated
+        internal network and copies the profile's config into each of them.
+        Raises ``InvalidRangeError`` for a bad range_id,
+        unknown profile or replica count below 1, ``DuplicateRangeError``
+        if the range already exists, and ``RangeOperationError`` when a
+        Docker operation fails.
+        """
+        return self._run_logged(
+            "create",
+            range_id,
+            lambda: self._create(range_id, profile=profile, replicas=replicas),
+            profile=profile,
+            replicas=replicas,
+        )
+
+    def _create(
+        self,
+        range_id: str,
+        profile: str = "baseline",
+        replicas: int = 1,
+    ) -> dict:
+        """Implementation of create(); logging is handled by the public method."""
+        project = self._validate_new_range(range_id, profile, replicas)
+        network = f"{project}-network"
+        env = self._compose_env(project, profile, network)
+
+        if not self._image_exists(settings.target_image):
+            self._log(
+                logging.INFO, range_id, "create", "building_image", image=settings.target_image
+            )
+            self._compose(project, env, "build")
+
+        try:
+            self._compose(
+                project,
+                env,
+                "up",
+                "--no-start",
+                "--scale",
+                f"{COMPOSE_SERVICE}={replicas}",
+            )
+            # Inside the try, so a failed copy is rolled back like a failed creation.
+            self._copy_profile_config(profile, self._list_containers(project))
+        except RangeOperationError as exc:
+            leftovers = self._rollback_failed_create(project, network)
+            self._log(
+                logging.WARNING,
+                range_id,
+                "create",
+                "rolled_back",
+                project=project,
+                network=network,
+                leftovers="; ".join(leftovers) if leftovers else "none",
+            )
+            raise RangeOperationError(
+                f"creation of range {range_id!r} failed and was rolled back; "
+                + (
+                    "no resources were left behind."
+                    if not leftovers
+                    else f"resources that could not be removed: {', '.join(leftovers)}."
+                )
+                + " Fix the cause and retry creation."
+                + _failure_hint(str(exc))
+                + f" Original failure:\n{exc}"
+            ) from exc
+
+        containers = self._list_containers(project)
+        self._record_range(range_id, project=project, profile=profile, replicas=replicas)
+        return {
+            "range_id": range_id,
+            "status": "created",
+            "profile": profile,
+            "replicas": replicas,
+            "containers": containers,
+            "network": network,
+            "message": "Environment created successfully. Targets are created but not started.",
+        }
+
+    def start(self, range_id: str) -> dict:
+        """Start a previously created or stopped environment.
+
+        Starts every target container belonging to the range's Compose
+        project. Uses ``docker start`` on the existing containers rather
+        than ``docker compose up`` because Compose re-reads the repository
+        ``.env``, whose ``TARGET_NETWORK`` differs from the range's
+        per-range network, and would try to recreate the containers.
+
+        Starting an already-running range is a no-op that returns the same
+        response with an ``already running`` message. Raises
+        ``InvalidRangeError`` for a bad range_id, ``RangeNotFoundError``
+        when the range does not exist, and ``RangeOperationError`` when
+        Docker fails to start a container or any container is not
+        running afterwards.
+        """
+        return self._run_logged("start", range_id, lambda: self._start(range_id))
+
+    def _start(self, range_id: str) -> dict:
+        """Implementation of start(); logging is handled by the public method."""
+        project = self._project_for_existing_range(range_id)
+        containers = self._list_containers(project)
+        if not containers:
+            raise RangeNotFoundError(f"no range with range_id {range_id!r} exists")
+
+        already_running = all(
+            state == "running" for state in self._list_container_states(project).values()
+        )
+        if not already_running:
+            try:
+                self._run(["docker", "start", *containers])
+            except RangeOperationError as exc:
+                states = self._rollback_failed_start(project)
+                self._log(
+                    logging.WARNING,
+                    range_id,
+                    "start",
+                    "rolled_back",
+                    project=project,
+                    states="; ".join(f"{n}={s}" for n, s in sorted(states.items())),
+                )
+                raise RangeOperationError(
+                    f"startup of range {range_id!r} failed; the range was rolled back "
+                    f"to a stopped state (container states: {states}). "
+                    "Fix the cause and retry with start."
+                    + _failure_hint(str(exc))
+                    + f" Original failure:\n{exc}"
+                ) from exc
+
+        statuses = dict(self._list_container_states(project))
+        not_running = {name: state for name, state in statuses.items() if state != "running"}
+        if not_running:
+            raise RangeOperationError(
+                f"range {range_id!r} failed to start; container states: {statuses}. "
+                "Containers that exit immediately are a target-image problem, not a "
+                "lifecycle problem; inspect a container's logs with "
+                f"docker logs {next(iter(not_running))}."
+            )
+
+        if not already_running:
+            self._stamp_range(range_id, "last_started_at")
+
+        return {
+            "range_id": range_id,
+            "status": "running",
+            "containers": [{"name": name, "status": "running"} for name in sorted(statuses)],
+            "message": (
+                "Environment is already running."
+                if already_running
+                else "Environment started successfully."
+            ),
+        }
+
+    def stop(self, range_id: str) -> dict:
+        """Stop an environment while preserving its containers.
+
+        Stops every running target container of the range's Compose project
+        with ``docker stop``. Containers are preserved (Docker state
+        ``exited``) and the range can be started again with ``start()``;
+        the range's network is left in place. Created-but-never-started
+        containers count as stopped.
+
+        Stopping an already-stopped range is a no-op that returns the same
+        response with an ``already stopped`` message. Raises
+        ``InvalidRangeError`` for a bad range_id, ``RangeNotFoundError``
+        when the range does not exist, and ``RangeOperationError`` when
+        Docker fails to stop a container or any container is still not
+        stopped afterwards.
+        """
+        return self._run_logged("stop", range_id, lambda: self._stop(range_id))
+
+    def _stop(self, range_id: str) -> dict:
+        """Implementation of stop(); logging is handled by the public method."""
+        project = self._project_for_existing_range(range_id)
+        states = dict(self._list_container_states(project))
+        if not states:
+            raise RangeNotFoundError(f"no range with range_id {range_id!r} exists")
+
+        already_stopped = all(state in _STOPPED_STATES for state in states.values())
+        running = sorted(name for name, state in states.items() if state == "running")
+        if running:
+            self._run(["docker", "stop", *running])
+
+        states = dict(self._list_container_states(project))
+        not_stopped = {
+            name: state for name, state in states.items() if state not in _STOPPED_STATES
+        }
+        if not_stopped:
+            raise RangeOperationError(
+                f"range {range_id!r} failed to stop; container states: {states}"
+            )
+
+        if not already_stopped:
+            self._stamp_range(range_id, "last_stopped_at")
+
+        return {
+            "range_id": range_id,
+            "status": "stopped",
+            "containers": [{"name": name, "status": "stopped"} for name in sorted(states)],
+            "message": (
+                "Environment is already stopped."
+                if already_stopped
+                else "Environment stopped successfully. Containers are preserved."
+            ),
+        }
+
+    def destroy(self, range_id: str) -> dict:
+        """Remove an environment and its managed resources.
+
+        Force-removes every target container of the range's Compose project
+        and the range's network, regardless of whether the containers are
+        running, stopped or merely created. Direct ``docker`` commands are
+        used instead of ``docker compose down`` because Compose would resolve
+        the repository ``.env`` (whose ``TARGET_NETWORK`` names a different
+        network) and could remove the wrong network.
+
+        The target image is deliberately **not** removed: it is the shared
+        Linux target template, not a per-range resource, and is reused by
+        other ranges. Destroyed resources cannot be recovered; unlike
+        ``stop``, a destroyed range cannot be started again and must be
+        recreated with ``create()``.
+
+        A range is considered to exist while it has containers or a network;
+        destroying an already-destroyed range raises ``RangeNotFoundError``.
+        Also raises ``InvalidRangeError`` for a bad range_id and
+        ``RangeOperationError`` when Docker fails or resources remain
+        afterwards.
+        """
+        return self._run_logged("destroy", range_id, lambda: self._destroy(range_id))
+
+    def _destroy(self, range_id: str) -> dict:
+        """Implementation of destroy(); logging is handled by the public method."""
+        project = self._project_for_existing_range(range_id)
+        network = f"{project}-network"
+        containers = self._list_containers(project)
+        network_exists = self._network_exists(network)
+        if not containers and not network_exists:
+            raise RangeNotFoundError(f"no range with range_id {range_id!r} exists")
+
+        failures: list[str] = []
+        if containers:
+            try:
+                self._run(["docker", "rm", "-f", *containers])
+            except RangeOperationError as exc:
+                failures.append(str(exc))
+        if network_exists:
+            try:
+                self._run(["docker", "network", "rm", network])
+            except RangeOperationError as exc:
+                failures.append(str(exc))
+
+        remaining = self._list_containers(project)
+        network_remaining = self._network_exists(network)
+        if remaining or network_remaining:
+            fixes = []
+            if remaining:
+                fixes.append(f"docker rm -f {' '.join(remaining)}")
+            if network_remaining:
+                fixes.append(f"docker network rm {network}")
+            raise RangeOperationError(
+                f"destruction of range {range_id!r} was incomplete. "
+                + (f"Remaining containers: {remaining}. " if remaining else "")
+                + (f"Network {network!r} still exists. " if network_remaining else "")
+                + "Run destroy again after resolving the cause, or remove the "
+                "remaining resources manually:\n  "
+                + "\n  ".join(fixes)
+                + _failure_hint("\n".join(failures))
+                + ("\nUnderlying failures:\n" + "\n".join(failures) if failures else "")
+            )
+
+        self._remove_range_record(range_id)
+
+        return {
+            "range_id": range_id,
+            "status": "destroyed",
+            "removed_containers": containers,
+            "removed_network": network,
+            "message": "Environment destroyed successfully.",
+        }
+
+    def status(self, range_id: str) -> dict:
+        """Report a range's state and resources (task 1.2.4).
+
+        Merges the range registry (profile, replicas, timestamps) with live
+        Docker inspection (container states, network). The overall status is
+        ``running`` when every container runs, ``created`` when all are
+        created but never started, ``stopped`` when all are stopped or
+        created, ``partial`` when states are mixed or resources are missing,
+        and ``missing`` when the range's resources are gone (e.g. removed
+        outside the lifecycle). ``active`` is true only for ``running``
+        ranges. Raises ``InvalidRangeError`` for a bad range_id and
+        ``RangeNotFoundError`` when neither a registry entry nor Docker
+        resources exist for the range_id.
+        """
+        project = self._project_for_existing_range(range_id)
+        entry = self._load_registry().get("ranges", {}).get(range_id)
+        states = dict(self._list_container_states(project))
+        network = f"{project}-network"
+        network_exists = self._network_exists(network)
+
+        if not entry and not states and not network_exists:
+            raise RangeNotFoundError(f"no range with range_id {range_id!r} exists")
+
+        state_values = set(states.values())
+        if state_values == {"running"}:
+            status = "running"
+        elif not state_values:
+            status = "missing" if not network_exists else "partial"
+        elif state_values == {"created"}:
+            status = "created"
+        elif state_values <= _STOPPED_STATES:
+            status = "stopped"
+        else:
+            status = "partial"
+
+        report = {
+            "range_id": range_id,
+            "status": status,
+            "active": status == "running",
+            "profile": entry.get("profile", "unknown") if entry else "unknown",
+            "replicas": entry.get("replicas", len(states)) if entry else len(states),
+            "created_at": entry.get("created_at") if entry else None,
+            "last_started_at": entry.get("last_started_at") if entry else None,
+            "last_stopped_at": entry.get("last_stopped_at") if entry else None,
+            "containers": [
+                {"name": name, "status": _report_state(state)}
+                for name, state in sorted(states.items())
+            ],
+            "network": {"name": network, "exists": network_exists},
+            "message": f"Environment is {status}{' (active)' if status == 'running' else ''}.",
+        }
+        return report
+
+    def list(self) -> dict:
+        """List every known range and which are active (task 1.2.4).
+
+        Combines registry entries with ranges discovered from Docker
+        (containers whose Compose project starts with ``ocmer-``), so ranges
+        created outside the registry are still reported. ``active_ranges``
+        names the ranges whose containers are all running.
+        """
+        registry = self._load_registry().get("ranges", {})
+        range_ids = set(registry) | {
+            project.removeprefix(f"{PROJECT_PREFIX}-") for project in self._discover_projects()
+        }
+
+        ranges = []
+        active_ranges = []
+        for range_id in sorted(range_ids):
+            try:
+                report = self.status(range_id)
+            except RangeError:
+                continue
+            ranges.append(
+                {
+                    "range_id": report["range_id"],
+                    "status": report["status"],
+                    "active": report["active"],
+                    "containers": len(report["containers"]),
+                    "profile": report["profile"],
+                }
+            )
+            if report["active"]:
+                active_ranges.append(report["range_id"])
+
+        return {
+            "ranges": ranges,
+            "active_ranges": active_ranges,
+            "message": f"{len(active_ranges)} of {len(ranges)} range(s) active.",
+        }
+
+    # ------------------------------------------------------------------
+    # Range registry (data/ranges.json)
+    # ------------------------------------------------------------------
+
+    def _load_registry(self) -> dict:
+        """Read the range registry, returning an empty structure if absent."""
+        if not self._registry_path.is_file():
+            return {"ranges": {}}
+        try:
+            registry = json.loads(self._registry_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {"ranges": {}}
+        if not isinstance(registry, dict) or not isinstance(registry.get("ranges"), dict):
+            return {"ranges": {}}
+        return registry
+
+    def _save_registry(self, registry: dict) -> None:
+        """Write the range registry, creating the data directory if needed."""
+        self._registry_path.parent.mkdir(parents=True, exist_ok=True)
+        self._registry_path.write_text(
+            json.dumps(registry, indent=2) + "\n", encoding="utf-8"
+        )
+
+    def _record_range(self, range_id: str, **entry: object) -> None:
+        """Add or replace a range's registry entry (used by create)."""
+        registry = self._load_registry()
+        registry.setdefault("ranges", {})[range_id] = {
+            "range_id": range_id,
+            "created_at": _utcnow(),
+            **entry,
+        }
+        self._save_registry(registry)
+
+    def _stamp_range(self, range_id: str, key: str) -> None:
+        """Set a timestamp field on a range's registry entry (start/stop)."""
+        registry = self._load_registry()
+        entry = registry.get("ranges", {}).get(range_id)
+        if entry is not None:
+            entry[key] = _utcnow()
+            self._save_registry(registry)
+
+    def _remove_range_record(self, range_id: str) -> None:
+        """Delete a range's registry entry (used by destroy)."""
+        registry = self._load_registry()
+        if registry.get("ranges", {}).pop(range_id, None) is not None:
+            self._save_registry(registry)
+
+    def _discover_projects(self) -> set[str]:
+        """Compose projects of range containers known to Docker."""
+        result = self._run(
+            [
+                "docker",
+                "ps",
+                "-a",
+                "--format",
+                "{{.Label \"com.docker.compose.project\"}}",
+            ]
+        )
+        projects = {p for p in result.stdout.split() if p}
+        return {p for p in projects if p.startswith(f"{PROJECT_PREFIX}-")}
+
+    def _validate_new_range(self, range_id: str, profile: str, replicas: int) -> str:
+        """Validate the request and return the Compose project name."""
+        if not isinstance(range_id, str) or not _RANGE_ID_PATTERN.fullmatch(range_id):
+            raise InvalidRangeError(
+                "range_id must start with a lowercase letter or digit and contain "
+                f"only lowercase letters, digits, '-' and '_' (got {range_id!r})"
+            )
+        if isinstance(replicas, bool) or not isinstance(replicas, int) or replicas < 1:
+            raise InvalidRangeError(f"replicas must be an integer of at least 1 (got {replicas!r})")
+        if profile not in PROFILE_CONFIG_DIRS:
+            known = ", ".join(sorted(PROFILE_CONFIG_DIRS))
+            raise InvalidRangeError(f"unknown profile {profile!r}; expected one of: {known}")
+
+        config_dir = self._repo_root / "config" / PROFILE_CONFIG_DIRS[profile]
+        if not config_dir.is_dir():
+            raise InvalidRangeError(
+                f"config directory for profile {profile!r} not found: {config_dir}"
+            )
+
+        project = f"{PROJECT_PREFIX}-{range_id}"
+        if self._list_containers(project):
+            raise DuplicateRangeError(f"a range with range_id {range_id!r} already exists")
+        return project
+
+    def _compose_env(self, project: str, profile: str, network: str) -> dict[str, str]:
+        """Environment overrides for compose, keyed to this one range."""
+        env = os.environ.copy()
+        env.update(
+            {
+                "COMPOSE_PROJECT_NAME": project,
+                "TARGET_IMAGE": settings.target_image,
+                "TARGET_NETWORK": network,
+                "TARGET_PROFILE": profile,
+                # compose.yaml still reads this, although compose.lifecycle.yaml removes the
+                # mount that uses it; the config is copied in by _copy_profile_config instead.
+                "TARGET_CONFIG_DIR": f"./config/{PROFILE_CONFIG_DIRS[profile]}",
+            }
+        )
+        return env
+
+    def _copy_profile_config(self, profile: str, containers: list[str]) -> None:
+        """Copy the profile's config files into each target's /etc/ocmer/config.
+
+        Runs after ``up --no-start`` and before the targets start. ``docker cp``
+        reads the files where this code runs and sends them to Docker, so it
+        works from the host and from inside the backend container alike, unlike
+        a file mount.
+        """
+        config_dir = self._repo_root / "config" / PROFILE_CONFIG_DIRS[profile]
+        try:
+            with tempfile.TemporaryDirectory() as staging:
+                # docker cp needs the destination's parent folder to exist, and the target
+                # image has no /etc/ocmer, so stage the files as ocmer/config/ and copy that
+                # whole folder into /etc.
+                shutil.copytree(config_dir, Path(staging) / "ocmer" / "config")
+                for container in containers:
+                    self._run(["docker", "cp", str(Path(staging) / "ocmer"), f"{container}:/etc/"])
+        except OSError as exc:
+            raise RangeOperationError(f"could not stage the config in {config_dir}: {exc}") from exc
+
+    def _project_for_existing_range(self, range_id: str) -> str:
+        """Validate range_id and return the Compose project name for it."""
+        if not isinstance(range_id, str) or not _RANGE_ID_PATTERN.fullmatch(range_id):
+            raise InvalidRangeError(
+                "range_id must start with a lowercase letter or digit and contain "
+                f"only lowercase letters, digits, '-' and '_' (got {range_id!r})"
+            )
+        return f"{PROJECT_PREFIX}-{range_id}"
+
+    def _list_container_states(self, project: str) -> dict[str, str]:
+        """Map container name -> Docker state (created, running, exited...) for a project."""
+        result = self._run(
+            [
+                "docker",
+                "ps",
+                "-a",
+                "--filter",
+                f"label=com.docker.compose.project={project}",
+                "--format",
+                "{{.Names}}\t{{.State}}",
+            ]
+        )
+        states: dict[str, str] = {}
+        for line in result.stdout.splitlines():
+            name, _, state = line.partition("\t")
+            if name:
+                states[name] = state
+        return states
+
+    def _image_exists(self, image: str) -> bool:
+        result = self._run(["docker", "image", "inspect", image], check=False)
+        return result.returncode == 0
+
+    def _network_exists(self, network: str) -> bool:
+        result = self._run(["docker", "network", "inspect", network], check=False)
+        return result.returncode == 0
+
+    def _tolerant_list_containers(self, project: str) -> list[str]:
+        """List a project's containers without raising on Docker errors."""
+        result = self._run(
+            [
+                "docker",
+                "ps",
+                "-a",
+                "--filter",
+                f"label=com.docker.compose.project={project}",
+                "--format",
+                "{{.Names}}",
+            ],
+            check=False,
+        )
+        return result.stdout.split() if result.returncode == 0 else []
+
+    def _rollback_failed_create(self, project: str, network: str) -> list[str]:
+        """Remove partially created resources after a failed creation.
+
+        Returns the names of resources that could not be removed, so the
+        error raised to the caller can report them (task 1.2.6). All Docker
+        calls are best-effort: rollback must never mask the original
+        failure. Removals are retried briefly because compose can hold
+        failed resources in a transient state right after an error.
+        """
+        for attempt in range(_ROLLBACK_ATTEMPTS):
+            containers = self._tolerant_list_containers(project)
+            if containers:
+                self._run(["docker", "rm", "-f", *containers], check=False)
+            if self._network_exists(network):
+                self._run(["docker", "network", "rm", network], check=False)
+            if not self._tolerant_list_containers(project) and not self._network_exists(network):
+                return []
+            if attempt < _ROLLBACK_ATTEMPTS - 1:
+                time.sleep(_ROLLBACK_RETRY_SECONDS)
+
+        leftovers: list[str] = []
+        if self._tolerant_list_containers(project):
+            leftovers.append(f"containers of project {project!r}")
+        if self._network_exists(network):
+            leftovers.append(f"network {network!r}")
+        return leftovers
+
+    def _tolerant_list_states(self, project: str) -> dict[str, str]:
+        """Map container name -> state without raising on Docker errors."""
+        result = self._run(
+            [
+                "docker",
+                "ps",
+                "-a",
+                "--filter",
+                f"label=com.docker.compose.project={project}",
+                "--format",
+                "{{.Names}}\t{{.State}}",
+            ],
+            check=False,
+        )
+        if result.returncode != 0:
+            return {}
+        states: dict[str, str] = {}
+        for line in result.stdout.splitlines():
+            name, _, state = line.partition("\t")
+            if name:
+                states[name] = state
+        return states
+
+    def _rollback_failed_start(self, project: str) -> dict[str, str]:
+        """Return a partially started range to a fully stopped state.
+
+        Stops every container that did start, so a failed ``start`` leaves
+        the range in the defined stopped state it was in before (task
+        1.2.6). Returns the container states after the rollback.
+        """
+        states = self._tolerant_list_states(project)
+        running = sorted(name for name, state in states.items() if state == "running")
+        if running:
+            self._run(["docker", "stop", *running], check=False)
+            states = self._tolerant_list_states(project)
+        return states
+
+    def _list_containers(self, project: str) -> list[str]:
+        result = self._run(
+            [
+                "docker",
+                "ps",
+                "-a",
+                "--filter",
+                f"label=com.docker.compose.project={project}",
+                "--format",
+                "{{.Names}}",
+            ]
+        )
+        return sorted(result.stdout.split())
+
+    def _compose(self, project: str, env: dict[str, str], *args: str) -> subprocess.CompletedProcess:
+        cmd = [
+            "docker",
+            "compose",
+            "--project-directory",
+            str(self._repo_root),
+            "-f",
+            str(self._compose_file),
+            # Removes compose.yaml's config mount; see LIFECYCLE_COMPOSE_OVERRIDE.
+            "-f",
+            str(self._compose_override),
+            "-p",
+            project,
+            *args,
+        ]
+        return self._run(cmd, env=env)
+
+    def _run(
+        self,
+        cmd: list[str],
+        env: dict[str, str] | None = None,
+        check: bool = True,
+    ) -> subprocess.CompletedProcess:
+        try:
+            result = subprocess.run(cmd, capture_output=True, text=True, env=env, check=False)
+        except OSError as exc:
+            raise RangeOperationError(f"failed to run {cmd[0]!r}: {exc}") from exc
+        if check and result.returncode != 0:
+            detail = (result.stderr or result.stdout or "").strip()
+            raise RangeOperationError(f"command failed: {' '.join(cmd)}\n{detail}")
+        return result

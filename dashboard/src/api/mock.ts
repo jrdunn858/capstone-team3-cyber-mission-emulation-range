@@ -16,12 +16,13 @@
 //   GET  /api/runs/{run_id}/events    -> runs/{run_id}/events.json
 //   POST /api/runs/{run_id}/kill      -> built from the run's fixture (see mockKill)
 //
-// The mock is stateless: fixtures are never modified, so a killed run keeps its fixture status
-// and every page load sees the same data. To change the sample data, edit the fixture files and
-// follow the rules in src/mocks/fixtures/README.md.
+// The only state the mock keeps is kills: a successful kill marks the run killed in memory (see
+// markKilled), so the kill switch can be demonstrated. Reloading the page restores the fixture
+// files' data. To change the sample data, edit the fixture files and follow the rules in
+// src/mocks/fixtures/README.md.
 
 import { ApiError } from './client'
-import type { KillRequest, KillResponse, RunDetail } from './types'
+import type { KillRequest, KillResponse, RunDetail, RunSummary } from './types'
 
 /**
  * Every fixture file, loaded when this module loads. Vite's import.meta.glob finds the files at
@@ -79,9 +80,9 @@ export async function mockRequest(method: string, path: string, body?: unknown):
  * 2. 404 when there is no fixture for the run ID.
  * 3. 409 when the run is not active: only pending or running runs can be killed.
  * 4. Otherwise a kill response that records who killed the run, when and why. The status is
- *    the run's current status (pending or running); a real run would change to killed a few
- *    seconds later, but the mock doesn't change the fixture, so fetching the run again still
- *    shows its original status.
+ *    the run's current status (pending or running). The backend's run changes to killed a few
+ *    seconds later, once the Testing Center has stopped it; the mock does it at once
+ *    (markKilled), so fetching the run again shows it killed.
  */
 function mockKill(runId: string, body: unknown): KillResponse {
   const problems = validateKillRequest(body)
@@ -98,13 +99,56 @@ function mockKill(runId: string, body: unknown): KillResponse {
   if (run.status !== 'pending' && run.status !== 'running') {
     throw new ApiError(409, `Run ${runId} is ${run.status}; only pending or running runs can be killed`)
   }
-  return {
+  const response: KillResponse = {
     run_id: runId,
     status: run.status,
     // The backend defaults requested_by to "operator" until the system has user accounts.
     killed_by: request.requested_by ?? 'operator',
-    killed_at: new Date().toISOString(),
+    killed_at: killTime(run),
     kill_reason: request.reason,
+  }
+  markKilled(run, response)
+  return response
+}
+
+/**
+ * When the mock records a kill. The fixtures' runs all happened on one day in the past, so a
+ * running run is treated as killed at the moment its fixture describes (its start time plus its
+ * duration so far), keeping its start time, end time and duration consistent. A pending run has
+ * no timeline yet, so it uses the current time.
+ */
+function killTime(run: RunDetail): string {
+  if (run.started_at === null || run.duration_seconds === null) return new Date().toISOString()
+  const killedAt = new Date(Date.parse(run.started_at) + run.duration_seconds * 1000)
+  // Same format as the fixtures, e.g. "2026-10-05T15:01:35Z".
+  return killedAt.toISOString().replace(/\.\d{3}Z$/, 'Z')
+}
+
+/**
+ * Change a run's fixture, in memory, to how the backend shows a killed run once the Testing
+ * Center has stopped it: status killed with the kill record, an end time, test cases that hadn't
+ * run marked not_run, and the cleanup check passed. The runs list entry is updated to match.
+ * Reloading the page reloads the fixture files and undoes this.
+ */
+function markKilled(run: RunDetail, kill: KillResponse): void {
+  run.status = 'killed'
+  run.killed_by = kill.killed_by
+  run.killed_at = kill.killed_at
+  run.kill_reason = kill.kill_reason
+  run.ended_at = kill.killed_at
+  run.cleanup_status = 'verified'
+  run.cleanup_error = null
+  for (const testCase of run.test_cases) {
+    if (testCase.result === 'pending') testCase.result = 'not_run'
+  }
+
+  const summary = (fixtures['../mocks/fixtures/runs.json'] as RunSummary[]).find(
+    (entry) => entry.run_id === run.run_id,
+  )
+  if (summary) {
+    summary.status = run.status
+    summary.ended_at = run.ended_at
+    summary.duration_seconds = run.duration_seconds
   }
 }
 

@@ -1,9 +1,9 @@
 # Dashboard API contract (task 5.1.1)
 
 Draft contract between the FastAPI backend and the Vue dashboard. The source of truth is
-`backend/src/ocmer/api/schemas/runs.py`; [`openapi.json`](openapi.json) is generated from it.
-Run the API and open <http://127.0.0.1:8000/docs> to see every endpoint with example
-requests and responses.
+`backend/src/ocmer/api/schemas/runs.py`; [`openapi.json`](openapi.json) is generated from it and
+covers only the dashboard endpoints below. Run the API and open <http://127.0.0.1:8000/docs> to
+see every endpoint in the backend, including these, with example requests and responses.
 
 ## What a run is
 
@@ -16,6 +16,17 @@ Evaluation Framework records a result for each test case and for the run (`passe
 operator can stop a pending or running run with the Kill Switch (`killed`); a system failure
 ends it with `error`. Running the same scenario again creates a new run. The model docstring
 in `schemas/runs.py` explains this in more detail.
+
+Each run has its own environment: a range in the target environment lifecycle (1.2,
+`services/range_lifecycle.py`) whose `range_id` is the run's `run_id`. Run `run-0007` uses
+Compose project `ocmer-run-0007` and network `ocmer-run-0007-network`, so the lifecycle log,
+the cleanup check (1.4) and the dashboard all name the run the same way. Run IDs therefore
+follow the lifecycle's range ID rule: lowercase letters, digits, `-` and `_`, starting with a
+letter or digit. Killing a run tears its environment down with the lifecycle's `destroy`,
+which force-removes the containers, so the run ends within 5.4.1's 10 seconds; `stop` can
+wait 10 seconds for the targets to shut down. The teardown result becomes the run's cleanup
+fields: `verified` when nothing is left (including a pending run killed before its
+environment was created), or `failed` with `cleanup_error` listing what remains.
 
 ## Endpoints
 
@@ -63,6 +74,12 @@ from the scenario file (2.1.2).
 kill record are fields on `RunDetail` rather than nested objects. The only nesting is
 `RunDetail.test_cases`, since a run has many test cases.
 
+**Measurements** use Docker's own numbers (`docker stats`). `peak_cpu_percent` is percent of one
+CPU core, added up across the run's containers at each sample, and the highest total during the
+run, so it can exceed 100: 200 means two full cores. `peak_memory_mb` is the highest combined
+memory use, in MB. Both are 0 or more.
+*Jacob (2.1.4): the run table's 0–100 check on `peak_cpu_percent` should be "0 or more".*
+
 **Missing data is `null`, not `0`.** `peak_cpu_percent`, `peak_memory_mb` and `cleanup_status`
 are null when they were not recorded, so the dashboard can show "Not recorded".
 `killed_by`, `killed_at` and `kill_reason` are null unless the run was killed.
@@ -75,16 +92,20 @@ Center has stopped it (target: within 10 seconds); the dashboard polls the run d
 **Attacker events** come from the run's JSON Lines log (4.4). Each event has `timestamp`,
 `run_id`, optional `test_case_id`, `action` and optional `detail`.
 
-## Open questions for the team
+## Questions settled by the scenario schema
 
-These don't change this contract, but they affect the scenario and run tables behind it.
+This contract left two questions open. The scenario schema (2.1.1, `data/scenario.schema.json`)
+answered both, without changing this contract.
 
-- **Does a scenario name its target template?** The backlog (2.1.1) puts the target template
-  inside the scenario. The ERD instead keeps Scenario and Environment separate and combines them
-  in a Test Plan, so one scenario can run against many environments without being copied. The
-  ERD also has no Run entity yet.
-- **Where is the capability under test recorded?** No schema yet records which exploit or tool
-  (and which version) a run evaluated, which comparing runs across exploit versions would need.
+- **Does a scenario name its target template?** Yes, exactly one `target_template`, as in the
+  backlog, rather than the ERD's separate Scenario and Environment joined in a Test Plan. To test
+  a capability on several environments, write one scenario per template, or vary
+  `environment_config`. Every run of a scenario therefore uses the same template.
+- **Where is the capability under test recorded?** In the scenario's `vulnerability` (`id`,
+  `name`, `version`). A run links to its scenario through `scenario_id`, so runs don't repeat
+  these fields. The schema describes `version` as the version of the vulnerability definition or
+  capability under test; comparing runs across exploit versions would need the exploit and its
+  version as their own scenario field.
 
 ## Changing the contract
 

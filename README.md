@@ -37,22 +37,140 @@ $ ./exit.ps1
 You cannot stop the network through any other commands listed in this document other than the exit.ps1 script.
 - $ ./exit.ps1
 
-## Backend API
+## Range Environments (from code)
 
-### Run the backend in Docker (preferred)
+Target environments (ranges) can be created programmatically from the Linux
+target template, without running Docker commands by hand. Each range gets its
+own Compose project (`ocmer-<range_id>`) and its own internal network, so
+ranges are isolated from each other and from the manual `scale.ps1` workflow.
 
-The backend has its own image, which the application's Docker Compose file will start
-alongside the frontend. To build and run it on its own, from the repository root:
+From the `backend/` directory (requires [uv](https://docs.astral.sh/uv/)):
 
 ```bash
-docker build -t ocmer-backend backend
-docker run --rm -p 8000:8000 ocmer-backend
+uv run python scripts/create_range.py range-001 --replicas 3
+uv run python scripts/create_range.py range-002 --profile lab --replicas 2
 ```
-Open <http://127.0.0.1:8000/docs> for API documentation. 
 
-### Run locally
+Containers are created but not started, per the lifecycle contract. Start a
+created or stopped environment with:
 
-Requires [uv](https://docs.astral.sh/uv/), which installs the pinned Python version (3.13) and dependencies.
+```bash
+uv run python scripts/start_range.py range-001
+```
+
+Stop a running environment while preserving its containers for restart with:
+
+```bash
+uv run python scripts/stop_range.py range-001
+```
+
+Destroy an environment, removing its containers and network (irreversible),
+with:
+
+```bash
+uv run python scripts/destroy_range.py range-001
+```
+
+Show the active environment and its resources with:
+
+```bash
+uv run python scripts/range_status.py range-001    # one range, full report
+uv run python scripts/range_status.py              # every range, active marked
+```
+
+Show a range's containers and network with:
+
+```powershell
+docker compose -p ocmer-range-001 ps -a
+docker network inspect ocmer-range-001-network
+```
+
+Show a started range's running containers with:
+
+```powershell
+docker ps --filter label=com.docker.compose.project=ocmer-range-001
+```
+
+Show a stopped range's preserved containers with:
+
+```powershell
+docker ps -a --filter label=com.docker.compose.project=ocmer-range-001
+```
+
+See [Documentation/1.2-API-Interfacing.md](Documentation/1.2-API-Interfacing.md)
+for the lifecycle contract, naming scheme, and error behavior.
+
+### Lifecycle Logging Information
+
+All lifecycle events made through the above commands and their errors/warnings are logged in data/lifecycle.log
+
+To clear this use the command:
+
+```powershell
+Clear-Content data/lifecycle.log
+```
+
+To remove one entry use:
+
+```powershell
+Remove-Item data/lifecycle.log
+```
+
+## Backend API
+
+### Run the backend (preferred)
+
+With Docker Desktop running, from the repository root:
+
+```powershell
+./run-backend.ps1            # build and start; API docs at http://127.0.0.1:8000/docs
+docker stop ocmer-backend    # stop it
+```
+
+The script builds the images it needs and starts the backend in Docker with access to this
+computer's Docker, so the range lifecycle (1.2) can create and manage target environments
+("Docker outside of Docker": they appear in `docker ps` here). Options: `-ApiOnly` (no Docker
+access), `-Port 8001`, `-Foreground` (logs in this terminal) and `-NoBuild`.
+
+The API is published on `127.0.0.1` only. With Docker access, the backend can control every
+container on this computer, and the API has no sign-in yet.
+
+#### Without the script
+
+The same thing by hand, from the repository root (run `./build.ps1` once first for the target
+image):
+
+```powershell
+docker build -t ocmer-backend backend
+docker run --rm --name ocmer-backend -p 127.0.0.1:8000:8000 `
+  -v /var/run/docker.sock:/var/run/docker.sock `
+  -v "${PWD}:/repo:ro" -v "${PWD}/data:/repo/data" `
+  -e OCMER_COMPOSE_FILE=/repo/compose.yaml -e OCMER_DATA_DIR=/repo/data `
+  -e OCMER_OLLAMA_BASE_URL=http://host.docker.internal:11434 `
+  ocmer-backend
+```
+
+The socket gives the container this computer's Docker, the `/repo` mounts let the lifecycle find
+`compose.yaml` and share its registry and log with `backend/scripts`, and the Ollama URL points
+at Ollama on this computer. For the API only, leave out the three `-v` options and the
+`OCMER_COMPOSE_FILE` and `OCMER_DATA_DIR` settings.
+
+#### Troubleshooting
+
+- **"can't be used by a non-root user" in the log:** the Docker socket's group isn't allowed to
+  write to it. Use a Docker socket proxy rather than running the backend as root.
+- **Running a command as the backend's user** (plain `docker exec` runs as root and would hide
+  permission problems):
+
+  ```bash
+  docker exec ocmer-backend docker-entrypoint.sh docker ps
+  ```
+
+### Run locally (without Docker)
+
+Requires [uv](https://docs.astral.sh/uv/), which installs the pinned Python version (3.13) and
+dependencies. If Windows blocks `uvicorn.exe` (Smart App Control), use `./run-backend.ps1`
+instead.
 
 ```bash
 cd backend
@@ -85,13 +203,24 @@ PrimeVue stays on version 4, which is MIT-licensed. Version 5 moved to a commerc
 
 ## Ollama integration
 
-Install Ollama, then download the model:
+### Set up Ollama
+
+Install Ollama from https://ollama.com/download and make sure it is running.
+
+Download the model:
 
 ```powershell
 ollama pull llama3.2:3b
+ollama list
 ```
 
-From the repository root, start the backend:
+We are using llama3.2:3b for now. We can choose a different model
+later. Download the selected model on the computer running Ollama.
+Larger models need more memory and may run slower.
+
+### Start the backend
+
+From the project root:
 
 ```powershell
 cd backend
@@ -99,14 +228,86 @@ uv sync --locked
 uv run fastapi dev src/ocmer/api/app.py
 ```
 
-Open http://127.0.0.1:8000/api/ollama/status to check the connection.
-A successful check returns:
+By default, the backend connects to http://127.0.0.1:11434 and uses
+llama3.2:3b. The connection timeout is 10 seconds, and the generation
+timeout is 120 seconds.
 
-```json
-{"connected":true,"model":"llama3.2:3b","model_available":true}
+To change these settings, set them in the same PowerShell terminal
+before starting the backend:
+
+```powershell
+$env:OCMER_OLLAMA_BASE_URL = "http://127.0.0.1:11434"
+$env:OCMER_OLLAMA_MODEL = "llama3.2:3b"
+$env:OCMER_OLLAMA_TIMEOUT_SECONDS = "10"
+$env:OCMER_OLLAMA_GENERATION_TIMEOUT_SECONDS = "120"
 ```
 
-The default model is currently llama3.2:3b. Connection settings can be
-changed with the OCMER_OLLAMA_BASE_URL, OCMER_OLLAMA_MODEL, and
-OCMER_OLLAMA_TIMEOUT_SECONDS environment variables. The backend does
-not automatically load these settings from a .env file.
+Restart the backend after changing settings. These variables apply to
+the current terminal session. The backend does not automatically read
+`.env`. The settings are also listed in `.env.example`.
+
+These steps run the backend and Ollama locally. If the backend runs
+in Docker, it needs an address that reaches Ollama from the container.
+Inside a container, 127.0.0.1 points to the container itself.
+
+### Check the connection
+
+Open http://127.0.0.1:8000/api/ollama/status.
+
+If Ollama is running and the selected model is installed, you should see:
+
+```json
+{
+  "connected": true,
+  "model": "llama3.2:3b",
+  "model_available": true
+}
+```
+
+If `model_available` is false, download the configured model or change
+the setting to a model that is already installed.
+
+### Send a prompt
+
+Open http://127.0.0.1:8000/docs.
+
+Find POST /api/ollama/generate, click Try it out, and enter:
+
+```json
+{
+  "prompt": "Say hello in one short sentence."
+}
+```
+
+Click Execute. You should get a response like this:
+
+```json
+{
+  "model": "llama3.2:3b",
+  "response": "Hello!"
+}
+```
+
+The answer may vary. Prompts cannot be blank or longer than 16,000
+characters. The endpoint returns the full answer at once. The first
+request may take longer while Ollama loads the model.
+
+If something goes wrong, the response includes an error message:
+
+- 422: Check the request body and prompt.
+- 502: Check the model, service address, and Ollama logs.
+- 503: Make sure Ollama is running and the address is correct.
+- 504: Try a shorter prompt or increase the generation timeout.
+
+### Run the tests
+
+From the backend folder:
+
+```powershell
+uv sync --locked
+uv run pytest tests/test_ollama.py -q
+```
+
+The tests use simulated Ollama responses, so Ollama does not need to
+be running. They check successful requests, invalid prompts, connection
+errors, missing models, malformed responses, and timeouts.
