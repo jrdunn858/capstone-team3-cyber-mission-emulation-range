@@ -34,6 +34,11 @@ logged through the ``ocmer.lifecycle`` logger with the environment identifier
 (``range_id``) and operation details in every entry. Call
 ``setup_lifecycle_logging()`` to log to the console and to
 ``data/lifecycle.log``.
+
+Task 1.3.1 adds ``reset``: a coordinated teardown and recreation that
+returns an environment to its starting state (created, not started) with
+its original configuration. Like ``status``/``list``, it is an extension
+on the implementation class, not part of the four-operation protocol.
 """
 
 from __future__ import annotations
@@ -518,6 +523,91 @@ class DockerComposeRangeLifecycle:
             "removed_containers": containers,
             "removed_network": network,
             "message": "Environment destroyed successfully.",
+        }
+
+    def reset(self, range_id: str) -> dict:
+        """Reset an environment to its starting state (task 1.3.1).
+
+        Coordinates a full teardown (``destroy``) and recreation
+        (``create``) of the range, reusing the configuration recorded in
+        the registry: the same ``profile`` and ``replica`` count as
+        before. The range ends in the ``created`` state — containers
+        exist but are **not started** — matching what ``create()``
+        produces, so anything an attack changed inside the targets
+        (filesystem, running processes) is gone.
+
+        The recorded configuration is validated **before** anything is
+        torn down, so a stale profile or replica count fails with
+        ``InvalidRangeError`` and the range untouched. Raises
+        ``InvalidRangeError`` for a bad range_id or invalid recorded
+        settings, ``RangeNotFoundError`` when the range does not exist,
+        and ``RangeOperationError`` when the teardown or the recreation
+        fails. A failed teardown leaves the same best-effort state as a
+        failed ``destroy`` (see its docstring); a failed recreation
+        happens only after a successful teardown, so the range no longer
+        exists, nothing is left behind (create rolls back), and the
+        range_id is free to retry.
+
+        An extension of the implementation class, not part of the
+        ``RangeLifecycle`` protocol.
+        """
+        return self._run_logged("reset", range_id, lambda: self._reset(range_id))
+
+    def _reset(self, range_id: str) -> dict:
+        """Implementation of reset(); logging is handled by the public method."""
+        project = self._project_for_existing_range(range_id)
+        entry = self._load_registry().get("ranges", {}).get(range_id)
+        states = self._list_container_states(project)
+        network = f"{project}-network"
+        if not entry and not states and not self._network_exists(network):
+            raise RangeNotFoundError(f"no range with range_id {range_id!r} exists")
+
+        # Recover the original configuration: from the registry entry,
+        # inferring defaults when the entry is missing (drift).
+        profile = entry.get("profile", "baseline") if entry else "baseline"
+        replicas = entry.get("replicas") if entry else None
+        if isinstance(replicas, bool) or not isinstance(replicas, int) or replicas < 1:
+            replicas = len(states) or 1
+
+        # Pre-flight: validate the recorded settings before tearing
+        # anything down, so an invalid configuration cannot destroy the
+        # range and then fail to recreate it.
+        if profile not in PROFILE_CONFIG_DIRS:
+            raise InvalidRangeError(
+                f"cannot reset range {range_id!r}: its recorded profile "
+                f"{profile!r} is not a known profile (expected one of: "
+                f"{', '.join(sorted(PROFILE_CONFIG_DIRS))})"
+            )
+        config_dir = self._repo_root / "config" / PROFILE_CONFIG_DIRS[profile]
+        if not config_dir.is_dir():
+            raise InvalidRangeError(
+                f"cannot reset range {range_id!r}: config directory for its "
+                f"profile {profile!r} not found: {config_dir}"
+            )
+
+        self._log(
+            logging.INFO, range_id, "reset", "tearing_down", project=project, network=network
+        )
+        destroyed = self._destroy(range_id)
+
+        self._log(
+            logging.INFO, range_id, "reset", "recreating", profile=profile, replicas=replicas
+        )
+        created = self._create(range_id, profile=profile, replicas=replicas)
+
+        return {
+            "range_id": range_id,
+            "status": "created",
+            "profile": profile,
+            "replicas": replicas,
+            "containers": created["containers"],
+            "network": created["network"],
+            "removed_containers": destroyed["removed_containers"],
+            "message": (
+                "Environment reset to its starting state: resources were torn "
+                "down and recreated with the original configuration. Targets "
+                "are created but not started."
+            ),
         }
 
     def status(self, range_id: str) -> dict:

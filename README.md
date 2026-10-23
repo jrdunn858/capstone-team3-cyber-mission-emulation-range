@@ -71,6 +71,14 @@ with:
 uv run python scripts/destroy_range.py range-001
 ```
 
+Reset an environment to its starting state — torn down and recreated with
+its original configuration (profile, replica count), targets created but
+not started — with:
+
+```bash
+uv run python scripts/reset_range.py range-001
+```
+
 Show the active environment and its resources with:
 
 ```bash
