@@ -1,0 +1,89 @@
+"""Saving scenario files into PostgreSQL and the table rules behind them.
+
+Needs a running PostgreSQL (see README). Skipped if it can't connect.
+"""
+
+import copy
+
+import pytest
+from psycopg import errors
+
+from conftest import rejects
+from ocmer.api.schemas.scenarios import Scenario
+from ocmer.db.scenarios import ScenarioAlreadyExists, UnknownTargetTemplate, load_scenario, save_scenario
+
+
+def test_seed_adds_the_linux_basic_template(conn):
+    row = conn.execute(
+        "SELECT name, architecture_type FROM ocmer.target_templates WHERE template_key = 'linux-basic'"
+    ).fetchone()
+    assert row == ("Linux basic", "Docker_Sandbox")
+
+
+def test_scenario_round_trips_through_the_database(conn, example_data):
+    original = Scenario.model_validate(example_data)
+    save_scenario(conn, original)
+    loaded = load_scenario(conn, original.scenario_id)
+    assert loaded == original
+    # Same as the file, with optional fields left out the same way.
+    assert loaded.model_dump(exclude_none=True) == example_data
+
+
+def test_scenario_is_split_across_the_spec_tables(conn, example_data):
+    plan_id = save_scenario(conn, Scenario.model_validate(example_data))
+    rows = conn.execute(
+        """
+        SELECT pc.test_case_key, pc.execution_order, tc.objective, c.settings ->> 'os_version'
+        FROM ocmer.test_plans p
+        JOIN ocmer.environment_configurations c ON c.config_id = p.config_id
+        JOIN ocmer.test_plan_cases pc ON pc.plan_id = p.plan_id
+        JOIN ocmer.test_cases tc ON tc.test_case_id = pc.test_case_id
+        WHERE p.plan_id = %s
+        ORDER BY pc.execution_order
+        """,
+        (plan_id,),
+    ).fetchall()
+    assert [(key, order) for key, order, _, _ in rows] == [("tc-01", 1), ("tc-02", 2)]
+    assert rows[0][2] == example_data["test_cases"][0]["action"]
+    assert rows[0][3] == "ubuntu-22.04"
+
+
+def test_unknown_target_template_saves_nothing(conn, example_data):
+    data = copy.deepcopy(example_data)
+    data["target_template"] = "windows-nope"
+    with pytest.raises(UnknownTargetTemplate):
+        save_scenario(conn, Scenario.model_validate(data))
+    assert conn.execute("SELECT count(*) FROM ocmer.test_plans").fetchone()[0] == 0
+
+
+def test_saving_the_same_scenario_twice_is_rejected(conn, example_data):
+    scenario = Scenario.model_validate(example_data)
+    save_scenario(conn, scenario)
+    with pytest.raises(ScenarioAlreadyExists):
+        save_scenario(conn, scenario)
+    # The failed second save didn't leave an extra configuration behind.
+    assert conn.execute("SELECT count(*) FROM ocmer.environment_configurations").fetchone()[0] == 1
+
+
+def test_two_scenarios_can_both_use_tc_01(conn, example_data):
+    save_scenario(conn, Scenario.model_validate(example_data))
+    other = copy.deepcopy(example_data)
+    other["scenario_id"] = "scn-other"
+    save_scenario(conn, Scenario.model_validate(other))
+    count = conn.execute("SELECT count(*) FROM ocmer.test_plan_cases WHERE test_case_key = 'tc-01'").fetchone()[0]
+    assert count == 2
+
+
+def test_database_rejects_duplicate_test_case_key_in_one_plan(conn, example_data):
+    # Backs up the Pydantic check (2.1.2) in case something writes to the table directly.
+    plan_id = save_scenario(conn, Scenario.model_validate(example_data))
+    extra_case = conn.execute(
+        "INSERT INTO ocmer.test_cases (name, objective) VALUES ('x', 'x') RETURNING test_case_id"
+    ).fetchone()[0]
+    rejects(
+        conn,
+        "INSERT INTO ocmer.test_plan_cases (plan_id, test_case_id, test_case_key, execution_order)"
+        " VALUES (%s, %s, 'tc-01', 9)",
+        (plan_id, extra_case),
+        errors.UniqueViolation,
+    )
