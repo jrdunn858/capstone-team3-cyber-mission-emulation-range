@@ -35,10 +35,12 @@ logged through the ``ocmer.lifecycle`` logger with the environment identifier
 ``setup_lifecycle_logging()`` to log to the console and to
 ``data/lifecycle.log``.
 
-Task 1.3.1 adds ``reset``: a coordinated teardown and recreation that
-returns an environment to its starting state (created, not started) with
-its original configuration. Like ``status``/``list``, it is an extension
-on the implementation class, not part of the four-operation protocol.
+Task 1.3.1 adds ``reset``: a coordinated stop, teardown, and recreation
+that returns an environment to its starting state (created, not started)
+with its original configuration. Running containers are stopped gracefully
+before destruction (task 1.3.2). Like ``status``/``list``, it is an
+extension on the implementation class, not part of the four-operation
+protocol.
 """
 
 from __future__ import annotations
@@ -528,25 +530,30 @@ class DockerComposeRangeLifecycle:
     def reset(self, range_id: str) -> dict:
         """Reset an environment to its starting state (task 1.3.1).
 
-        Coordinates a full teardown (``destroy``) and recreation
-        (``create``) of the range, reusing the configuration recorded in
-        the registry: the same ``profile`` and ``replica`` count as
-        before. The range ends in the ``created`` state — containers
-        exist but are **not started** — matching what ``create()``
-        produces, so anything an attack changed inside the targets
-        (filesystem, running processes) is gone.
+        Coordinates a full reset of the range in four phases: stop,
+        teardown, recreate, all reusing the configuration recorded in
+        the registry — the same ``profile`` and ``replica`` count as
+        before. Running containers are first **stopped gracefully**
+        (task 1.3.2) before being removed, so targets get a chance to
+        shut down cleanly instead of being force-killed. The range ends
+        in the ``created`` state — containers exist but are **not
+        started** — matching what ``create()`` produces, so anything
+        an attack changed inside the targets (filesystem, running
+        processes) is gone.
 
         The recorded configuration is validated **before** anything is
-        torn down, so a stale profile or replica count fails with
+        touched, so a stale profile or replica count fails with
         ``InvalidRangeError`` and the range untouched. Raises
         ``InvalidRangeError`` for a bad range_id or invalid recorded
         settings, ``RangeNotFoundError`` when the range does not exist,
-        and ``RangeOperationError`` when the teardown or the recreation
-        fails. A failed teardown leaves the same best-effort state as a
-        failed ``destroy`` (see its docstring); a failed recreation
-        happens only after a successful teardown, so the range no longer
-        exists, nothing is left behind (create rolls back), and the
-        range_id is free to retry.
+        and ``RangeOperationError`` when the stop, the teardown, or the
+        recreation fails. A failed stop aborts **before** any teardown,
+        leaving the range intact in its actual (possibly partially
+        stopped) state. A failed teardown leaves the same best-effort
+        state as a failed ``destroy`` (see its docstring); a failed
+        recreation happens only after a successful teardown, so the
+        range no longer exists, nothing is left behind (create rolls
+        back), and the range_id is free to retry.
 
         An extension of the implementation class, not part of the
         ``RangeLifecycle`` protocol.
@@ -585,10 +592,30 @@ class DockerComposeRangeLifecycle:
                 f"profile {profile!r} not found: {config_dir}"
             )
 
+        # Stop phase (task 1.3.2): stop running containers gracefully
+        # BEFORE destruction, so targets shut down cleanly instead of
+        # being force-killed by `docker rm -f`.
+        running = sorted(name for name, state in states.items() if state == "running")
+        stopped_containers: list[str] = []
+        if running:
+            self._log(
+                logging.INFO, range_id, "reset", "stopping", containers=",".join(running)
+            )
+            stop_result = self._stop(range_id)
+            stopped_containers = [c["name"] for c in stop_result["containers"]]
+
         self._log(
             logging.INFO, range_id, "reset", "tearing_down", project=project, network=network
         )
         destroyed = self._destroy(range_id)
+        self._log(
+            logging.INFO,
+            range_id,
+            "reset",
+            "torn_down",
+            removed_containers=",".join(destroyed["removed_containers"]) or "none",
+            removed_network=destroyed["removed_network"],
+        )
 
         self._log(
             logging.INFO, range_id, "reset", "recreating", profile=profile, replicas=replicas
@@ -602,9 +629,16 @@ class DockerComposeRangeLifecycle:
             "replicas": replicas,
             "containers": created["containers"],
             "network": created["network"],
+            "stopped_containers": stopped_containers,
             "removed_containers": destroyed["removed_containers"],
+            "removed_network": destroyed["removed_network"],
             "message": (
-                "Environment reset to its starting state: resources were torn "
+                "Environment reset to its starting state: running targets were "
+                "stopped, resources were torn down, and the environment was "
+                "recreated with the original configuration. Targets are created "
+                "but not started."
+                if stopped_containers
+                else "Environment reset to its starting state: resources were torn "
                 "down and recreated with the original configuration. Targets "
                 "are created but not started."
             ),
