@@ -71,6 +71,19 @@ with:
 uv run python scripts/destroy_range.py range-001
 ```
 
+Reset an environment to its starting state — running targets are stopped
+gracefully, then the environment is torn down and recreated with its
+original configuration (profile, replica count). The recreated
+environment is a clean baseline: changes made inside the old targets
+(e.g. files in `/target-data`) do not survive. Use `--create` (the
+default) to leave targets created but not started, or `--start` to start
+the recreated targets — with:
+
+```bash
+uv run python scripts/reset_range.py range-001 --create
+uv run python scripts/reset_range.py range-001 --start
+```
+
 Show the active environment and its resources with:
 
 ```bash
