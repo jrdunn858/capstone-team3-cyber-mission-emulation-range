@@ -364,3 +364,54 @@ uv run pytest tests/test_ollama.py -q
 The tests use simulated Ollama responses, so Ollama does not need to
 be running. They check successful requests, invalid prompts, connection
 errors, missing models, malformed responses, and timeouts.
+
+## AI scenario generation (Sprint 2)
+
+With the backend and Ollama running, send a goal to
+`POST /api/ollama/scenario`.
+
+The initial template catalog supports Ubuntu 24.04 verification and
+`/target-data` directory verification. These baseline templates are
+proposed for team review.
+
+The endpoint validates generated candidates against the shared scenario
+format, AI schema, and selected template. Unsupported goals return 422;
+invalid model output returns 502. Generation does not execute a scenario.
+
+### Export a candidate file with PowerShell
+
+Run from the repository root:
+
+```powershell
+$body = @{
+    goal = "Verify that the target data directory exists"
+} | ConvertTo-Json
+
+$result = Invoke-RestMethod `
+    -Uri "http://127.0.0.1:8000/api/ollama/scenario" `
+    -Method Post `
+    -ContentType "application/json" `
+    -Body $body `
+    -ErrorAction Stop
+
+if ($null -eq $result.candidate) {
+    throw "The response did not contain a candidate."
+}
+
+$candidatePath = Join-Path $env:TEMP "ocmer-candidate-scenario.json"
+$candidateJson = $result.candidate | ConvertTo-Json -Depth 20
+[System.IO.File]::WriteAllText($candidatePath, $candidateJson)
+Write-Output "Saved candidate to $candidatePath"
+```
+
+Only the candidate is exported; the API response wrapper is excluded.
+
+### Run the relevant tests
+
+```powershell
+$env:OCMER_MIGRATE_ON_STARTUP = "false"
+uv run --project backend pytest backend/tests/test_ai_scenario_generation.py backend/tests/test_ai_scenario_validation.py backend/tests/test_scenario_validation.py backend/tests/test_ollama.py -q
+```
+
+Database startup is disabled for these tests. This does not verify
+database integration or completion of the SCRUM-206 dependency.

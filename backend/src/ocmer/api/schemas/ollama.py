@@ -1,8 +1,11 @@
+from typing import Literal
+
 from pydantic import BaseModel, Field, field_validator
 
 
 class OllamaGenerateRequest(BaseModel):
     prompt: str = Field(min_length=1, max_length=16000)
+    format: Literal["json"] | None = None
 
     @field_validator("prompt")
     @classmethod

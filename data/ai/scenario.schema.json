@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OCMER AI-approved scenario",
+  "description": "Proposed restrictions for AI-generated scenarios. Combines the shared format with the listed baseline templates.",
+  "allOf": [
+    {
+      "$ref": "../scenario.schema.json"
+    },
+    {
+      "type": "object",
+      "properties": {
+        "target_template": {
+          "const": "linux-basic"
+        },
+        "environment_config": {
+          "const": {}
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "vulnerability": {
+              "const": {
+                "id": "OCMER-BASELINE-001",
+                "name": "Operating system baseline verification",
+                "version": "1.0"
+              }
+            },
+            "test_cases": {
+              "const": [
+                {
+                  "test_case_id": "tc-01",
+                  "action": "Read ID and VERSION_ID from /etc/os-release inside the target container.",
+                  "expected_outcome": "ID is ubuntu and VERSION_ID is 24.04."
+                }
+              ]
+            }
+          }
+        },
+        {
+          "properties": {
+            "vulnerability": {
+              "const": {
+                "id": "OCMER-BASELINE-002",
+                "name": "Target data directory baseline verification",
+                "version": "1.0"
+              }
+            },
+            "test_cases": {
+              "const": [
+                {
+                  "test_case_id": "tc-01",
+                  "action": "Check whether /target-data exists as a directory inside the target container.",
+                  "expected_outcome": "/target-data exists and is a directory."
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,81 @@
+{
+  "catalog_version": "1.0",
+  "scenario_format_version": "1.0",
+  "shared_schema": "../scenario.schema.json",
+  "review_status": "proposed",
+  "generation_policy": {
+    "editable_fields": [
+      "scenario_id",
+      "scenario_name",
+      "description"
+    ],
+    "fixed_fields": [
+      "scenario_format_version",
+      "target_template",
+      "vulnerability",
+      "environment_config",
+      "test_cases"
+    ],
+    "allow_additional_fields": false,
+    "allow_unlisted_templates": false,
+    "selection_rule": "Select one listed template matching the goal. Reject unsupported goals.",
+    "generation_rule": "Copy the selected scenario and change only editable fields. Apply the shared schema to all generated scenarios.",
+    "execution_note": "Test actions are declarative descriptions, not executable commands. This catalog does not implement execution or provisioning."
+  },
+  "templates": [
+    {
+      "template_id": "linux-basic-os-check",
+      "supported_goals": [
+        "Check the Linux target operating system",
+        "Verify that the target runs Ubuntu 24.04"
+      ],
+      "scenario": {
+        "scenario_format_version": "1.0",
+        "scenario_id": "scn-linux-basic-os-check",
+        "scenario_name": "Linux target operating system check",
+        "description": "Verify the operating system provided by the linux-basic target image.",
+        "target_template": "linux-basic",
+        "vulnerability": {
+          "id": "OCMER-BASELINE-001",
+          "name": "Operating system baseline verification",
+          "version": "1.0"
+        },
+        "environment_config": {},
+        "test_cases": [
+          {
+            "test_case_id": "tc-01",
+            "action": "Read ID and VERSION_ID from /etc/os-release inside the target container.",
+            "expected_outcome": "ID is ubuntu and VERSION_ID is 24.04."
+          }
+        ]
+      }
+    },
+    {
+      "template_id": "linux-basic-workdir-check",
+      "supported_goals": [
+        "Check the target working directory",
+        "Verify that the target data directory exists"
+      ],
+      "scenario": {
+        "scenario_format_version": "1.0",
+        "scenario_id": "scn-linux-basic-workdir-check",
+        "scenario_name": "Linux target data directory check",
+        "description": "Verify the data directory provided by the linux-basic target image.",
+        "target_template": "linux-basic",
+        "vulnerability": {
+          "id": "OCMER-BASELINE-002",
+          "name": "Target data directory baseline verification",
+          "version": "1.0"
+        },
+        "environment_config": {},
+        "test_cases": [
+          {
+            "test_case_id": "tc-01",
+            "action": "Check whether /target-data exists as a directory inside the target container.",
+            "expected_outcome": "/target-data exists and is a directory."
+          }
+        ]
+      }
+    }
+  ]
+}
