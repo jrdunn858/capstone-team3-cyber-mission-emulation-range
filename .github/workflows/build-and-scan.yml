@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - feature/scanning-action
   pull_request:
 
 jobs:
@@ -22,16 +23,15 @@ jobs:
         uses: aquasecurity/trivy-action@master
         with:
           image-ref: 'ocmer:${{ github.sha }}'
-          format: 'table'
-          output: 'trivy-results.txt'
+          format: 'sarif'
+          output: 'trivy-results.sarif'
           exit-code: '1'
           ignore-unfixed: true
           vuln-type: 'os,library'
           severity: 'CRITICAL,HIGH'
 
-      - name: Upload Trivy scan results to log
-        uses: actions/upload-artifact@v4
+      - name: Upload Trivy scan results to GitHub Security tab
+        uses: github/codeql-action/upload-sarif@v3
         if: always()
         with:
-          name: trivy-vulnerability-log
-          path: trivy-results.txt
+          sarif_file: 'trivy-results.sarif'
