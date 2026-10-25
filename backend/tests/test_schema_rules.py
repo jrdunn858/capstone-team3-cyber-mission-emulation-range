@@ -150,6 +150,15 @@ def test_plan_with_runs_cannot_be_deleted(conn, ids):
     rejects(conn, "DELETE FROM ocmer.test_plans WHERE plan_id = %s", (ids["plan"],), errors.RestrictViolation)
 
 
+def test_run_ids_follow_the_range_id_rule(conn, ids):
+    # A run's environment is the range named after its run ID, so run IDs use the range
+    # ID rule (migration 0004). The fixture's "run-0001" already passed it.
+    for run_key in ("RUN-001", "run.1", "-run"):
+        rejects(conn, "INSERT INTO ocmer.scenario_executions (run_key, plan_id, scenario_title_snapshot,"
+                      " template_key_snapshot) VALUES (%s, %s, 'SSH check', 'linux-basic')",
+                (run_key, ids["plan"]), errors.CheckViolation)
+
+
 def test_run_results_follow_the_dashboard_rules(conn, ids):
     # Copy the plan's test cases into the run as pending results, like run creation will.
     conn.execute(
