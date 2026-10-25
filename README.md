@@ -136,17 +136,37 @@ Remove-Item data/lifecycle.log
 With Docker Desktop running, from the repository root:
 
 ```powershell
-./run-backend.ps1            # build and start; API docs at http://127.0.0.1:8000/docs
-docker stop ocmer-backend    # stop it
+./run-backend.ps1                           # build and start; API docs at http://127.0.0.1:8000/docs
+docker stop ocmer-backend ocmer-postgres    # stop it
 ```
 
-The script builds the images it needs and starts the backend in Docker with access to this
-computer's Docker, so the range lifecycle (1.2) can create and manage target environments
-("Docker outside of Docker": they appear in `docker ps` here). Options: `-ApiOnly` (no Docker
-access), `-Port 8001`, `-Foreground` (logs in this terminal) and `-NoBuild`.
+The script builds the images it needs, starts PostgreSQL in a container, and starts the backend
+in Docker with access to this computer's Docker, so the range lifecycle (1.2) can create and
+manage target environments ("Docker outside of Docker": they appear in `docker ps` here). The
+backend creates its database and runs the migrations when it starts.
+
+Options:
+- `-ApiOnly`: no Docker access.
+- `-Port 8001`: a different port.
+- `-Foreground`: logs in this terminal.
+- `-NoBuild`: skip rebuilding the backend image.
+- `-NoDatabase`: no PostgreSQL. The API skips its database setup.
+- `-DatabaseUrl <url>`: use your own PostgreSQL instead, for example
+  `postgresql://postgres@host.docker.internal:5432/ocmer` for one installed on this computer.
 
 The API is published on `127.0.0.1` only. With Docker access, the backend can control every
 container on this computer, and the API has no sign-in yet.
+
+#### The database
+
+PostgreSQL runs in the `ocmer-postgres` container. Its data is kept between runs in the
+`ocmer-pgdata` volume. It isn't published on this computer: only the backend reaches it, on the
+private `ocmer-app` network, so it needs no password. To start over with an empty database:
+
+```powershell
+docker rm -f ocmer-postgres
+docker volume rm ocmer-pgdata
+```
 
 #### Without the script
 
@@ -154,19 +174,31 @@ The same thing by hand, from the repository root (run `./build.ps1` once first f
 image):
 
 ```powershell
+docker network create ocmer-app
+docker run -d --name ocmer-postgres --network ocmer-app `
+  -v ocmer-pgdata:/var/lib/postgresql/data -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17
 docker build -t ocmer-backend backend
-docker run --rm --name ocmer-backend -p 127.0.0.1:8000:8000 `
+docker run --rm --name ocmer-backend --network ocmer-app -p 127.0.0.1:8000:8000 `
   -v /var/run/docker.sock:/var/run/docker.sock `
   -v "${PWD}:/repo:ro" -v "${PWD}/data:/repo/data" `
   -e OCMER_COMPOSE_FILE=/repo/compose.yaml -e OCMER_DATA_DIR=/repo/data `
+  -e OCMER_DATABASE_URL=postgresql://postgres@ocmer-postgres:5432/ocmer `
   -e OCMER_OLLAMA_BASE_URL=http://host.docker.internal:11434 `
   ocmer-backend
 ```
 
-The socket gives the container this computer's Docker, the `/repo` mounts let the lifecycle find
-`compose.yaml` and share its registry and log with `backend/scripts`, and the Ollama URL points
-at Ollama on this computer. For the API only, leave out the three `-v` options and the
-`OCMER_COMPOSE_FILE` and `OCMER_DATA_DIR` settings.
+The first time, wait a few seconds after starting PostgreSQL. It sets up its files before it
+accepts connections.
+
+What each part does:
+- The socket gives the container this computer's Docker.
+- The `/repo` mounts let the lifecycle find `compose.yaml` and share its registry and log with
+  `backend/scripts`.
+- The database URL points at the `ocmer-postgres` container.
+- The Ollama URL points at Ollama on this computer.
+
+For the API only, leave out the three `-v` options and the `OCMER_COMPOSE_FILE` and
+`OCMER_DATA_DIR` settings.
 
 #### Troubleshooting
 
@@ -190,6 +222,11 @@ cd backend
 uv sync                                   # create .venv and install dependencies
 uv run fastapi dev src/ocmer/api/app.py   # start the API at http://127.0.0.1:8000
 ```
+
+The API needs PostgreSQL 14 or later when it starts. It connects to
+`postgresql://postgres@localhost:5432/ocmer` unless `OCMER_DATABASE_URL` says otherwise, then
+creates the database and runs the migrations. To start it without a database, run
+`$env:OCMER_MIGRATE_ON_STARTUP = "false"` first.
 
 Open <http://127.0.0.1:8000/docs> for API documentation. The dashboard API
  is described in [docs/api/dashboard-api.md](docs/api/dashboard-api.md).
@@ -240,6 +277,9 @@ cd backend
 uv sync --locked
 uv run fastapi dev src/ocmer/api/app.py
 ```
+
+The backend also needs PostgreSQL when it starts. See
+[Run locally (without Docker)](#run-locally-without-docker), or use `./run-backend.ps1`.
 
 By default, the backend connects to http://127.0.0.1:11434 and uses
 llama3.2:3b. The connection timeout is 10 seconds, and the generation
