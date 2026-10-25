@@ -39,6 +39,14 @@ logged through the ``ocmer.lifecycle`` logger with the environment identifier
 (``range_id``) and operation details in every entry. Call
 ``setup_lifecycle_logging()`` to log to the console and to
 ``data/lifecycle.log``.
+
+Task 1.3.1 adds ``reset``: a coordinated stop, teardown, and recreation
+that returns an environment to its starting state with its original
+configuration. Running containers are stopped gracefully before
+destruction (task 1.3.2). With ``start=True`` the recreated environment
+is also started, leaving it running (task 1.3.5); by default it ends
+created, not started. Like ``status``/``list``, it is an extension on
+the implementation class, not part of the four-operation protocol.
 """
 
 from __future__ import annotations
@@ -537,6 +545,154 @@ class DockerComposeRangeLifecycle:
             "removed_containers": containers,
             "removed_network": network,
             "message": "Environment destroyed successfully.",
+        }
+
+    def reset(self, range_id: str, start: bool = False) -> dict:
+        """Reset an environment to its starting state (tasks 1.3.1, 1.3.5).
+
+        Coordinates a full reset of the range, reusing the configuration
+        recorded in the registry — the same ``profile`` and ``replica``
+        count as before. Running containers are first **stopped
+        gracefully** (task 1.3.2) before being removed, so targets get
+        a chance to shut down cleanly instead of being force-killed.
+        The old resources are then torn down (task 1.3.3) and a new
+        environment is recreated from the original Linux target
+        template with the recorded configuration (task 1.3.4), so
+        anything an attack changed inside the targets (filesystem,
+        running processes) is gone.
+
+        With ``start=False`` (the default) the range ends in the
+        ``created`` state — containers exist but are not started, the
+        same as a fresh ``create()``. With ``start=True`` (task 1.3.5)
+        the recreated containers are also started, leaving the range
+        ``running``.
+
+        The recorded configuration is validated **before** anything is
+        touched, so a stale profile or replica count fails with
+        ``InvalidRangeError`` and the range untouched. Raises
+        ``InvalidRangeError`` for a bad range_id or invalid recorded
+        settings, ``RangeNotFoundError`` when the range does not exist,
+        and ``RangeOperationError`` when the stop, the teardown, the
+        recreation, or (with ``start=True``) the startup fails. A
+        failed stop aborts **before** any teardown, leaving the range
+        intact in its actual (possibly partially stopped) state. A
+        failed teardown leaves the same best-effort state as a failed
+        ``destroy`` (see its docstring). A failed recreation happens
+        only after a successful teardown, so the range no longer
+        exists, nothing is left behind (create rolls back), and the
+        range_id is free to retry. A failed startup happens **after**
+        a successful recreation: start's rollback leaves the recreated
+        range stopped and intact — run ``start()`` once the cause is
+        fixed.
+
+        An extension of the implementation class, not part of the
+        ``RangeLifecycle`` protocol.
+        """
+        return self._run_logged(
+            "reset", range_id, lambda: self._reset(range_id, start=start), start=start
+        )
+
+    def _reset(self, range_id: str, start: bool = False) -> dict:
+        """Implementation of reset(); logging is handled by the public method."""
+        project = self._project_for_existing_range(range_id)
+        entry = self._load_registry().get("ranges", {}).get(range_id)
+        states = self._list_container_states(project)
+        network = f"{project}-network"
+        if not entry and not states and not self._network_exists(network):
+            raise RangeNotFoundError(f"no range with range_id {range_id!r} exists")
+
+        # Recover the original configuration: from the registry entry,
+        # inferring defaults when the entry is missing (drift).
+        profile = entry.get("profile", "baseline") if entry else "baseline"
+        replicas = entry.get("replicas") if entry else None
+        if isinstance(replicas, bool) or not isinstance(replicas, int) or replicas < 1:
+            replicas = len(states) or 1
+
+        # Pre-flight: validate the recorded settings before tearing
+        # anything down, so an invalid configuration cannot destroy the
+        # range and then fail to recreate it.
+        if profile not in PROFILE_CONFIG_DIRS:
+            raise InvalidRangeError(
+                f"cannot reset range {range_id!r}: its recorded profile "
+                f"{profile!r} is not a known profile (expected one of: "
+                f"{', '.join(sorted(PROFILE_CONFIG_DIRS))})"
+            )
+        config_dir = self._repo_root / "config" / PROFILE_CONFIG_DIRS[profile]
+        if not config_dir.is_dir():
+            raise InvalidRangeError(
+                f"cannot reset range {range_id!r}: config directory for its "
+                f"profile {profile!r} not found: {config_dir}"
+            )
+
+        # Stop phase (task 1.3.2): stop running containers gracefully
+        # BEFORE destruction, so targets shut down cleanly instead of
+        # being force-killed by `docker rm -f`.
+        running = sorted(name for name, state in states.items() if state == "running")
+        stopped_containers: list[str] = []
+        if running:
+            self._log(
+                logging.INFO, range_id, "reset", "stopping", containers=",".join(running)
+            )
+            stop_result = self._stop(range_id)
+            stopped_containers = [c["name"] for c in stop_result["containers"]]
+
+        self._log(
+            logging.INFO, range_id, "reset", "tearing_down", project=project, network=network
+        )
+        destroyed = self._destroy(range_id)
+        self._log(
+            logging.INFO,
+            range_id,
+            "reset",
+            "torn_down",
+            removed_containers=",".join(destroyed["removed_containers"]) or "none",
+            removed_network=destroyed["removed_network"],
+        )
+
+        self._log(
+            logging.INFO, range_id, "reset", "recreating", profile=profile, replicas=replicas
+        )
+        created = self._create(range_id, profile=profile, replicas=replicas)
+
+        # Start phase (task 1.3.5): optionally start the recreated
+        # containers, leaving the range running instead of created.
+        started_containers: list[str] = []
+        if start:
+            self._log(
+                logging.INFO,
+                range_id,
+                "reset",
+                "starting",
+                containers=",".join(created["containers"]),
+            )
+            start_result = self._start(range_id)
+            started_containers = [c["name"] for c in start_result["containers"]]
+
+        return {
+            "range_id": range_id,
+            "status": "running" if start else "created",
+            "profile": profile,
+            "replicas": replicas,
+            "containers": created["containers"],
+            "network": created["network"],
+            "stopped_containers": stopped_containers,
+            "removed_containers": destroyed["removed_containers"],
+            "removed_network": destroyed["removed_network"],
+            "started_containers": started_containers,
+            "message": (
+                "Environment reset to its starting state: running targets were "
+                "stopped, resources were torn down, and the environment was "
+                "recreated with the original configuration and started."
+                if start
+                else "Environment reset to its starting state: running targets were "
+                "stopped, resources were torn down, and the environment was "
+                "recreated with the original configuration. Targets are created "
+                "but not started."
+                if stopped_containers
+                else "Environment reset to its starting state: resources were torn "
+                "down and recreated with the original configuration. Targets "
+                "are created but not started."
+            ),
         }
 
     def status(self, range_id: str) -> dict:
