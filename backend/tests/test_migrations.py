@@ -13,6 +13,12 @@ from ocmer.api import app as app_module
 from ocmer.db import migrate
 from ocmer.db.setup import prepare_database, with_timeout
 
+# The real migration files, so adding one doesn't mean updating every test below.
+ALL_FILES = [path.name for _, path in migrate.find_migrations()]
+ALL_VERSIONS = [version for version, _ in migrate.find_migrations()]
+# The number a teammate's next migration would get.
+NEXT_VERSION = f"{int(ALL_VERSIONS[-1]) + 1:04d}"
+
 
 def table_names(url):
     with psycopg.connect(url) as conn:
@@ -29,13 +35,13 @@ def applied_versions(url):
 def test_migration_files_are_numbered_in_order():
     versions = [version for version, _ in migrate.find_migrations()]
     assert versions == sorted(versions)
-    assert versions[:2] == ["0001", "0002"]
+    assert versions[:3] == ["0001", "0002", "0003"]
 
 
 def test_empty_database_gets_every_table(empty_database_url):
     created, applied = prepare_database(empty_database_url)
     assert created
-    assert applied == ["0001_initial_schema.sql", "0002_seed_linux_basic_template.sql"]
+    assert applied == ALL_FILES
     assert {"test_plans", "scenario_executions", "schema_migrations"} <= table_names(empty_database_url)
     assert len(table_names(empty_database_url)) == 18
 
@@ -44,7 +50,7 @@ def test_migrations_only_run_once(empty_database_url):
     prepare_database(empty_database_url)
     created, applied = prepare_database(empty_database_url)
     assert (created, applied) == (False, [])
-    assert applied_versions(empty_database_url) == ["0001", "0002"]
+    assert applied_versions(empty_database_url) == ALL_VERSIONS
     # The seed migration didn't add the starter template twice.
     with psycopg.connect(empty_database_url) as conn:
         assert conn.execute("SELECT count(*) FROM ocmer.target_templates").fetchone()[0] == 1
@@ -52,30 +58,32 @@ def test_migrations_only_run_once(empty_database_url):
 
 def test_only_new_migrations_run(empty_database_url, tmp_path, monkeypatch):
     prepare_database(empty_database_url)
-    # Pretend a teammate added migration 0003 after this database was set up.
+    # Pretend a teammate added the next migration after this database was set up.
     for _, path in migrate.find_migrations():
         (tmp_path / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
-    (tmp_path / "0003_add_example_column.sql").write_text(
+    (tmp_path / f"{NEXT_VERSION}_add_example_column.sql").write_text(
         "ALTER TABLE ocmer.test_plans ADD COLUMN example_note text;", encoding="utf-8"
     )
     monkeypatch.setattr(migrate, "MIGRATIONS_DIR", tmp_path)
 
     _, applied = prepare_database(empty_database_url)
-    assert applied == ["0003_add_example_column.sql"]
-    assert applied_versions(empty_database_url) == ["0001", "0002", "0003"]
+    assert applied == [f"{NEXT_VERSION}_add_example_column.sql"]
+    assert applied_versions(empty_database_url) == ALL_VERSIONS + [NEXT_VERSION]
 
 
 def test_a_failing_migration_is_not_recorded(empty_database_url, tmp_path, monkeypatch):
     prepare_database(empty_database_url)
     for _, path in migrate.find_migrations():
         (tmp_path / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
-    (tmp_path / "0003_broken.sql").write_text("ALTER TABLE ocmer.no_such_table ADD COLUMN x text;", encoding="utf-8")
+    (tmp_path / f"{NEXT_VERSION}_broken.sql").write_text(
+        "ALTER TABLE ocmer.no_such_table ADD COLUMN x text;", encoding="utf-8"
+    )
     monkeypatch.setattr(migrate, "MIGRATIONS_DIR", tmp_path)
 
-    with pytest.raises(RuntimeError, match="0003_broken.sql"):
+    with pytest.raises(RuntimeError, match=f"{NEXT_VERSION}_broken.sql"):
         prepare_database(empty_database_url)
-    # 0003 wasn't marked as done, so it will be tried again once it's fixed.
-    assert applied_versions(empty_database_url) == ["0001", "0002"]
+    # The broken migration wasn't marked as done, so it will be tried again once it's fixed.
+    assert applied_versions(empty_database_url) == ALL_VERSIONS
 
 
 def test_badly_named_migration_file_is_reported(tmp_path, monkeypatch):
@@ -92,7 +100,7 @@ def test_app_startup_builds_the_empty_database(empty_database_url, monkeypatch):
     with TestClient(app_module.app) as client:
         assert client.get("/openapi.json").status_code == 200
     assert "test_plans" in table_names(empty_database_url)
-    assert applied_versions(empty_database_url) == ["0001", "0002"]
+    assert applied_versions(empty_database_url) == ALL_VERSIONS
 
 
 def test_app_startup_fails_fast_when_postgres_is_down(monkeypatch):

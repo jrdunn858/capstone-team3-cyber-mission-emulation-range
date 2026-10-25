@@ -164,7 +164,14 @@ def test_run_results_follow_the_dashboard_rules(conn, ids):
     rejects(conn, "UPDATE ocmer.execution_test_results SET result = 'passed' WHERE test_case_key = 'tc-01'")
     rejects(conn, "UPDATE ocmer.scenario_executions SET killed_by = 'operator' WHERE execution_id = %s",
             (ids["execution"],))
-    rejects(conn, "UPDATE ocmer.scenario_executions SET peak_cpu_percent = 150 WHERE execution_id = %s",
+    # Peak CPU is percent of one core added up across containers, so it can go above 100
+    # (migration 0003), but not below zero.
+    for peak in (150, 1200):
+        conn.execute("UPDATE ocmer.scenario_executions SET peak_cpu_percent = %s WHERE execution_id = %s",
+                     (peak, ids["execution"]))
+        assert one(conn, "SELECT peak_cpu_percent FROM ocmer.scenario_executions WHERE execution_id = %s",
+                   (ids["execution"],)) == peak
+    rejects(conn, "UPDATE ocmer.scenario_executions SET peak_cpu_percent = -1 WHERE execution_id = %s",
             (ids["execution"],))
 
 
