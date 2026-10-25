@@ -4,7 +4,6 @@ on:
   push:
     branches:
       - main
-      - feature/scanning-action
   pull_request:
 
 permissions:
