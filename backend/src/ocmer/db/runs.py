@@ -11,6 +11,10 @@ listed, opened and killed even if the environment never comes up:
 
 Each function checks the status it expects, so a finished run can't be
 restarted or updated a second time.
+
+Creating a run also records a pending result for each of the scenario's test
+cases, so the run shows every test case from the start. Finishing the run marks
+the ones that never executed as not_run.
 """
 
 import json
@@ -46,35 +50,53 @@ def create_run(conn: psycopg.Connection, plan_id: str, *, run_key: str | None = 
     Call this *before* the environment is provisioned. The scenario's title,
     target template and environment settings are copied onto the run, so an
     old run still shows what it ran with even if the scenario changes later.
+    Each test case is copied too, as a pending result with its ID, order, action
+    and expected outcome. The run and its results are saved in one transaction.
     """
-    plan = conn.execute(
-        """
-        SELECT p.title, t.template_key, c.settings
-        FROM ocmer.test_plans p
-        JOIN ocmer.environment_configurations c ON c.config_id = p.config_id
-        JOIN ocmer.target_templates t ON t.template_id = c.template_id
-        WHERE p.plan_id = %s
-        """,
-        (plan_id,),
-    ).fetchone()
-    if plan is None:
-        raise RunNotFound(f"No test plan with plan_id {plan_id!r}; save the scenario first")
-    title, template_key, environment_settings = plan
+    with conn.transaction():
+        plan = conn.execute(
+            """
+            SELECT p.title, t.template_key, c.settings
+            FROM ocmer.test_plans p
+            JOIN ocmer.environment_configurations c ON c.config_id = p.config_id
+            JOIN ocmer.target_templates t ON t.template_id = c.template_id
+            WHERE p.plan_id = %s
+            """,
+            (plan_id,),
+        ).fetchone()
+        if plan is None:
+            raise RunNotFound(f"No test plan with plan_id {plan_id!r}; save the scenario first")
+        title, template_key, environment_settings = plan
 
-    if run_key is None:
-        # The time makes each run ID unique without a counter to reset.
-        run_key = f"run-{datetime.now(UTC):%Y%m%d-%H%M%S-%f}"
+        if run_key is None:
+            # The time makes each run ID unique without a counter to reset.
+            run_key = f"run-{datetime.now(UTC):%Y%m%d-%H%M%S-%f}"
 
-    row = conn.execute(
-        """
-        INSERT INTO ocmer.scenario_executions
-            (run_key, plan_id, scenario_title_snapshot, template_key_snapshot,
-             environment_settings_snapshot)
-        VALUES (%s, %s, %s, %s, %s)
-        RETURNING execution_id, status
-        """,
-        (run_key, plan_id, title, template_key, json.dumps(environment_settings)),
-    ).fetchone()
+        row = conn.execute(
+            """
+            INSERT INTO ocmer.scenario_executions
+                (run_key, plan_id, scenario_title_snapshot, template_key_snapshot,
+                 environment_settings_snapshot)
+            VALUES (%s, %s, %s, %s, %s)
+            RETURNING execution_id, status
+            """,
+            (run_key, plan_id, title, template_key, json.dumps(environment_settings)),
+        ).fetchone()
+
+        # The expected outcome is the scenario's own wording. The outcome code is only a
+        # fallback, so a run can still be created if a test case has no wording saved.
+        conn.execute(
+            """
+            INSERT INTO ocmer.execution_test_results
+                (execution_id, test_case_key, execution_order, action, expected_outcome)
+            SELECT %s, pc.test_case_key, pc.execution_order, tc.objective,
+                   COALESCE(tc.expected_outcome_detail, tc.expected_outcome)
+            FROM ocmer.test_plan_cases pc
+            JOIN ocmer.test_cases tc ON tc.test_case_id = pc.test_case_id
+            WHERE pc.plan_id = %s
+            """,
+            (row[0], plan_id),
+        )
     return NewRun(execution_id=str(row[0]), run_key=run_key, status=row[1])
 
 
@@ -112,26 +134,35 @@ def finish_run(
 
     Only pending or running runs can be finished. The run's end time is
     stamped here, so a killed run keeps who killed it and why alongside the
-    results recorded up to that point.
+    results recorded up to that point. Test cases that never executed are
+    marked not_run, so a finished run has no pending test cases.
     """
     if status not in FINISHED_STATUSES:
         raise ValueError(f"{status!r} is not a finished status; use one of {sorted(FINISHED_STATUSES)}")
 
-    updated = conn.execute(
-        """
-        UPDATE ocmer.scenario_executions
-        SET status = %s,
-            completed_at = COALESCE(completed_at, now()),
-            killed_by = CASE WHEN %s THEN %s ELSE killed_by END,
-            killed_at = CASE WHEN %s THEN now() ELSE killed_at END,
-            kill_reason = CASE WHEN %s THEN %s ELSE kill_reason END
-        WHERE run_key = %s AND status IN ('pending', 'running')
-        RETURNING run_key
-        """,
-        (status, status == "killed", killed_by, status == "killed", status == "killed", kill_reason, run_key),
-    ).fetchone()
-    if updated is None:
-        raise InvalidRunTransition(
-            f"Run {run_key!r} is not pending or running, so it can't be finished. "
-            "(It may not exist, or may already be finished.)"
+    with conn.transaction():
+        updated = conn.execute(
+            """
+            UPDATE ocmer.scenario_executions
+            SET status = %s,
+                completed_at = COALESCE(completed_at, now()),
+                killed_by = CASE WHEN %s THEN %s ELSE killed_by END,
+                killed_at = CASE WHEN %s THEN now() ELSE killed_at END,
+                kill_reason = CASE WHEN %s THEN %s ELSE kill_reason END
+            WHERE run_key = %s AND status IN ('pending', 'running')
+            RETURNING execution_id
+            """,
+            (status, status == "killed", killed_by, status == "killed", status == "killed", kill_reason, run_key),
+        ).fetchone()
+        if updated is None:
+            raise InvalidRunTransition(
+                f"Run {run_key!r} is not pending or running, so it can't be finished. "
+                "(It may not exist, or may already be finished.)"
+            )
+
+        # Whatever hasn't executed was skipped because the run ended first (a kill, an error, ...).
+        conn.execute(
+            "UPDATE ocmer.execution_test_results SET result = 'not_run'"
+            " WHERE execution_id = %s AND result = 'pending'",
+            (updated[0],),
         )
