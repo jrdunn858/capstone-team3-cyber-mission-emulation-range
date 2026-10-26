@@ -2,11 +2,27 @@ import httpx
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+from ocmer.api.schemas.ai_scenarios import (
+    ScenarioGenerateRequest,
+    ScenarioGenerateResponse,
+)
 from ocmer.api.schemas.ollama import (
     OllamaGenerateRequest,
     OllamaGenerateResponse,
 )
 from ocmer.config import settings
+from ocmer.services.scenario_generation import (
+    InvalidScenarioOutputError,
+    UnsupportedGoalError,
+    build_scenario_prompt,
+    load_template_catalog,
+    parse_scenario_output,
+)
+
+from ocmer.services.scenario_validation import (
+    InvalidCandidateError,
+    validate_candidate,
+)
 
 router = APIRouter(prefix="/api/ollama", tags=["ollama"])
 
@@ -69,6 +85,14 @@ async def generate_response(
     request: OllamaGenerateRequest,
 ) -> OllamaGenerateResponse:
     # Send the prompt using the configured model.
+    payload = {
+        "model": settings.ollama_model,
+        "prompt": request.prompt,
+        "stream": False,
+    }
+    if request.format is not None:
+        payload["format"] = request.format
+
     try:
         async with httpx.AsyncClient(
             timeout=settings.ollama_generation_timeout_seconds,
@@ -76,11 +100,7 @@ async def generate_response(
         ) as client:
             response = await client.post(
                 f"{settings.ollama_base_url.rstrip('/')}/api/generate",
-                json={
-                    "model": settings.ollama_model,
-                    "prompt": request.prompt,
-                    "stream": False,
-                },
+                json=payload,
             )
             response.raise_for_status()
     except httpx.TimeoutException as exc:
@@ -139,4 +159,49 @@ async def generate_response(
     return OllamaGenerateResponse(
         model=data["model"],
         response=data["response"],
+    )
+
+
+@router.post("/scenario", response_model=ScenarioGenerateResponse)
+async def generate_scenario(
+    request: ScenarioGenerateRequest,
+) -> ScenarioGenerateResponse:
+    try:
+        catalog = load_template_catalog()
+    except (OSError, ValueError) as exc:
+        raise HTTPException(
+            status_code=500,
+            detail="The scenario template catalog could not be loaded.",
+        ) from exc
+
+    prompt = build_scenario_prompt(request.goal, catalog)
+    generated = await generate_response(
+        OllamaGenerateRequest(prompt=prompt, format="json")
+    )
+
+    try:
+        template_id, candidate = parse_scenario_output(
+            generated.response, catalog
+        )
+        validate_candidate(candidate, template_id, catalog)
+    except UnsupportedGoalError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=str(exc),
+        ) from exc
+    except (InvalidScenarioOutputError, InvalidCandidateError) as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=str(exc),
+        ) from exc
+    except (OSError, ValueError) as exc:
+        raise HTTPException(
+            status_code=500,
+            detail="The scenario validation configuration could not be loaded.",
+        ) from exc
+
+    return ScenarioGenerateResponse(
+        model=generated.model,
+        template_id=template_id,
+        candidate=candidate,
     )
