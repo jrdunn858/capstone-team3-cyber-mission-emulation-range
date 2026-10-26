@@ -10,7 +10,7 @@ from pydantic import ValidationError
 
 from ocmer.api.routes import ollama, scenarios
 from ocmer.api.schemas.scenarios import Scenario
-from ocmer.services.scenario_validator import (
+from ocmer.services.scenario_validation import (
     ScenarioValidationError,
     check_scenario,
     validate_candidate_scenario,

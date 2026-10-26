@@ -1,7 +1,22 @@
-"""Validate AI candidates against the shared format and template catalog."""
+"""Shared scenario validation library (tickets 2.2.1 and 3.2).
+
+Used by the CLI, the AI planner (Epic 3), the API (Epic 5) and the run/storage
+workflow to validate scenario definitions against the shared scenario schema
+(tickets 2.1.1 and 2.1.2) as well as the AI planner's approved template catalog.
+
+When a valid scenario is checked, validation passes and returns a validated
+``Scenario`` model; when it violates the schema, validation fails with
+``ScenarioValidationError`` (or ``InvalidCandidateError`` for AI template rules)
+so a run cannot start from an invalid scenario.
+"""
+
+from __future__ import annotations
 
 import json
-from typing import Any
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Mapping
 
 from jsonschema import Draft202012Validator
 from pydantic import ValidationError
@@ -10,9 +25,256 @@ from referencing import Registry, Resource
 from ocmer.api.schemas.scenarios import Scenario
 from ocmer.config import settings
 
+# Matches a Markdown code block like ```json ... ``` or ``` ... ``` so raw LLM
+# output with code blocks can be read before parsing it as JSON.
+_CODE_FENCE_PATTERN = re.compile(
+    r"^\s*```(?:json)?\s*\n(.*?)\n\s*```\s*$",
+    re.DOTALL | re.IGNORECASE,
+)
 
-class InvalidCandidateError(ValueError):
-    """A generated scenario does not satisfy the approved rules."""
+
+@dataclass(frozen=True)
+class ValidationIssue:
+    """One validation failure on a scenario field."""
+
+    path: str
+    message: str
+    error_type: str
+
+
+@dataclass(frozen=True)
+class ValidationResult:
+    """Non-throwing validation outcome returned by ``check_scenario``."""
+
+    valid: bool
+    scenario: Scenario | None
+    errors: tuple[ValidationIssue, ...] = ()
+
+    @property
+    def error_messages(self) -> list[str]:
+        # Format each issue as "field.path: message" for human-readable output.
+        return [
+            f"{issue.path}: {issue.message}" if issue.path else issue.message
+            for issue in self.errors
+        ]
+
+
+class ScenarioValidationError(ValueError):
+    """Raised when a scenario violates the shared scenario schema (2.1.1 / 2.1.2)."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        errors: list[ValidationIssue] | tuple[ValidationIssue, ...] = (),
+    ) -> None:
+        # Store errors as an immutable tuple so callers can inspect individual field failures.
+        self.errors: tuple[ValidationIssue, ...] = tuple(errors)
+        super().__init__(message)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the validation failure for CLI or API responses."""
+        return {
+            "valid": False,
+            "detail": str(self),
+            "errors": [
+                {
+                    "path": issue.path,
+                    "message": issue.message,
+                    "type": issue.error_type,
+                }
+                for issue in self.errors
+            ],
+        }
+
+
+class InvalidCandidateError(ScenarioValidationError):
+    """A generated AI scenario does not satisfy the approved template rules."""
+
+
+def _format_loc(loc: tuple[int | str, ...]) -> str:
+    """Turn a Pydantic or JSON Schema path tuple into a readable dotted path."""
+    # Empty location tuples refer to a top-level problem with the whole payload.
+    if not loc:
+        return "<root>"
+    parts: list[str] = []
+    for item in loc:
+        # Format list indices like test_cases[0] instead of test_cases.0.
+        if isinstance(item, int):
+            if parts:
+                parts[-1] = f"{parts[-1]}[{item}]"
+            else:
+                parts.append(f"[{item}]")
+        else:
+            parts.append(str(item))
+    return ".".join(parts)
+
+
+def _issues_from_pydantic(exc: ValidationError) -> list[ValidationIssue]:
+    """Convert Pydantic's ValidationError entries into our shared ValidationIssue list."""
+    issues: list[ValidationIssue] = []
+    for err in exc.errors():
+        loc = tuple(err.get("loc", ()))
+        path = _format_loc(loc)
+        msg = str(err.get("msg", "Invalid value"))
+        err_type = str(err.get("type", "validation_error"))
+        issues.append(ValidationIssue(path=path, message=msg, error_type=err_type))
+    return issues
+
+
+def _build_error(issues: list[ValidationIssue]) -> ScenarioValidationError:
+    """Create a ScenarioValidationError with a single-line summary and structured issues."""
+    if not issues:
+        return ScenarioValidationError("Scenario validation failed.")
+    # Join all field errors into one message so logs and CLI output show every problem at once.
+    summary = "; ".join(
+        f"{issue.path}: {issue.message}" if issue.path else issue.message
+        for issue in issues
+    )
+    return ScenarioValidationError(
+        f"Scenario validation failed ({len(issues)} error(s)): {summary}",
+        errors=issues,
+    )
+
+
+def _strip_code_fence(raw: str) -> str:
+    """Strip optional ```json ... ``` markdown fences from AI planner output."""
+    # If the entire string is wrapped in a Markdown code fence, extract only the inner JSON text.
+    match = _CODE_FENCE_PATTERN.match(raw)
+    if match is not None:
+        return match.group(1)
+    return raw
+
+
+def validate_scenario(
+    candidate: Scenario | Mapping[str, Any] | str | bytes | Path,
+) -> Scenario:
+    """Validate a scenario from a dict, JSON string/bytes, file Path or Scenario.
+
+    Shared validator used by the CLI, the AI planner (Epic 3), the API (Epic 5)
+    and database/run workflows. Returns a validated ``Scenario`` instance on
+    success or raises ``ScenarioValidationError`` when the input cannot be
+    parsed or violates the scenario schema.
+    """
+    # When given a file path, read the file first and validate its contents.
+    if isinstance(candidate, Path):
+        return validate_scenario_file(candidate)
+
+    data: Any = candidate
+    # Raw strings or bytes come from CLI files, stdin, or LLM responses and need JSON parsing first.
+    if isinstance(candidate, (str, bytes)):
+        text = (
+            candidate.decode("utf-8", errors="replace")
+            if isinstance(candidate, bytes)
+            else candidate
+        )
+        # Strip surrounding Markdown fences and whitespace before checking if the text is empty.
+        cleaned = _strip_code_fence(text).strip()
+        if not cleaned:
+            raise _build_error(
+                [
+                    ValidationIssue(
+                        path="<root>",
+                        message="Scenario input is empty.",
+                        error_type="json_invalid",
+                    )
+                ]
+            )
+        # Parse the raw JSON text and report line/column numbers if the syntax is broken.
+        try:
+            data = json.loads(cleaned)
+        except json.JSONDecodeError as exc:
+            raise _build_error(
+                [
+                    ValidationIssue(
+                        path="<root>",
+                        message=f"Invalid JSON: {exc.msg} (line {exc.lineno}, column {exc.colno})",
+                        error_type="json_invalid",
+                    )
+                ]
+            ) from exc
+    elif isinstance(candidate, Scenario):
+        # Convert an existing Scenario instance back into a plain dict so all rules re-run cleanly.
+        data = candidate.model_dump(exclude_none=True)
+
+    # Reject JSON arrays, numbers, or primitives before passing the payload to schema validation.
+    if not isinstance(data, Mapping):
+        raise _build_error(
+            [
+                ValidationIssue(
+                    path="<root>",
+                    message="Scenario must be a JSON object.",
+                    error_type="model_type",
+                )
+            ]
+        )
+
+    try:
+        # Check against data/scenario.schema.json first when the schema file is available.
+        shared_path = (settings.data_dir / "scenario.schema.json").resolve()
+        if shared_path.is_file():
+            shared_schema = json.loads(shared_path.read_text(encoding="utf-8-sig"))
+            Draft202012Validator.check_schema(shared_schema)
+            schema_validator = Draft202012Validator(shared_schema)
+            schema_errors = list(schema_validator.iter_errors(dict(data)))
+            if schema_errors:
+                # Let Pydantic format the field errors when it also catches them, or fall back to jsonschema's errors.
+                try:
+                    Scenario.model_validate(dict(data))
+                except ValidationError as exc:
+                    raise _build_error(_issues_from_pydantic(exc)) from exc
+                raise _build_error(
+                    [
+                        ValidationIssue(
+                            path=_format_loc(tuple(err.path)),
+                            message=err.message,
+                            error_type="json_schema",
+                        )
+                        for err in schema_errors
+                    ]
+                )
+        # Validate with the Pydantic Scenario model, which also enforces unique test_case_id values (2.1.2).
+        return Scenario.model_validate(dict(data))
+    except ValidationError as exc:
+        raise _build_error(_issues_from_pydantic(exc)) from exc
+
+
+def validate_scenario_file(path: str | Path) -> Scenario:
+    """Read and validate a scenario JSON file from disk."""
+    file_path = Path(path)
+    # Turn missing or unreadable files into a ScenarioValidationError instead of a raw OSError.
+    try:
+        raw = file_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise _build_error(
+            [
+                ValidationIssue(
+                    path=str(file_path),
+                    message=f"Could not read scenario file: {exc}",
+                    error_type="file_error",
+                )
+            ]
+        ) from exc
+    return validate_scenario(raw)
+
+
+def validate_candidate_scenario(
+    candidate: Scenario | Mapping[str, Any] | str | bytes,
+) -> Scenario:
+    """Validate an AI planner candidate scenario against the shared scenario schema."""
+    return validate_scenario(candidate)
+
+
+def check_scenario(
+    candidate: Scenario | Mapping[str, Any] | str | bytes | Path,
+) -> ValidationResult:
+    """Check a scenario without raising, returning a ``ValidationResult``."""
+    # Catch ScenarioValidationError so callers that prefer a boolean result don't need try/except.
+    try:
+        scenario = validate_scenario(candidate)
+    except ScenarioValidationError as exc:
+        return ValidationResult(valid=False, scenario=None, errors=exc.errors)
+    return ValidationResult(valid=True, scenario=scenario, errors=())
 
 
 def validate_candidate(
@@ -20,6 +282,8 @@ def validate_candidate(
     template_id: str,
     catalog: dict[str, Any],
 ) -> Scenario:
+    """Validate an AI-generated candidate against the shared schema and template catalog (3.2)."""
+    # Look up the chosen template in the approved AI catalog by its template_id.
     template = next(
         (
             item
@@ -44,6 +308,7 @@ def validate_candidate(
     Draft202012Validator.check_schema(shared_schema)
     Draft202012Validator.check_schema(ai_schema)
 
+    # Register the shared schema by URI so the AI schema's "$ref": "../scenario.schema.json" resolves locally.
     ai_schema["$id"] = ai_path.as_uri()
     registry = Registry().with_resource(
         shared_path.as_uri(),
@@ -51,24 +316,30 @@ def validate_candidate(
     )
     validator = Draft202012Validator(ai_schema, registry=registry)
 
+    # Check the AI-specific allowlist rules first.
     error = next(validator.iter_errors(candidate), None)
     if error is not None:
         raise InvalidCandidateError(
             "The candidate does not match the approved AI scenario schema."
         )
 
+    # Run the shared scenario validator (2.2.1) so AI candidates follow the exact same rules as CLI and API inputs.
     try:
-        scenario = Scenario.model_validate(candidate)
-    except ValidationError as exc:
+        scenario = validate_scenario(candidate)
+    except ScenarioValidationError as exc:
         raise InvalidCandidateError(
-            "The candidate does not satisfy the shared scenario rules."
+            "The candidate does not satisfy the shared scenario rules.",
+            errors=exc.errors,
         ) from exc
 
+    # Verify the AI did not alter any fields that the catalog marks as fixed for the selected template.
     for field in catalog["generation_policy"]["fixed_fields"]:
         if candidate.get(field) != template["scenario"][field]:
             raise InvalidCandidateError(
                 f"The candidate changed fixed field '{field}' "
                 f"for template '{template_id}'."
             )
+
+    return scenario
 
     return scenario

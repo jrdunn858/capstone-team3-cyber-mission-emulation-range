@@ -1,6 +1,6 @@
 """Scenario validation endpoints (ticket 2.2.1).
 
-Exposes the shared scenario validator (``ocmer.services.scenario_validator``)
+Exposes the shared scenario validator (``ocmer.services.scenario_validation``)
 to the API (Epic 5) and AI planner (Epic 3) so scenarios and candidate
 scenarios are checked against the shared schema before a run can start.
 """
@@ -10,7 +10,7 @@ from typing import Any
 from fastapi import APIRouter, Body, HTTPException, status
 
 from ocmer.api.schemas.scenarios import Scenario
-from ocmer.services.scenario_validator import (
+from ocmer.services.scenario_validation import (
     ScenarioValidationError,
     validate_scenario,
 )

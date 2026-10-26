@@ -27,7 +27,7 @@ import psycopg
 
 from ocmer.api.schemas.scenarios import Scenario
 from ocmer.db.scenarios import load_scenario, save_scenario
-from ocmer.services.scenario_validator import validate_scenario
+from ocmer.services.scenario_validation import validate_scenario
 
 RUN_STATUSES = frozenset({"pending", "running", "passed", "failed", "killed", "error"})
 FINISHED_STATUSES = frozenset({"passed", "failed", "killed", "error"})

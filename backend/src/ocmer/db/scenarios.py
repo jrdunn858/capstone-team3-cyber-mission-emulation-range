@@ -16,7 +16,7 @@ from pathlib import Path
 import psycopg
 
 from ocmer.api.schemas.scenarios import Scenario
-from ocmer.services.scenario_validator import validate_scenario
+from ocmer.services.scenario_validation import validate_scenario
 
 
 class UnknownTargetTemplate(LookupError):

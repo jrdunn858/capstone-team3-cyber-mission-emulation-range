@@ -1,6 +1,6 @@
 """Validate an OCMER scenario file from the CLI (task 2.2.1).
 
-Uses the shared scenario validator (``ocmer.services.scenario_validator``)
+Uses the shared scenario validator (``ocmer.services.scenario_validation``)
 that is also used by the AI planner (Epic 3) and the API (Epic 5).
 
 Usage, from the ``backend/`` directory:
@@ -16,7 +16,7 @@ import json
 import sys
 from pathlib import Path
 
-from ocmer.services.scenario_validator import (
+from ocmer.services.scenario_validation import (
     ScenarioValidationError,
     validate_scenario,
     validate_scenario_file,

@@ -22,7 +22,9 @@ from ocmer.services.scenario_generation import (
 
 from ocmer.services.scenario_validation import (
     InvalidCandidateError,
+    ScenarioValidationError,
     validate_candidate,
+    validate_candidate_scenario,
 )
 
 router = APIRouter(prefix="/api/ollama", tags=["ollama"])
@@ -205,4 +207,22 @@ async def generate_scenario(
         model=generated.model,
         template_id=template_id,
         candidate=candidate,
+    )
+
+
+def validate_generated_candidate_scenario(
+    model: str,
+    response_text: str,
+) -> OllamaCandidateScenarioResponse:
+    """Validate an AI planner response string using the shared scenario validator (2.2.1)."""
+    try:
+        scenario = validate_candidate_scenario(response_text)
+    except ScenarioValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=exc.to_dict(),
+        ) from exc
+    return OllamaCandidateScenarioResponse(
+        model=model,
+        scenario=scenario,
     )
