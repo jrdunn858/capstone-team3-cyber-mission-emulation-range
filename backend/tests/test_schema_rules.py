@@ -84,9 +84,9 @@ def test_template_component_wiring_must_be_unique(conn, ids):
     conn.execute(insert, (ids["template"], ids["component"], "web_01", "10.0.0.5"))
     rejects(conn, insert, (ids["template"], ids["component"], "web_01", "10.0.0.6"), errors.UniqueViolation)
     rejects(conn, insert, (ids["template"], ids["component"], "web_02", "10.0.0.5"), errors.UniqueViolation)
-    # The component is in use, so it can't be deleted (RESTRICT).
+    # The component is in use, so it can't be deleted (RESTRICT; PostgreSQL reports that as a foreign key violation).
     rejects(conn, "DELETE FROM ocmer.target_components WHERE component_id = %s", (ids["component"],),
-            errors.RestrictViolation)
+            errors.ForeignKeyViolation)
 
 
 def test_unapproved_ai_config_cannot_be_used_by_a_plan(conn, ids):
@@ -147,7 +147,7 @@ def test_scenario_links_to_a_catalog_vulnerability(conn, example_data):
 
 
 def test_plan_with_runs_cannot_be_deleted(conn, ids):
-    rejects(conn, "DELETE FROM ocmer.test_plans WHERE plan_id = %s", (ids["plan"],), errors.RestrictViolation)
+    rejects(conn, "DELETE FROM ocmer.test_plans WHERE plan_id = %s", (ids["plan"],), errors.ForeignKeyViolation)
 
 
 def test_run_ids_follow_the_range_id_rule(conn, ids):
