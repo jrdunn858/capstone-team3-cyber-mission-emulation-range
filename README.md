@@ -365,6 +365,16 @@ The tests use simulated Ollama responses, so Ollama does not need to
 be running. They check successful requests, invalid prompts, connection
 errors, missing models, malformed responses, and timeouts.
 
+The database tests need PostgreSQL. They build their own `ocmer_test` databases on
+the server in `OCMER_DATABASE_URL`, never touch the `ocmer` database, and are skipped
+when PostgreSQL is not running. To use a throwaway server on port 5433:
+
+```powershell
+docker run -d --name ocmer-test-pg -e POSTGRES_HOST_AUTH_METHOD=trust -p 127.0.0.1:5433:5432 postgres:17
+$env:OCMER_DATABASE_URL = "postgresql://postgres@127.0.0.1:5433/ocmer"
+uv run pytest -q
+```
+
 ## AI scenario generation (Sprint 2)
 
 With the backend and Ollama running, send a goal to
