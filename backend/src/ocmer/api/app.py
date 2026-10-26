@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.concurrency import run_in_threadpool
 
-from ocmer.api.routes import ollama, runs
+from ocmer.api.routes import ollama, runs, scenarios
 from ocmer.config import settings
 from ocmer.db.setup import prepare_database
 
@@ -31,4 +31,5 @@ app = FastAPI(
     lifespan=lifespan,
 )
 app.include_router(runs.router)
+app.include_router(scenarios.router)
 app.include_router(ollama.router)

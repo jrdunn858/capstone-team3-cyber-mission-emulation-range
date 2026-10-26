@@ -1,12 +1,17 @@
 import httpx
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel
 
 from ocmer.api.schemas.ollama import (
+    OllamaCandidateScenarioResponse,
     OllamaGenerateRequest,
     OllamaGenerateResponse,
 )
 from ocmer.config import settings
+from ocmer.services.scenario_validator import (
+    ScenarioValidationError,
+    validate_candidate_scenario,
+)
 
 router = APIRouter(prefix="/api/ollama", tags=["ollama"])
 
@@ -139,4 +144,34 @@ async def generate_response(
     return OllamaGenerateResponse(
         model=data["model"],
         response=data["response"],
+    )
+
+
+@router.post("/plan-scenario", response_model=OllamaCandidateScenarioResponse)
+async def plan_candidate_scenario(
+    request: OllamaGenerateRequest,
+) -> OllamaCandidateScenarioResponse:
+    """Generate a candidate scenario with the AI planner and validate it (2.2.1)."""
+    generated = await generate_response(request)
+    return validate_generated_candidate_scenario(
+        model=generated.model,
+        response_text=generated.response,
+    )
+
+
+def validate_generated_candidate_scenario(
+    model: str,
+    response_text: str,
+) -> OllamaCandidateScenarioResponse:
+    """Validate an AI planner response string using the shared scenario validator (2.2.1)."""
+    try:
+        scenario = validate_candidate_scenario(response_text)
+    except ScenarioValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=exc.to_dict(),
+        ) from exc
+    return OllamaCandidateScenarioResponse(
+        model=model,
+        scenario=scenario,
     )

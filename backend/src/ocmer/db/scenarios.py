@@ -10,9 +10,13 @@ A scenario file maps onto the spec's tables like this:
 
 import json
 
+from typing import Any, Mapping
+from pathlib import Path
+
 import psycopg
 
 from ocmer.api.schemas.scenarios import Scenario
+from ocmer.services.scenario_validator import validate_scenario
 
 
 class UnknownTargetTemplate(LookupError):
@@ -23,11 +27,17 @@ class ScenarioAlreadyExists(ValueError):
     """A test plan with this scenario_id is already saved."""
 
 
-def save_scenario(conn: psycopg.Connection, scenario: Scenario) -> str:
+def save_scenario(
+    conn: psycopg.Connection,
+    scenario: Scenario | Mapping[str, Any] | str | bytes | Path,
+) -> str:
     """Insert the scenario and return the new plan_id.
 
-    Everything happens in one transaction, so if any insert fails, nothing is saved.
+    The scenario is validated through the shared scenario validator (2.2.1)
+    before anything touches the database. Everything happens in one transaction,
+    so if validation or any insert fails, nothing is saved.
     """
+    scenario = validate_scenario(scenario)
     with conn.transaction():
         row = conn.execute(
             "SELECT template_id FROM ocmer.target_templates WHERE template_key = %s",
@@ -149,4 +159,4 @@ def load_scenario(conn: psycopg.Connection, scenario_key: str) -> Scenario | Non
     }
     if description is not None:
         data["description"] = description
-    return Scenario.model_validate(data)
+    return validate_scenario(data)

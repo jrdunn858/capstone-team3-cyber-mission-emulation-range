@@ -1,23 +1,33 @@
-"""Checks for the scenario file rules (tickets 2.1.1 and 2.1.2). No database needed."""
+"""Checks for the scenario file rules (tickets 2.1.1 and 2.1.2) and shared validator (2.2.1). No database needed."""
 
 import copy
 import json
 from pathlib import Path
 
 import pytest
+from fastapi import HTTPException
 from pydantic import ValidationError
 
+from ocmer.api.routes import ollama, scenarios
 from ocmer.api.schemas.scenarios import Scenario
+from ocmer.services.scenario_validator import (
+    ScenarioValidationError,
+    check_scenario,
+    validate_candidate_scenario,
+    validate_scenario,
+    validate_scenario_file,
+)
 
 DATA_DIR = Path(__file__).resolve().parents[2] / "data"
 SCHEMA_PATH = DATA_DIR / "scenario.schema.json"
+EXAMPLE_PATH = DATA_DIR / "scenario.example.json"
 
 
 # Defined here as well as in conftest.py, so these checks don't depend on the
 # database test setup.
 @pytest.fixture
 def example_data():
-    return json.loads((DATA_DIR / "scenario.example.json").read_text(encoding="utf-8"))
+    return json.loads(EXAMPLE_PATH.read_text(encoding="utf-8"))
 
 
 # Every required field, as a path into the scenario file.
@@ -51,6 +61,8 @@ def test_missing_required_field_is_invalid(example_data, path):
     del parent[path[-1]]
     with pytest.raises(ValidationError):
         Scenario.model_validate(data)
+    with pytest.raises(ScenarioValidationError):
+        validate_scenario(data)
 
 
 def test_duplicate_test_case_id_is_invalid(example_data):
@@ -58,6 +70,8 @@ def test_duplicate_test_case_id_is_invalid(example_data):
     data["test_cases"][1]["test_case_id"] = "tc-01"
     with pytest.raises(ValidationError, match="Duplicate test_case_id: tc-01"):
         Scenario.model_validate(data)
+    with pytest.raises(ScenarioValidationError, match="Duplicate test_case_id: tc-01"):
+        validate_scenario(data)
 
 
 def test_blank_text_is_invalid(example_data):
@@ -65,6 +79,8 @@ def test_blank_text_is_invalid(example_data):
     data["test_cases"][0]["action"] = "   "
     with pytest.raises(ValidationError):
         Scenario.model_validate(data)
+    with pytest.raises(ScenarioValidationError):
+        validate_scenario(data)
 
 
 def test_unknown_field_is_invalid(example_data):
@@ -72,6 +88,8 @@ def test_unknown_field_is_invalid(example_data):
     data["test_cases"][0]["expected_outcom"] = "typo"
     with pytest.raises(ValidationError):
         Scenario.model_validate(data)
+    with pytest.raises(ScenarioValidationError):
+        validate_scenario(data)
 
 
 def test_json_schema_file_lists_the_same_required_fields():
@@ -81,3 +99,111 @@ def test_json_schema_file_lists_the_same_required_fields():
         name for name, field in Scenario.model_fields.items() if field.is_required()
     }
     assert set(schema["$defs"]["test_case"]["required"]) == {"test_case_id", "action", "expected_outcome"}
+
+
+def test_shared_validator_accepts_dict_json_and_path(example_data):
+    from_dict = validate_scenario(example_data)
+    from_json = validate_scenario(json.dumps(example_data))
+    from_file = validate_scenario_file(EXAMPLE_PATH)
+    from_path = validate_scenario(EXAMPLE_PATH)
+    assert from_dict == from_json == from_file == from_path
+
+    result = check_scenario(example_data)
+    assert result.valid is True
+    assert result.scenario == from_dict
+    assert result.errors == ()
+
+
+def test_shared_validator_rejects_invalid_json_and_records_errors(example_data):
+    with pytest.raises(ScenarioValidationError) as exc_info:
+        validate_scenario("{not valid json")
+    assert exc_info.value.errors[0].error_type == "json_invalid"
+
+    bad = copy.deepcopy(example_data)
+    del bad["scenario_name"]
+    result = check_scenario(bad)
+    assert result.valid is False
+    assert result.scenario is None
+    assert any(issue.path == "scenario_name" for issue in result.errors)
+
+
+def test_ai_planner_candidate_scenario_uses_shared_validator(example_data):
+    fenced = f"```json\n{json.dumps(example_data, indent=2)}\n```"
+    validated = validate_candidate_scenario(fenced)
+    assert validated.scenario_id == example_data["scenario_id"]
+
+    invalid_candidate = copy.deepcopy(example_data)
+    invalid_candidate["test_cases"] = []
+    with pytest.raises(ScenarioValidationError) as exc_info:
+        validate_candidate_scenario(json.dumps(invalid_candidate))
+    assert any(issue.path == "test_cases" for issue in exc_info.value.errors)
+
+
+def test_api_validate_and_plan_scenario_endpoints(example_data):
+    validated = scenarios.validate_scenario_endpoint(example_data)
+    assert validated.scenario_id == example_data["scenario_id"]
+
+    bad = copy.deepcopy(example_data)
+    bad["scenario_format_version"] = "2.0"
+    with pytest.raises(HTTPException) as exc_info:
+        scenarios.validate_scenario_endpoint(bad)
+    assert exc_info.value.status_code == 422
+    assert exc_info.value.detail["valid"] is False
+
+    # AI planner endpoint uses the same validator on Ollama's candidate scenario.
+    plan_ok = ollama.validate_generated_candidate_scenario("test-model", json.dumps(example_data))
+    assert plan_ok.scenario.scenario_id == example_data["scenario_id"]
+
+    with pytest.raises(HTTPException) as plan_exc:
+        ollama.validate_generated_candidate_scenario("test-model", json.dumps(bad))
+    assert plan_exc.value.status_code == 422
+    assert plan_exc.value.detail["valid"] is False
+
+
+def test_cli_validator_script(example_data, tmp_path, capsys):
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from scripts.validate_scenario import main as cli_main
+
+    assert cli_main([str(EXAMPLE_PATH)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["valid"] is True
+    assert out["scenario_id"] == example_data["scenario_id"]
+
+    invalid_path = tmp_path / "invalid.scenario.json"
+    bad = copy.deepcopy(example_data)
+    bad["test_cases"][1]["test_case_id"] = "tc-01"
+    invalid_path.write_text(json.dumps(bad), encoding="utf-8")
+
+    assert cli_main([str(invalid_path)]) == 1
+    err = capsys.readouterr().err
+    assert "Duplicate test_case_id: tc-01" in err
+
+
+
+def test_invalid_scenario_does_not_start_a_run(example_data):
+    from ocmer.db.runs import create_run_for_scenario
+    from ocmer.db.scenarios import save_scenario
+
+    executed_queries = []
+
+    class FakeConn:
+        def execute(self, sql, params=()):
+            executed_queries.append((sql, params))
+            raise AssertionError("Database should not be queried when scenario validation fails")
+
+        def transaction(self):
+            raise AssertionError("Transaction should not be opened when scenario validation fails")
+
+    invalid_data = copy.deepcopy(example_data)
+    del invalid_data["vulnerability"]
+
+    with pytest.raises(ScenarioValidationError):
+        save_scenario(FakeConn(), invalid_data)  # type: ignore[arg-type]
+
+    with pytest.raises(ScenarioValidationError):
+        create_run_for_scenario(FakeConn(), invalid_data)  # type: ignore[arg-type]
+
+    assert executed_queries == []
+

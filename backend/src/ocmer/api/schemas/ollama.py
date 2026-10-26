@@ -1,5 +1,7 @@
 from pydantic import BaseModel, Field, field_validator
 
+from ocmer.api.schemas.scenarios import Scenario
+
 
 class OllamaGenerateRequest(BaseModel):
     prompt: str = Field(min_length=1, max_length=16000)
@@ -15,3 +17,8 @@ class OllamaGenerateRequest(BaseModel):
 class OllamaGenerateResponse(BaseModel):
     model: str
     response: str
+
+
+class OllamaCandidateScenarioResponse(BaseModel):
+    model: str
+    scenario: Scenario
