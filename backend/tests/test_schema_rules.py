@@ -84,9 +84,9 @@ def test_template_component_wiring_must_be_unique(conn, ids):
     conn.execute(insert, (ids["template"], ids["component"], "web_01", "10.0.0.5"))
     rejects(conn, insert, (ids["template"], ids["component"], "web_01", "10.0.0.6"), errors.UniqueViolation)
     rejects(conn, insert, (ids["template"], ids["component"], "web_02", "10.0.0.5"), errors.UniqueViolation)
-    # The component is in use, so it can't be deleted (RESTRICT).
+    # The component is in use, so it can't be deleted (RESTRICT; PostgreSQL reports that as a foreign key violation).
     rejects(conn, "DELETE FROM ocmer.target_components WHERE component_id = %s", (ids["component"],),
-            errors.RestrictViolation)
+            errors.ForeignKeyViolation)
 
 
 def test_unapproved_ai_config_cannot_be_used_by_a_plan(conn, ids):
@@ -147,7 +147,16 @@ def test_scenario_links_to_a_catalog_vulnerability(conn, example_data):
 
 
 def test_plan_with_runs_cannot_be_deleted(conn, ids):
-    rejects(conn, "DELETE FROM ocmer.test_plans WHERE plan_id = %s", (ids["plan"],), errors.RestrictViolation)
+    rejects(conn, "DELETE FROM ocmer.test_plans WHERE plan_id = %s", (ids["plan"],), errors.ForeignKeyViolation)
+
+
+def test_run_ids_follow_the_range_id_rule(conn, ids):
+    # A run's environment is the range named after its run ID, so run IDs use the range
+    # ID rule (migration 0004). The fixture's "run-0001" already passed it.
+    for run_key in ("RUN-001", "run.1", "-run"):
+        rejects(conn, "INSERT INTO ocmer.scenario_executions (run_key, plan_id, scenario_title_snapshot,"
+                      " template_key_snapshot) VALUES (%s, %s, 'SSH check', 'linux-basic')",
+                (run_key, ids["plan"]), errors.CheckViolation)
 
 
 def test_run_results_follow_the_dashboard_rules(conn, ids):
@@ -164,7 +173,14 @@ def test_run_results_follow_the_dashboard_rules(conn, ids):
     rejects(conn, "UPDATE ocmer.execution_test_results SET result = 'passed' WHERE test_case_key = 'tc-01'")
     rejects(conn, "UPDATE ocmer.scenario_executions SET killed_by = 'operator' WHERE execution_id = %s",
             (ids["execution"],))
-    rejects(conn, "UPDATE ocmer.scenario_executions SET peak_cpu_percent = 150 WHERE execution_id = %s",
+    # Peak CPU is percent of one core added up across containers, so it can go above 100
+    # (migration 0003), but not below zero.
+    for peak in (150, 1200):
+        conn.execute("UPDATE ocmer.scenario_executions SET peak_cpu_percent = %s WHERE execution_id = %s",
+                     (peak, ids["execution"]))
+        assert one(conn, "SELECT peak_cpu_percent FROM ocmer.scenario_executions WHERE execution_id = %s",
+                   (ids["execution"],)) == peak
+    rejects(conn, "UPDATE ocmer.scenario_executions SET peak_cpu_percent = -1 WHERE execution_id = %s",
             (ids["execution"],))
 
 

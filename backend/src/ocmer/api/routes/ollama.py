@@ -2,15 +2,27 @@ import httpx
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel
 
+from ocmer.api.schemas.ai_scenarios import (
+    ScenarioGenerateRequest,
+    ScenarioGenerateResponse,
+)
 from ocmer.api.schemas.ollama import (
     OllamaCandidateScenarioResponse,
     OllamaGenerateRequest,
     OllamaGenerateResponse,
 )
 from ocmer.config import settings
-from ocmer.services.scenario_validator import (
-    ScenarioValidationError,
-    validate_candidate_scenario,
+from ocmer.services.scenario_generation import (
+    InvalidScenarioOutputError,
+    UnsupportedGoalError,
+    build_scenario_prompt,
+    load_template_catalog,
+    parse_scenario_output,
+)
+
+from ocmer.services.scenario_validation import (
+    InvalidCandidateError,
+    validate_candidate,
 )
 
 router = APIRouter(prefix="/api/ollama", tags=["ollama"])
@@ -74,6 +86,14 @@ async def generate_response(
     request: OllamaGenerateRequest,
 ) -> OllamaGenerateResponse:
     # Send the prompt using the configured model.
+    payload = {
+        "model": settings.ollama_model,
+        "prompt": request.prompt,
+        "stream": False,
+    }
+    if request.format is not None:
+        payload["format"] = request.format
+
     try:
         async with httpx.AsyncClient(
             timeout=settings.ollama_generation_timeout_seconds,
@@ -81,11 +101,7 @@ async def generate_response(
         ) as client:
             response = await client.post(
                 f"{settings.ollama_base_url.rstrip('/')}/api/generate",
-                json={
-                    "model": settings.ollama_model,
-                    "prompt": request.prompt,
-                    "stream": False,
-                },
+                json=payload,
             )
             response.raise_for_status()
     except httpx.TimeoutException as exc:
@@ -147,31 +163,46 @@ async def generate_response(
     )
 
 
-@router.post("/plan-scenario", response_model=OllamaCandidateScenarioResponse)
-async def plan_candidate_scenario(
-    request: OllamaGenerateRequest,
-) -> OllamaCandidateScenarioResponse:
-    """Generate a candidate scenario with the AI planner and validate it (2.2.1)."""
-    generated = await generate_response(request)
-    return validate_generated_candidate_scenario(
-        model=generated.model,
-        response_text=generated.response,
+@router.post("/scenario", response_model=ScenarioGenerateResponse)
+async def generate_scenario(
+    request: ScenarioGenerateRequest,
+) -> ScenarioGenerateResponse:
+    try:
+        catalog = load_template_catalog()
+    except (OSError, ValueError) as exc:
+        raise HTTPException(
+            status_code=500,
+            detail="The scenario template catalog could not be loaded.",
+        ) from exc
+
+    prompt = build_scenario_prompt(request.goal, catalog)
+    generated = await generate_response(
+        OllamaGenerateRequest(prompt=prompt, format="json")
     )
 
-
-def validate_generated_candidate_scenario(
-    model: str,
-    response_text: str,
-) -> OllamaCandidateScenarioResponse:
-    """Validate an AI planner response string using the shared scenario validator (2.2.1)."""
     try:
-        scenario = validate_candidate_scenario(response_text)
-    except ScenarioValidationError as exc:
+        template_id, candidate = parse_scenario_output(
+            generated.response, catalog
+        )
+        validate_candidate(candidate, template_id, catalog)
+    except UnsupportedGoalError as exc:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=exc.to_dict(),
+            status_code=422,
+            detail=str(exc),
         ) from exc
-    return OllamaCandidateScenarioResponse(
-        model=model,
-        scenario=scenario,
+    except (InvalidScenarioOutputError, InvalidCandidateError) as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=str(exc),
+        ) from exc
+    except (OSError, ValueError) as exc:
+        raise HTTPException(
+            status_code=500,
+            detail="The scenario validation configuration could not be loaded.",
+        ) from exc
+
+    return ScenarioGenerateResponse(
+        model=generated.model,
+        template_id=template_id,
+        candidate=candidate,
     )

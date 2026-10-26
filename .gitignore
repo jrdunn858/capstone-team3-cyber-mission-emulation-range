@@ -55,3 +55,8 @@ dist/
 
 # Other
 AGENTS.md
+
+# Include AI scenario definitions.
+!data/ai/
+!data/ai/approved-templates.json
+!data/ai/scenario.schema.json
