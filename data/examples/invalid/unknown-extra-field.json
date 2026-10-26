@@ -1,0 +1,20 @@
+{
+  "scenario_format_version": "1.0",
+  "scenario_id": "scn-unknown-field",
+  "scenario_name": "Scenario with a typo in a field name",
+  "target_template": "linux-basic",
+  "vulnerability": {
+    "name": "Unknown field check",
+    "version": "1.0"
+  },
+  "environment_config": {},
+  "test_cases": [
+    {
+      "test_case_id": "tc-01",
+      "action": "Check target configuration.",
+      "expected_outcome": "Configuration matches.",
+      "expected_outcom": "Typo field that is not in the schema."
+    }
+  ]
+}
+
