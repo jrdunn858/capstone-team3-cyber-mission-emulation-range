@@ -1,0 +1,34 @@
+{
+  "scenario_format_version": "1.0",
+  "scenario_id": "scn-multi-step-audit",
+  "scenario_name": "Multi-step Linux target configuration audit",
+  "description": "Runs three ordered checks against the Linux target environment.",
+  "target_template": "linux-basic",
+  "vulnerability": {
+    "id": "OCMER-AUDIT-003",
+    "name": "Target filesystem and service audit",
+    "version": "1.2"
+  },
+  "environment_config": {
+    "profile": "lab",
+    "audit_logging": "enabled"
+  },
+  "test_cases": [
+    {
+      "test_case_id": "tc-os-release",
+      "action": "Read ID and VERSION_ID from /etc/os-release inside the target container.",
+      "expected_outcome": "ID is ubuntu and VERSION_ID is 24.04."
+    },
+    {
+      "test_case_id": "tc-target-data",
+      "action": "Check whether /target-data exists as a directory inside the target container.",
+      "expected_outcome": "/target-data exists and is a directory."
+    },
+    {
+      "test_case_id": "tc-permissions",
+      "action": "Check file permissions on /target-data.",
+      "expected_outcome": "Directory permissions match the configured baseline."
+    }
+  ]
+}
+

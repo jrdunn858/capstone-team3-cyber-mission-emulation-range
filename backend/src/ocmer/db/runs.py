@@ -20,8 +20,14 @@ the ones that never executed as not_run.
 import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Mapping
 
 import psycopg
+
+from ocmer.api.schemas.scenarios import Scenario
+from ocmer.db.scenarios import load_scenario, save_scenario
+from ocmer.services.scenario_validation import validate_scenario
 
 RUN_STATUSES = frozenset({"pending", "running", "passed", "failed", "killed", "error"})
 FINISHED_STATUSES = frozenset({"passed", "failed", "killed", "error"})
@@ -98,6 +104,33 @@ def create_run(conn: psycopg.Connection, plan_id: str, *, run_key: str | None = 
             (row[0], plan_id),
         )
     return NewRun(execution_id=str(row[0]), run_key=run_key, status=row[1])
+
+
+def create_run_for_scenario(
+    conn: psycopg.Connection,
+    scenario: Scenario | Mapping[str, Any] | str | bytes | Path,
+    *,
+    run_key: str | None = None,
+) -> NewRun:
+    """Validate a scenario and create a run record for it (2.2.1, 2.4.4).
+
+    When the scenario violates the schema, ``ScenarioValidationError`` is raised
+    before anything is saved or started, so the run does not start.
+    If the validated scenario is not yet saved in ``ocmer.test_plans``, it is
+    saved first; otherwise the existing plan is reused.
+    """
+    validated = validate_scenario(scenario)
+    row = conn.execute(
+        "SELECT plan_id FROM ocmer.test_plans WHERE scenario_key = %s",
+        (validated.scenario_id,),
+    ).fetchone()
+    if row is None:
+        plan_id = save_scenario(conn, validated)
+    else:
+        # Ensure the stored scenario also still satisfies validation.
+        load_scenario(conn, validated.scenario_id)
+        plan_id = str(row[0])
+    return create_run(conn, plan_id, run_key=run_key)
 
 
 def mark_run_started(conn: psycopg.Connection, run_key: str) -> None:

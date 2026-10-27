@@ -1,0 +1,19 @@
+{
+  "scenario_format_version": "1.0",
+  "scenario_id": "scn-blank-fields",
+  "scenario_name": "   ",
+  "target_template": "linux-basic",
+  "vulnerability": {
+    "name": "Blank text check",
+    "version": "1.0"
+  },
+  "environment_config": {},
+  "test_cases": [
+    {
+      "test_case_id": "tc-01",
+      "action": "   ",
+      "expected_outcome": "The setting is enabled."
+    }
+  ]
+}
+
