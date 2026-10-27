@@ -1,8 +1,10 @@
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+import psycopg
+from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import JSONResponse
 
 from ocmer.api.routes import ollama, runs
 from ocmer.config import settings
@@ -30,5 +32,14 @@ app = FastAPI(
     version="0.1.0",
     lifespan=lifespan,
 )
+
+
+@app.exception_handler(psycopg.OperationalError)
+async def database_unavailable(request: Request, exc: psycopg.OperationalError) -> JSONResponse:
+    # The error text can name the database host and user, so it goes to the log, not to the caller.
+    logger.error("Database unavailable for %s %s: %s", request.method, request.url.path, exc)
+    return JSONResponse(status_code=503, content={"detail": "The database is not reachable."})
+
+
 app.include_router(runs.router)
 app.include_router(ollama.router)
