@@ -81,3 +81,21 @@ def rejects(conn, sql, params=(), error=psycopg.errors.IntegrityError):
 @pytest.fixture
 def example_data():
     return json.loads(EXAMPLE_PATH.read_text(encoding='utf-8'))
+
+
+@pytest.fixture
+def api_client(conn):
+    """A test client for the API that uses this test's own database connection.
+
+    The connection's transaction is rolled back after the test, so the request sees the runs a test
+    creates and none of them are saved. The client isn't entered as a context manager, so the
+    app's startup step doesn't run.
+    """
+    from fastapi.testclient import TestClient
+
+    from ocmer.api.app import app
+    from ocmer.api.deps import get_conn
+
+    app.dependency_overrides[get_conn] = lambda: conn
+    yield TestClient(app)
+    app.dependency_overrides.pop(get_conn, None)
