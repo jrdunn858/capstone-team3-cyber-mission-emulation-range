@@ -1,13 +1,15 @@
 """Dashboard run endpoints.
 
-Task 5.1.1 defines the paths and schemas only. Each handler returns 501 until its
-implementation task lands (named in the handler).
+Task 5.1.1 defines the paths and schemas. Each handler returns 501 until its implementation
+task lands (named in the handler); GET /api/runs (5.2.1) is built.
 """
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Body, HTTPException, status
+import psycopg
+from fastapi import APIRouter, Body, Depends, HTTPException, status
 
+from ocmer.api.deps import get_conn
 from ocmer.api.schemas import run_examples
 from ocmer.api.schemas.common import ErrorResponse
 from ocmer.api.schemas.runs import (
@@ -17,8 +19,7 @@ from ocmer.api.schemas.runs import (
     RunDetail,
     RunSummary,
 )
-
-router = APIRouter(prefix="/api/runs", tags=["runs"])
+from ocmer.db.run_queries import list_run_summaries
 
 
 def _example(description: str, value: dict, model: type | None = None) -> dict[str, Any]:
@@ -29,6 +30,12 @@ def _example(description: str, value: dict, model: type | None = None) -> dict[s
 
 
 RUN_NOT_FOUND = _example("No run has this ID.", run_examples.RUN_NOT_FOUND, ErrorResponse)
+DATABASE_UNAVAILABLE = _example(
+    "The database can't be reached.", run_examples.DATABASE_UNAVAILABLE, ErrorResponse
+)
+
+# Every endpoint here reads or writes the database, so each can answer 503 (the handler is in app.py).
+router = APIRouter(prefix="/api/runs", tags=["runs"], responses={503: DATABASE_UNAVAILABLE})
 
 
 def _not_implemented(task: str) -> HTTPException:
@@ -39,11 +46,15 @@ def _not_implemented(task: str) -> HTTPException:
     "",
     response_model=list[RunSummary],
     summary="List runs",
-    responses={200: _example("Run summaries, newest first.", run_examples.RUN_LIST)},
+    responses={200: _example("Run summaries, newest first (by when each run was created).", run_examples.RUN_LIST)},
 )
-def list_runs() -> list[RunSummary]:
-    """Return a summary of every run, newest first. Returns an empty list when no runs exist."""
-    raise _not_implemented("5.2.1")
+def list_runs(conn: Annotated[psycopg.Connection, Depends(get_conn)]) -> list[RunSummary]:
+    """Return a summary of every run, newest first.
+
+    Newest means most recently created, so a run that has not started yet is at the top. Returns an
+    empty list when no runs exist.
+    """
+    return list_run_summaries(conn)
 
 
 @router.get(

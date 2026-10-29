@@ -1,0 +1,24 @@
+{
+  "scenario_format_version": "1.0",
+  "scenario_id": "scn-duplicate-tc-id",
+  "scenario_name": "Scenario with duplicate test_case_id values",
+  "target_template": "linux-basic",
+  "vulnerability": {
+    "name": "Duplicate ID test",
+    "version": "1.0"
+  },
+  "environment_config": {},
+  "test_cases": [
+    {
+      "test_case_id": "tc-01",
+      "action": "First test action.",
+      "expected_outcome": "First outcome."
+    },
+    {
+      "test_case_id": "tc-01",
+      "action": "Second test action reusing tc-01.",
+      "expected_outcome": "Second outcome."
+    }
+  ]
+}
+

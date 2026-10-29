@@ -1,0 +1,19 @@
+{
+  "scenario_format_version": "2.0",
+  "scenario_id": "scn-bad-version",
+  "scenario_name": "Scenario with unsupported format version",
+  "target_template": "linux-basic",
+  "vulnerability": {
+    "name": "Format version check",
+    "version": "1.0"
+  },
+  "environment_config": {},
+  "test_cases": [
+    {
+      "test_case_id": "tc-01",
+      "action": "Check version.",
+      "expected_outcome": "Version is supported."
+    }
+  ]
+}
+

@@ -12,11 +12,11 @@
           "runs"
         ],
         "summary": "List runs",
-        "description": "Return a summary of every run, newest first. Returns an empty list when no runs exist.",
+        "description": "Return a summary of every run, newest first.\n\nNewest means most recently created, so a run that has not started yet is at the top. Returns an\nempty list when no runs exist.",
         "operationId": "list_runs_api_runs_get",
         "responses": {
           "200": {
-            "description": "Run summaries, newest first.",
+            "description": "Run summaries, newest first (by when each run was created).",
             "content": {
               "application/json": {
                 "schema": {
@@ -47,6 +47,19 @@
                     "duration_seconds": 216.0
                   }
                 ]
+              }
+            }
+          },
+          "503": {
+            "description": "The database can't be reached.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "detail": "The database is not reachable."
+                }
               }
             }
           }
@@ -115,6 +128,19 @@
                       "duration_seconds": 30.4
                     }
                   ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The database can't be reached.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "The database is not reachable."
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -195,6 +221,19 @@
               }
             }
           },
+          "503": {
+            "description": "The database can't be reached.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "The database is not reachable."
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "No run has this ID.",
             "content": {
@@ -272,6 +311,19 @@
                   "killed_by": "operator",
                   "killed_at": "2026-10-05T14:11:00Z",
                   "kill_reason": "Target CPU pinned at 100%"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The database can't be reached.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "The database is not reachable."
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }

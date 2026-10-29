@@ -10,8 +10,10 @@ compose.override.yaml
 # Runtime / persistent data
 data/*
 !data/.gitkeep
+!data/storagePlan.md
 !data/scenario.schema.json
 !data/scenario.example.json
+!data/scenario_schema_spec.txt
 *.db
 *.sqlite
 *.sqlite3
@@ -53,3 +55,12 @@ dist/
 
 # Other
 AGENTS.md
+
+# Include AI scenario definitions.
+!data/ai/
+!data/ai/approved-templates.json
+!data/ai/scenario.schema.json
+
+# Include scenario CLI example files.
+!data/examples/
+!data/examples/**

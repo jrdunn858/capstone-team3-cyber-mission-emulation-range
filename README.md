@@ -71,6 +71,19 @@ with:
 uv run python scripts/destroy_range.py range-001
 ```
 
+Reset an environment to its starting state — running targets are stopped
+gracefully, then the environment is torn down and recreated with its
+original configuration (profile, replica count). The recreated
+environment is a clean baseline: changes made inside the old targets
+(e.g. files in `/target-data`) do not survive. Use `--create` (the
+default) to leave targets created but not started, or `--start` to start
+the recreated targets — with:
+
+```bash
+uv run python scripts/reset_range.py range-001 --create
+uv run python scripts/reset_range.py range-001 --start
+```
+
 Show the active environment and its resources with:
 
 ```bash
@@ -123,17 +136,49 @@ Remove-Item data/lifecycle.log
 With Docker Desktop running, from the repository root:
 
 ```powershell
-./run-backend.ps1            # build and start; API docs at http://127.0.0.1:8000/docs
-docker stop ocmer-backend    # stop it
+./run-backend.ps1                           # build and start; API docs at http://127.0.0.1:8000/docs
+docker stop ocmer-backend ocmer-postgres    # stop it
 ```
 
-The script builds the images it needs and starts the backend in Docker with access to this
-computer's Docker, so the range lifecycle (1.2) can create and manage target environments
-("Docker outside of Docker": they appear in `docker ps` here). Options: `-ApiOnly` (no Docker
-access), `-Port 8001`, `-Foreground` (logs in this terminal) and `-NoBuild`.
+The script builds the images it needs, starts PostgreSQL in a container, and starts the backend
+in Docker with access to this computer's Docker, so the range lifecycle (1.2) can create and
+manage target environments ("Docker outside of Docker": they appear in `docker ps` here). The
+backend creates its database and runs the migrations when it starts.
+
+Options:
+- `-ApiOnly`: no Docker access.
+- `-Port 8001`: a different port.
+- `-Foreground`: logs in this terminal.
+- `-NoBuild`: skip rebuilding the backend image.
+- `-NoDatabase`: no PostgreSQL. The API skips its database setup.
+- `-DatabaseUrl <url>`: use your own PostgreSQL instead, for example
+  `postgresql://postgres@host.docker.internal:5432/ocmer` for one installed on this computer.
 
 The API is published on `127.0.0.1` only. With Docker access, the backend can control every
 container on this computer, and the API has no sign-in yet.
+
+#### The database
+
+PostgreSQL runs in the `ocmer-postgres` container. Its data is kept between runs in the
+`ocmer-pgdata` volume. It isn't published on this computer: only the backend reaches it, on the
+private `ocmer-app` network, so it needs no password. To start over with an empty database:
+
+```powershell
+docker rm -f ocmer-postgres
+docker volume rm ocmer-pgdata
+```
+
+#### Sample runs
+
+To fill the runs list with one run in each status, so `npm run dev:api` has something to show:
+
+```powershell
+docker exec ocmer-backend docker-entrypoint.sh python /repo/backend/scripts/seed_demo_runs.py
+```
+
+Running it again replaces the sample runs (their IDs start with `run-demo-`) and leaves other runs
+alone. They have no measurements or events yet. In Git Bash, start the command with
+`MSYS_NO_PATHCONV=1`, or Git Bash turns `/repo/...` into a Windows path and the script isn't found.
 
 #### Without the script
 
@@ -141,19 +186,31 @@ The same thing by hand, from the repository root (run `./build.ps1` once first f
 image):
 
 ```powershell
+docker network create ocmer-app
+docker run -d --name ocmer-postgres --network ocmer-app `
+  -v ocmer-pgdata:/var/lib/postgresql/data -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17
 docker build -t ocmer-backend backend
-docker run --rm --name ocmer-backend -p 127.0.0.1:8000:8000 `
+docker run --rm --name ocmer-backend --network ocmer-app -p 127.0.0.1:8000:8000 `
   -v /var/run/docker.sock:/var/run/docker.sock `
   -v "${PWD}:/repo:ro" -v "${PWD}/data:/repo/data" `
   -e OCMER_COMPOSE_FILE=/repo/compose.yaml -e OCMER_DATA_DIR=/repo/data `
+  -e OCMER_DATABASE_URL=postgresql://postgres@ocmer-postgres:5432/ocmer `
   -e OCMER_OLLAMA_BASE_URL=http://host.docker.internal:11434 `
   ocmer-backend
 ```
 
-The socket gives the container this computer's Docker, the `/repo` mounts let the lifecycle find
-`compose.yaml` and share its registry and log with `backend/scripts`, and the Ollama URL points
-at Ollama on this computer. For the API only, leave out the three `-v` options and the
-`OCMER_COMPOSE_FILE` and `OCMER_DATA_DIR` settings.
+The first time, wait a few seconds after starting PostgreSQL. It sets up its files before it
+accepts connections.
+
+What each part does:
+- The socket gives the container this computer's Docker.
+- The `/repo` mounts let the lifecycle find `compose.yaml` and share its registry and log with
+  `backend/scripts`.
+- The database URL points at the `ocmer-postgres` container.
+- The Ollama URL points at Ollama on this computer.
+
+For the API only, leave out the three `-v` options and the `OCMER_COMPOSE_FILE` and
+`OCMER_DATA_DIR` settings.
 
 #### Troubleshooting
 
@@ -177,6 +234,11 @@ cd backend
 uv sync                                   # create .venv and install dependencies
 uv run fastapi dev src/ocmer/api/app.py   # start the API at http://127.0.0.1:8000
 ```
+
+The API needs PostgreSQL 14 or later when it starts. It connects to
+`postgresql://postgres@localhost:5432/ocmer` unless `OCMER_DATABASE_URL` says otherwise, then
+creates the database and runs the migrations. To start it without a database, run
+`$env:OCMER_MIGRATE_ON_STARTUP = "false"` first.
 
 Open <http://127.0.0.1:8000/docs> for API documentation. The dashboard API
  is described in [docs/api/dashboard-api.md](docs/api/dashboard-api.md).
@@ -227,6 +289,9 @@ cd backend
 uv sync --locked
 uv run fastapi dev src/ocmer/api/app.py
 ```
+
+The backend also needs PostgreSQL when it starts. See
+[Run locally (without Docker)](#run-locally-without-docker), or use `./run-backend.ps1`.
 
 By default, the backend connects to http://127.0.0.1:11434 and uses
 llama3.2:3b. The connection timeout is 10 seconds, and the generation
@@ -311,3 +376,64 @@ uv run pytest tests/test_ollama.py -q
 The tests use simulated Ollama responses, so Ollama does not need to
 be running. They check successful requests, invalid prompts, connection
 errors, missing models, malformed responses, and timeouts.
+
+The database tests need PostgreSQL. They build their own `ocmer_test` databases on
+the server in `OCMER_DATABASE_URL`, never touch the `ocmer` database, and are skipped
+when PostgreSQL is not running. To use a throwaway server on port 5433:
+
+```powershell
+docker run -d --name ocmer-test-pg -e POSTGRES_HOST_AUTH_METHOD=trust -p 127.0.0.1:5433:5432 postgres:17
+$env:OCMER_DATABASE_URL = "postgresql://postgres@127.0.0.1:5433/ocmer"
+uv run pytest -q
+```
+
+## AI scenario generation (Sprint 2)
+
+With the backend and Ollama running, send a goal to
+`POST /api/ollama/scenario`.
+
+The initial template catalog supports Ubuntu 24.04 verification and
+`/target-data` directory verification. These baseline templates are
+proposed for team review.
+
+The endpoint validates generated candidates against the shared scenario
+format, AI schema, and selected template. Unsupported goals return 422;
+invalid model output returns 502. Generation does not execute a scenario.
+
+### Export a candidate file with PowerShell
+
+Run from the repository root:
+
+```powershell
+$body = @{
+    goal = "Verify that the target data directory exists"
+} | ConvertTo-Json
+
+$result = Invoke-RestMethod `
+    -Uri "http://127.0.0.1:8000/api/ollama/scenario" `
+    -Method Post `
+    -ContentType "application/json" `
+    -Body $body `
+    -ErrorAction Stop
+
+if ($null -eq $result.candidate) {
+    throw "The response did not contain a candidate."
+}
+
+$candidatePath = Join-Path $env:TEMP "ocmer-candidate-scenario.json"
+$candidateJson = $result.candidate | ConvertTo-Json -Depth 20
+[System.IO.File]::WriteAllText($candidatePath, $candidateJson)
+Write-Output "Saved candidate to $candidatePath"
+```
+
+Only the candidate is exported; the API response wrapper is excluded.
+
+### Run the relevant tests
+
+```powershell
+$env:OCMER_MIGRATE_ON_STARTUP = "false"
+uv run --project backend pytest backend/tests/test_ai_scenario_generation.py backend/tests/test_ai_scenario_validation.py backend/tests/test_scenario_validation.py backend/tests/test_ollama.py -q
+```
+
+Database startup is disabled for these tests. This does not verify
+database integration or completion of the SCRUM-206 dependency.
