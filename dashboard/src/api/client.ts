@@ -98,10 +98,11 @@ export function listRunEvents(runId: string): Promise<AttackerEvent[]> {
  * (POST /api/runs/{runId}/kill), recording who stopped it and why.
  *
  * Used when an operator confirms the kill switch on an active run (tasks 5.4.2 and 5.4.3). The
- * request is accepted immediately, but the run's status only changes to killed once the Testing
- * Center has stopped it, so the caller should fetch the run again (getRun) to see the change.
- * Rejects with ApiError status 404 for an unknown run, 409 when the run is not pending or
- * running, and 422 when the reason is empty.
+ * backend answers once the run is killed and its environment torn down, normally within a few
+ * seconds; fetch the run again (getRun) to see its cleanup result. If another kill request is
+ * still stopping the run, the answer's status is still pending or running. Rejects with ApiError
+ * status 404 for an unknown run, 409 when the run is not pending or running, 422 when the reason
+ * is empty, and 502 when the run's environment couldn't be reached (the run stays active).
  */
 export function killRun(runId: string, body: KillRequest): Promise<KillResponse> {
   return request('POST', `/api/runs/${encodeURIComponent(runId)}/kill`, body)

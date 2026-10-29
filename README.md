@@ -181,6 +181,15 @@ alone. They have test case results, measurements, cleanup results and attacker e
 In Git Bash, start the command with `MSYS_NO_PATHCONV=1`, or Git Bash turns `/repo/...` into a
 Windows path and the script isn't found.
 
+The sample runs have no environments, so killing one has nothing to tear down. To try the kill
+switch on a real one, create and start an environment for the running sample run, then kill
+`run-demo-0005` from its page in the dashboard:
+
+```powershell
+docker exec ocmer-backend docker-entrypoint.sh python /repo/backend/scripts/create_range.py run-demo-0005
+docker exec ocmer-backend docker-entrypoint.sh python /repo/backend/scripts/start_range.py run-demo-0005
+```
+
 #### Without the script
 
 The same thing by hand, from the repository root (run `./build.ps1` once first for the target

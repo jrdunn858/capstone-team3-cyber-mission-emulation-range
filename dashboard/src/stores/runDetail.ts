@@ -53,9 +53,10 @@ export const useRunDetailStore = defineStore('runDetail', () => {
   const killError = ref<string | null>(null)
 
   /**
-   * True once a kill request for this run has been accepted. The run stays pending or running
-   * until the Testing Center has stopped it, so the kill switch uses this to show "Kill
-   * requested…" instead of offering to kill the run again.
+   * True once a kill request for this run has been accepted. The run is normally killed by then,
+   * but if another kill request is still stopping it, it stays pending or running for a few
+   * seconds, so the kill switch uses this to show "Kill requested…" instead of offering to kill
+   * the run again.
    */
   const killRequested = ref(false)
 

@@ -75,10 +75,17 @@ KILL_REQUEST = {"reason": "Target CPU pinned at 100%", "requested_by": "operator
 
 KILL_ACCEPTED = {
     "run_id": "run-20261005-0008",
-    "status": "running",
+    "status": "killed",
     "killed_by": "operator",
     "killed_at": "2026-10-05T14:11:00Z",
     "kill_reason": "Target CPU pinned at 100%",
+}
+
+KILL_UNAVAILABLE = {
+    "detail": (
+        "The run's environment couldn't be reached, so the run wasn't stopped. "
+        "Check that Docker is running, then try again."
+    )
 }
 
 RUN_NOT_FOUND = {"detail": "Run run-unknown not found"}
