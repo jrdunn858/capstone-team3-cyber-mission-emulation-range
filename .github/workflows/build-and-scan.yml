@@ -4,18 +4,17 @@ on:
   push:
     branches:
       - main
+      - feature/scanning-action
   pull_request:
 
 permissions:
   contents: read
-  security-events: write
-  actions: read
 
 jobs:
   build:
     name: Build and Scan Image
     runs-on: ubuntu-24.04
-    
+
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -23,20 +22,48 @@ jobs:
       - name: Build an image from Dockerfile
         run: docker build -t ocmer:${{ github.sha }} ./backend
 
+      - name: Create Trivy Markdown template
+        run: |
+          cat << 'EOF' > trivy-markdown.tpl
+          ## Trivy Security Scan Summary
+          {{- $found := false }}
+          {{- range . }}
+            {{- if .Vulnerabilities }}
+              {{- $found = true }}
+
+          ### Target: `{{ .Target }}`
+
+          | Package | Vulnerability ID | Severity | Installed Version | Fixed Version | Title |
+          | :--- | :--- | :--- | :--- | :--- | :--- |
+              {{- range .Vulnerabilities }}
+          | `{{ .PkgName }}` | [{{ .VulnerabilityID }}]({{ .PrimaryURL }}) | **{{ .Severity }}** | `{{ .InstalledVersion }}` | `{{ .FixedVersion }}` | {{ .Title }} |
+              {{- end }}
+            {{- end }}
+          {{- end }}
+          {{- if not $found }}
+
+          ✅ **No CRITICAL or HIGH vulnerabilities found!**
+          {{- end }}
+          EOF
+
       - name: Run Trivy vulnerability scanner
         uses: aquasecurity/trivy-action@master
         with:
           image-ref: 'ocmer:${{ github.sha }}'
-          format: 'sarif'
-          output: 'trivy-results.txt'
+          format: 'template'
+          template: '@trivy-markdown.tpl'
+          output: 'trivy-results.md'
           exit-code: '1'
           ignore-unfixed: true
           vuln-type: 'os,library'
           severity: 'CRITICAL,HIGH'
 
-      - name: Upload Trivy scan results to log
-        uses: actions/upload-artifact@v4
+      - name: Publish Trivy scan results to Job Summary
         if: always()
-        with:
-          name: trivy-vulnerability-log
-          path: trivy-results.txt
+        run: |
+          if [ -f trivy-results.md ]; then
+            cat trivy-results.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "## Trivy Security Scan Summary" >> "$GITHUB_STEP_SUMMARY"
+            echo "⚠️ Trivy scan did not produce a report." >> "$GITHUB_STEP_SUMMARY"
+          fi
