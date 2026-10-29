@@ -1,0 +1,69 @@
+name: Build and Scan
+
+on:
+  push:
+    branches:
+      - main
+      - feature/scanning-action
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and Scan Image
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Build an image from Dockerfile
+        run: docker build -t ocmer:${{ github.sha }} ./backend
+
+      - name: Create Trivy Markdown template
+        run: |
+          cat << 'EOF' > trivy-markdown.tpl
+          ## Trivy Security Scan Summary
+          {{- $found := false }}
+          {{- range . }}
+            {{- if .Vulnerabilities }}
+              {{- $found = true }}
+
+          ### Target: `{{ .Target }}`
+
+          | Package | Vulnerability ID | Severity | Installed Version | Fixed Version | Title |
+          | :--- | :--- | :--- | :--- | :--- | :--- |
+              {{- range .Vulnerabilities }}
+          | `{{ .PkgName }}` | [{{ .VulnerabilityID }}]({{ .PrimaryURL }}) | **{{ .Severity }}** | `{{ .InstalledVersion }}` | `{{ .FixedVersion }}` | {{ .Title }} |
+              {{- end }}
+            {{- end }}
+          {{- end }}
+          {{- if not $found }}
+
+          ✅ **No CRITICAL or HIGH vulnerabilities found!**
+          {{- end }}
+          EOF
+
+      - name: Run Trivy vulnerability scanner
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: 'ocmer:${{ github.sha }}'
+          format: 'template'
+          template: '@trivy-markdown.tpl'
+          output: 'trivy-results.md'
+          exit-code: '1'
+          ignore-unfixed: true
+          vuln-type: 'os,library'
+          severity: 'CRITICAL,HIGH'
+
+      - name: Publish Trivy scan results to Job Summary
+        if: always()
+        run: |
+          if [ -f trivy-results.md ]; then
+            cat trivy-results.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "## Trivy Security Scan Summary" >> "$GITHUB_STEP_SUMMARY"
+            echo "⚠️ Trivy scan did not produce a report." >> "$GITHUB_STEP_SUMMARY"
+          fi
