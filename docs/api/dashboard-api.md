@@ -33,14 +33,14 @@ environment was created), or `failed` with `cleanup_error` listing what remains.
 | Method | Path | Success | Errors | Implemented in |
 |---|---|---|---|---|
 | GET | `/api/runs` | 200 array of `RunSummary`, newest first | 503 | 5.2.1 |
-| GET | `/api/runs/{run_id}` | 200 `RunDetail` | 404 | 5.3.1 |
+| GET | `/api/runs/{run_id}` | 200 `RunDetail` | 404, 503 | 5.3.1 |
 | GET | `/api/runs/{run_id}/events` | 200 array of `AttackerEvent`, oldest first | 404 | 5.3.2 |
 | POST | `/api/runs/{run_id}/kill` | 202 `KillResponse` | 404, 409 if not pending or running, 422 | 5.4.1 |
 
-Until each task lands, the endpoint returns **501 Not Implemented**; `GET /api/runs` (5.2.1) is
-built. Errors use FastAPI's `{"detail": "..."}` shape. An endpoint that uses the database
-answers **503** with `{"detail": "The database is not reachable."}` when PostgreSQL can't be
-reached; the text never names the database host or user.
+Until each task lands, the endpoint returns **501 Not Implemented**; `GET /api/runs` (5.2.1) and
+`GET /api/runs/{run_id}` (5.3.1) are built. Errors use FastAPI's `{"detail": "..."}` shape. An
+endpoint that uses the database answers **503** with `{"detail": "The database is not reachable."}`
+when PostgreSQL can't be reached; the text never names the database host or user.
 
 ## Decisions for review
 
@@ -71,7 +71,10 @@ example, because the run was killed) is `not_run`, and one that did not complete
 **Environment settings.** `RunDetail.environment_config` holds the configuration values the target
 template was started with for that run (1.1.6), as a flat string-to-string map. Two runs of the
 same template can differ here, which is what failure traceability (4.5) and run comparison (5.8)
-need to show which environment change broke a test.
+need to show which environment change broke a test. For now it holds the scenario's requested
+`environment_config`, copied onto the run when the run is created; once 4.5.1 captures the values
+the environment actually started with, it should write them to the same place (the run's
+`environment_settings_snapshot`), as text.
 *Josh (1.1.6): please confirm target configuration can be expressed as key-value pairs.*
 
 **IDs**: `run_id`, `scenario_id` and `test_case_id` are strings. `test_case_id` is the stable ID
@@ -100,6 +103,27 @@ Center has stopped it (target: within 10 seconds); the dashboard polls the run d
 
 **Attacker events** come from the run's JSON Lines log (4.4). Each event has `timestamp`,
 `run_id`, optional `test_case_id`, `action` and optional `detail`.
+
+## Recording a run's results
+
+`GET /api/runs/{run_id}` reads everything from the run record in PostgreSQL. The Testing Center
+and the Evaluation Framework (Epic 4) save to it with these functions in
+`backend/src/ocmer/db/runs.py`, which take this contract's values:
+
+| When | Function | Shown in `RunDetail` as |
+|---|---|---|
+| The environment is up | `mark_run_started(conn, run_id)` | `status` `running`, `started_at` |
+| A test case finishes | `record_test_result(conn, run_id, test_case_id, result, actual_outcome=..., duration_seconds=...)` | `test_cases[]` |
+| Resource use is measured | `record_metrics(conn, run_id, peak_cpu_percent=..., peak_memory_mb=...)` | `peak_cpu_percent`, `peak_memory_mb` |
+| The run ends | `finish_run(conn, run_id, status, killed_by=..., kill_reason=...)` | `status`, `ended_at`, kill fields |
+| Teardown is checked | `record_cleanup(conn, run_id, status, error)` | `cleanup_status`, `cleanup_error` |
+
+A test case's `result` is `pass`, `fail`, `error` or `not_run`; `EVALUATION_RESULTS` converts the
+Evaluation Framework's `PASS`, `FAIL` and `INTERRUPTED`. Results can be recorded only while the run
+is `running`, and recording a test case again replaces its result. `finish_run` marks any test case
+still `pending` as `not_run`. `record_metrics` can be called at any time, including after the run
+ends, and `RunResourceMonitor.summary()` (4.2) has the two values it takes; a stored peak only goes
+up. `record_cleanup` takes `verified` or `failed`, with `error` saying what was left behind.
 
 ## Questions settled by the scenario schema
 
