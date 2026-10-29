@@ -8,11 +8,16 @@ listed, opened and killed even if the environment never comes up:
              -> environment starts    mark_run_started(...)
              -> each test case ends   record_test_result(...)
              -> run ends             finish_run(..., "passed"/"failed"/"error")
-                or an operator kills it finish_run(..., "killed", killed_by=...)
+                or an operator kills it claim_kill(...), then finish_run(..., "killed", killed_by=...)
              -> teardown is checked   record_cleanup(...)
 
 Each function checks the status it expects, so a finished run can't be
 restarted or updated a second time.
+
+The kill endpoint (POST /api/runs/{run_id}/kill) claims the kill before it tears
+the environment down, so only one request does the teardown. While a kill is in
+progress the run can't be started or finished any other way, and if the
+environment can't be stopped, release_kill leaves the run as it was.
 
 Creating a run also records a pending result for each of the scenario's test
 cases, so the run shows every test case from the start. Finishing the run marks
@@ -37,12 +42,17 @@ from ocmer.services.scenario_validation import validate_scenario
 
 RUN_STATUSES = frozenset({"pending", "running", "passed", "failed", "killed", "error"})
 FINISHED_STATUSES = frozenset({"passed", "failed", "killed", "error"})
+ACTIVE_STATUSES = frozenset({"pending", "running"})
 TEST_CASE_RESULTS = frozenset({"pass", "fail", "error", "not_run"})
 CLEANUP_STATUSES = frozenset({"verified", "failed"})
 
 # The Evaluation Framework's (4.1) result for a test case, as the result record_test_result takes.
 # An interrupted test case didn't complete, so it can't pass.
 EVALUATION_RESULTS = {"PASS": "pass", "FAIL": "fail", "INTERRUPTED": "error"}
+
+# A kill claimed longer ago than this is from a request that never finished (for example, the server
+# stopped during the teardown), so a new kill request can take it over.
+STALE_KILL_SECONDS = 60
 
 
 class RunNotFound(LookupError):
@@ -159,7 +169,7 @@ def mark_run_started(conn: psycopg.Connection, run_key: str) -> None:
         """
         UPDATE ocmer.scenario_executions
         SET status = 'running', started_at = now()
-        WHERE run_key = %s AND status = 'pending'
+        WHERE run_key = %s AND status = 'pending' AND killed_at IS NULL
         RETURNING run_key
         """,
         (run_key,),
@@ -167,7 +177,7 @@ def mark_run_started(conn: psycopg.Connection, run_key: str) -> None:
     if updated is None:
         raise InvalidRunTransition(
             f"Run {run_key!r} is not pending, so it can't be started. "
-            "(It may not exist, or may already be running or finished.)"
+            "(It may not exist, may already be running or finished, or an operator may be killing it.)"
         )
 
 
@@ -185,28 +195,41 @@ def finish_run(
     stamped here, so a killed run keeps who killed it and why alongside the
     results recorded up to that point. Test cases that never executed are
     marked not_run, so a finished run has no pending test cases.
+
+    killed needs killed_by and kill_reason. If the kill was claimed with
+    claim_kill, the claim's who, when and why are kept. While a kill is in
+    progress, the run can only be finished as killed.
     """
     if status not in FINISHED_STATUSES:
         raise ValueError(f"{status!r} is not a finished status; use one of {sorted(FINISHED_STATUSES)}")
+    killed = status == "killed"
+    if killed and not (killed_by and kill_reason):
+        raise ValueError("A killed run needs killed_by and kill_reason")
 
     with conn.transaction():
         updated = conn.execute(
             """
             UPDATE ocmer.scenario_executions
-            SET status = %s,
+            SET status = %(status)s,
                 completed_at = COALESCE(completed_at, now()),
-                killed_by = CASE WHEN %s THEN %s ELSE killed_by END,
-                killed_at = CASE WHEN %s THEN now() ELSE killed_at END,
-                kill_reason = CASE WHEN %s THEN %s ELSE kill_reason END
-            WHERE run_key = %s AND status IN ('pending', 'running')
+                killed_by = CASE WHEN %(killed)s THEN COALESCE(killed_by, %(killed_by)s) ELSE killed_by END,
+                killed_at = CASE WHEN %(killed)s THEN COALESCE(killed_at, now()) ELSE killed_at END,
+                kill_reason = CASE WHEN %(killed)s THEN COALESCE(kill_reason, %(kill_reason)s) ELSE kill_reason END
+            WHERE run_key = %(run_key)s AND status IN ('pending', 'running') AND (%(killed)s OR killed_at IS NULL)
             RETURNING execution_id
             """,
-            (status, status == "killed", killed_by, status == "killed", status == "killed", kill_reason, run_key),
+            {
+                "status": status,
+                "killed": killed,
+                "killed_by": killed_by,
+                "kill_reason": kill_reason,
+                "run_key": run_key,
+            },
         ).fetchone()
         if updated is None:
             raise InvalidRunTransition(
                 f"Run {run_key!r} is not pending or running, so it can't be finished. "
-                "(It may not exist, or may already be finished.)"
+                "(It may not exist, may already be finished, or an operator may be killing it.)"
             )
 
         # Whatever hasn't executed was skipped because the run ended first (a kill, an error, ...).
@@ -214,6 +237,84 @@ def finish_run(
             "UPDATE ocmer.execution_test_results SET result = 'not_run'"
             " WHERE execution_id = %s AND result = 'pending'",
             (updated[0],),
+        )
+
+
+@dataclass(frozen=True)
+class KillClaim:
+    """A run's kill record, from claim_kill.
+
+    claimed is False when another request is already killing the run, so this
+    one must not tear the environment down again. status is the run's status
+    (pending or running), and the kill fields are the claim's.
+    """
+
+    claimed: bool
+    status: str
+    killed_by: str
+    killed_at: datetime
+    kill_reason: str
+
+
+def claim_kill(conn: psycopg.Connection, run_key: str, killed_by: str, kill_reason: str) -> KillClaim:
+    """Start killing a pending or running run: record who is killing it, when and why.
+
+    Call it before tearing the run's environment down, outside any open
+    transaction, so the claim is saved at once and every other request sees it.
+    Only one request can hold the claim: a repeated or simultaneous kill
+    request gets the first one's record with claimed False. A claim older than
+    STALE_KILL_SECONDS is taken over, since the request that made it never
+    finished. Afterwards, call finish_run(..., "killed") once the environment is
+    down, or release_kill if it couldn't be stopped.
+
+    killed_at is the moment of the claim (the clock, not the transaction's start
+    time), which also tells one claim from another.
+
+    Raises RunNotFound if no run has this ID, and InvalidRunTransition if the
+    run has already finished.
+    """
+    if not (killed_by and kill_reason):
+        raise ValueError("A kill needs killed_by and kill_reason")
+
+    with conn.transaction():
+        claim = conn.execute(
+            """
+            UPDATE ocmer.scenario_executions
+            SET killed_by = %s, killed_at = clock_timestamp(), kill_reason = %s
+            WHERE run_key = %s AND status IN ('pending', 'running')
+              AND (killed_at IS NULL OR killed_at < clock_timestamp() - make_interval(secs => %s))
+            RETURNING status, killed_by, killed_at, kill_reason
+            """,
+            (killed_by, kill_reason, run_key, STALE_KILL_SECONDS),
+        ).fetchone()
+        if claim is not None:
+            return KillClaim(True, *claim)
+        run = conn.execute(
+            "SELECT status, killed_by, killed_at, kill_reason FROM ocmer.scenario_executions WHERE run_key = %s",
+            (run_key,),
+        ).fetchone()
+    if run is None:
+        raise RunNotFound(f"No run with run_key {run_key!r}")
+    if run[0] not in ACTIVE_STATUSES:
+        raise InvalidRunTransition(f"Run {run_key} is {run[0]}; only pending or running runs can be killed")
+    return KillClaim(False, *run)
+
+
+def release_kill(conn: psycopg.Connection, run_key: str, claim: KillClaim) -> None:
+    """Undo claim_kill when the run's environment couldn't be stopped.
+
+    The run stays pending or running with no kill record, so it can be killed
+    again. Only this claim is released: if another request has taken it over,
+    nothing changes.
+    """
+    with conn.transaction():
+        conn.execute(
+            """
+            UPDATE ocmer.scenario_executions
+            SET killed_by = NULL, killed_at = NULL, kill_reason = NULL
+            WHERE run_key = %s AND status IN ('pending', 'running') AND killed_at = %s
+            """,
+            (run_key, claim.killed_at),
         )
 
 
