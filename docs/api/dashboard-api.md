@@ -32,13 +32,15 @@ environment was created), or `failed` with `cleanup_error` listing what remains.
 
 | Method | Path | Success | Errors | Implemented in |
 |---|---|---|---|---|
-| GET | `/api/runs` | 200 array of `RunSummary`, newest first | — | 5.2.1 |
+| GET | `/api/runs` | 200 array of `RunSummary`, newest first | 503 | 5.2.1 |
 | GET | `/api/runs/{run_id}` | 200 `RunDetail` | 404 | 5.3.1 |
 | GET | `/api/runs/{run_id}/events` | 200 array of `AttackerEvent`, oldest first | 404 | 5.3.2 |
 | POST | `/api/runs/{run_id}/kill` | 202 `KillResponse` | 404, 409 if not pending or running, 422 | 5.4.1 |
 
-Until each task lands, the endpoint returns **501 Not Implemented**. Errors use FastAPI's
-`{"detail": "..."}` shape.
+Until each task lands, the endpoint returns **501 Not Implemented**; `GET /api/runs` (5.2.1) is
+built. Errors use FastAPI's `{"detail": "..."}` shape. An endpoint that uses the database
+answers **503** with `{"detail": "The database is not reachable."}` when PostgreSQL can't be
+reached; the text never names the database host or user.
 
 ## Decisions for review
 
@@ -49,6 +51,13 @@ at least one test case and every test case passed, so missing results never coun
 The database may store the lifecycle state (2.4) and the evaluation result (4.1) separately; the
 API combines them into this one field.
 *Jacob (2.4.2): please use these values for the run table's status column, or propose changes here.*
+
+**Runs list order.** `GET /api/runs` returns runs newest first by when the run record was created,
+not by start time, so a run that is still `pending` (no start time yet) is at the top of the list
+instead of the bottom. Runs created at the same moment are ordered by run ID, highest first.
+`duration_seconds` is measured by the database: a run with an end time is measured to it, a
+`running` run is measured to now, and a run that never started has none, even if it ended (for
+example, one killed while pending).
 
 **Test case result** (`TestCaseOutcome`): `pending`, `pass`, `fail`, `not_run`, `error`.
 `RunDetail.test_cases` lists every test case in the run's scenario, in scenario order, from the
