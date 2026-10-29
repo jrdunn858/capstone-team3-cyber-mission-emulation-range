@@ -177,7 +177,7 @@ docker exec ocmer-backend docker-entrypoint.sh python /repo/backend/scripts/seed
 ```
 
 Running it again replaces the sample runs (their IDs start with `run-demo-`) and leaves other runs
-alone. They have test case results, measurements and cleanup results, but no attacker events yet.
+alone. They have test case results, measurements, cleanup results and attacker events.
 In Git Bash, start the command with `MSYS_NO_PATHCONV=1`, or Git Bash turns `/repo/...` into a
 Windows path and the script isn't found.
 

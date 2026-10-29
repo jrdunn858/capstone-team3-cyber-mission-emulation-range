@@ -59,15 +59,15 @@ RUN_EVENTS = [
         "timestamp": "2026-10-05T14:02:12Z",
         "run_id": "run-20261005-0007",
         "test_case_id": "tc-01",
-        "action": "port_scan",
-        "detail": "Scanned 10.10.0.5 ports 1-1024",
+        "action": "network_connection",
+        "detail": "Connected to 10.10.0.5 port 22",
     },
     {
         "timestamp": "2026-10-05T14:02:40Z",
         "run_id": "run-20261005-0007",
         "test_case_id": "tc-02",
-        "action": "ssh_login_attempt",
-        "detail": "user=admin",
+        "action": "credential_access",
+        "detail": "Tried signing in as admin",
     },
 ]
 

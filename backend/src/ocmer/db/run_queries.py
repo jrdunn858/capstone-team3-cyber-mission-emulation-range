@@ -1,4 +1,4 @@
-"""Read run records for the dashboard API (5.2.1, 5.3.1).
+"""Read run records for the dashboard API (5.2.1, 5.3.1, 5.3.2).
 
 Creating a run, moving it through its statuses and recording its results are in ocmer.db.runs; this
 module only reads. Each query names its columns after the API's fields, so a row becomes the response
@@ -94,3 +94,9 @@ def get_run_detail(conn: psycopg.Connection, run_id: str) -> RunDetail | None:
     if row is None:
         return None
     return RunDetail.model_validate({**_in_utc(row), "environment_config": _as_text(row["environment_config"])})
+
+
+def run_exists(conn: psycopg.Connection, run_id: str) -> bool:
+    """Whether a run has this ID."""
+    row = conn.execute("SELECT 1 FROM ocmer.scenario_executions WHERE run_key = %s", (run_id,)).fetchone()
+    return row is not None

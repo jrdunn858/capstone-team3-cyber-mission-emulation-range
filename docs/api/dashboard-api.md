@@ -34,13 +34,14 @@ environment was created), or `failed` with `cleanup_error` listing what remains.
 |---|---|---|---|---|
 | GET | `/api/runs` | 200 array of `RunSummary`, newest first | 503 | 5.2.1 |
 | GET | `/api/runs/{run_id}` | 200 `RunDetail` | 404, 503 | 5.3.1 |
-| GET | `/api/runs/{run_id}/events` | 200 array of `AttackerEvent`, oldest first | 404 | 5.3.2 |
+| GET | `/api/runs/{run_id}/events` | 200 array of `AttackerEvent`, oldest first | 404, 503 | 5.3.2 |
 | POST | `/api/runs/{run_id}/kill` | 202 `KillResponse` | 404, 409 if not pending or running, 422 | 5.4.1 |
 
-Until each task lands, the endpoint returns **501 Not Implemented**; `GET /api/runs` (5.2.1) and
-`GET /api/runs/{run_id}` (5.3.1) are built. Errors use FastAPI's `{"detail": "..."}` shape. An
-endpoint that uses the database answers **503** with `{"detail": "The database is not reachable."}`
-when PostgreSQL can't be reached; the text never names the database host or user.
+Until each task lands, the endpoint returns **501 Not Implemented**; `GET /api/runs` (5.2.1),
+`GET /api/runs/{run_id}` (5.3.1) and `GET /api/runs/{run_id}/events` (5.3.2) are built. Errors use
+FastAPI's `{"detail": "..."}` shape. An endpoint that uses the database answers **503** with
+`{"detail": "The database is not reachable."}` when PostgreSQL can't be reached; the text never
+names the database host or user.
 
 ## Decisions for review
 
@@ -102,7 +103,8 @@ Center has stopped it (target: within 10 seconds); the dashboard polls the run d
 `requested_by` defaults to `operator` until the system has user accounts.
 
 **Attacker events** come from the run's JSON Lines log (4.4). Each event has `timestamp`,
-`run_id`, optional `test_case_id`, `action` and optional `detail`.
+`run_id`, optional `test_case_id`, `action` and optional `detail`. See
+[Writing a run's attacker events](#writing-a-runs-attacker-events) for the file.
 
 ## Recording a run's results
 
@@ -124,6 +126,28 @@ is `running`, and recording a test case again replaces its result. `finish_run` 
 still `pending` as `not_run`. `record_metrics` can be called at any time, including after the run
 ends, and `RunResourceMonitor.summary()` (4.2) has the two values it takes; a stored peak only goes
 up. `record_cleanup` takes `verified` or `failed`, with `error` saying what was left behind.
+
+## Writing a run's attacker events
+
+`GET /api/runs/{run_id}/events` reads the run's event log from a file, not the database. The
+Testing Center (4.4.3) writes it, and `backend/src/ocmer/services/event_log.py` defines where it
+is and how it's read:
+
+- **Where:** `data/runs/<run_id>/events.jsonl`, from `event_log_path(run_id)`. It raises
+  `ValueError` for an ID that breaks the range ID rule, so a bad ID can't reach another run's
+  file. `data/` is git-ignored, and `run-backend.ps1` mounts it into the backend container.
+- **Format:** JSON Lines, one `AttackerEvent` per line, written with `event.model_dump_json()`,
+  each line ending in a newline. Add each event to the end of the file as it happens, with times
+  that include a time zone. The API sorts by `timestamp` and returns UTC, and events with the same
+  time stay in the order they were written.
+- **Reading while the run executes:** a line counts once its newline is written, so the dashboard
+  can read the file while it's being written. A line that isn't a valid event, has a time with no
+  time zone, or names a different `run_id` is skipped and logged, and the other events are still
+  returned.
+
+A run with no file yet returns `[]`, and an ID with no run record returns 404 even if a file
+exists. The `ocmer.execution_telemetry_logs` table from migration 0001 isn't used for attacker
+events.
 
 ## Questions settled by the scenario schema
 

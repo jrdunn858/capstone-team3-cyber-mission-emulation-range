@@ -1,7 +1,8 @@
 """Dashboard run endpoints.
 
 Task 5.1.1 defines the paths and schemas. Each handler returns 501 until its implementation
-task lands (named in the handler); GET /api/runs (5.2.1) and GET /api/runs/{run_id} (5.3.1) are built.
+task lands (named in the handler); GET /api/runs (5.2.1), GET /api/runs/{run_id} (5.3.1) and
+GET /api/runs/{run_id}/events (5.3.2) are built.
 """
 
 from typing import Annotated, Any
@@ -19,7 +20,8 @@ from ocmer.api.schemas.runs import (
     RunDetail,
     RunSummary,
 )
-from ocmer.db.run_queries import get_run_detail, list_run_summaries
+from ocmer.db.run_queries import get_run_detail, list_run_summaries, run_exists
+from ocmer.services.event_log import read_events
 
 
 def _example(description: str, value: dict, model: type | None = None) -> dict[str, Any]:
@@ -40,6 +42,10 @@ router = APIRouter(prefix="/api/runs", tags=["runs"], responses={503: DATABASE_U
 
 def _not_implemented(task: str) -> HTTPException:
     return HTTPException(status.HTTP_501_NOT_IMPLEMENTED, detail=f"Not implemented yet (task {task})")
+
+
+def _run_not_found(run_id: str) -> HTTPException:
+    return HTTPException(status.HTTP_404_NOT_FOUND, detail=f"Run {run_id} not found")
 
 
 @router.get(
@@ -70,7 +76,7 @@ def get_run(run_id: str, conn: Annotated[psycopg.Connection, Depends(get_conn)])
     """Return one run with its measurements, cleanup result, kill record and test-case results."""
     run = get_run_detail(conn, run_id)
     if run is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=f"Run {run_id} not found")
+        raise _run_not_found(run_id)
     return run
 
 
@@ -83,9 +89,15 @@ def get_run(run_id: str, conn: Annotated[psycopg.Connection, Depends(get_conn)])
         404: RUN_NOT_FOUND,
     },
 )
-def list_run_events(run_id: str) -> list[AttackerEvent]:
-    """Return the run's attacker events oldest first. Returns an empty list if the run has no log file."""
-    raise _not_implemented("5.3.2")
+def list_run_events(run_id: str, conn: Annotated[psycopg.Connection, Depends(get_conn)]) -> list[AttackerEvent]:
+    """Return the run's attacker events oldest first. Returns an empty list if the run has no log file.
+
+    Events with the same timestamp are in the order they were logged.
+    """
+    # Checking the ID against the database first also means only a real run's file is ever read.
+    if not run_exists(conn, run_id):
+        raise _run_not_found(run_id)
+    return read_events(run_id)
 
 
 @router.post(
