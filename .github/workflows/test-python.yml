@@ -56,19 +56,109 @@ jobs:
       - name: Run database setup and migrations
         run: uv run python -m ocmer.db.setup
 
-      - name: Run all backend tests and verify none are skipped
+      - name: Run all backend tests
+        run: uv run pytest tests -v -rs --junitxml=pytest-results.xml
+
+      - name: Create Pytest Markdown summary
+        if: always()
         run: |
-          uv run pytest tests -v -rs --junitxml=pytest-results.xml
-          uv run python -c "
+          uv run python - << 'EOF'
+          import pathlib
+          import sys
+          import xml.etree.ElementTree as ET
+          from collections import defaultdict
 
-          import sys, xml.etree.ElementTree as ET
-          root = ET.parse('pytest-results.xml').getroot()
-          suites = [root] if root.tag == 'testsuite' else list(root)
-          total = sum(int(s.attrib.get('tests', 0)) for s in suites)
-          skipped = sum(int(s.attrib.get('skipped', 0)) for s in suites)
-          
-          print(f'Ran {total} tests with {skipped} skipped.')
-          if total == 0 or skipped > 0:
-              sys.exit(f'Expected 0 skipped tests, but {skipped} test(s) were skipped.')
-          "
+          xml_path = pathlib.Path("pytest-results.xml")
+          md_path = pathlib.Path("pytest-results.md")
 
+          if not xml_path.exists():
+              md_path.write_text(
+                  "## Backend Test Summary\n\n⚠️ Pytest did not produce a `pytest-results.xml` report.\n",
+                  encoding="utf-8",
+              )
+              sys.exit(1)
+
+          root = ET.parse(xml_path).getroot()
+          suites = [root] if root.tag == "testsuite" else list(root)
+
+          total = sum(int(s.attrib.get("tests", 0)) for s in suites)
+          failures = sum(int(s.attrib.get("failures", 0)) for s in suites)
+          errors = sum(int(s.attrib.get("errors", 0)) for s in suites)
+          skipped = sum(int(s.attrib.get("skipped", 0)) for s in suites)
+          passed = total - failures - errors - skipped
+          duration = sum(float(s.attrib.get("time", 0.0)) for s in suites)
+
+          by_file = defaultdict(list)
+          for suite in suites:
+              for case in suite.findall("testcase"):
+                  classname = case.attrib.get("classname", "unknown")
+                  parts = classname.split(".") if classname else ["unknown"]
+                  module_part = next((p for p in parts if p.startswith("test_")), parts[-1])
+                  module_name = f"{module_part}.py"
+                  name = case.attrib.get("name", "unknown")
+                  time_s = float(case.attrib.get("time", 0.0))
+
+                  failure = case.find("failure")
+                  error = case.find("error")
+                  skip = case.find("skipped")
+
+                  if failure is not None:
+                      status = "❌ **FAILED**"
+                      detail = (failure.attrib.get("message") or (failure.text or "")).splitlines()[0] if (failure.attrib.get("message") or failure.text) else "Failed"
+                  elif error is not None:
+                      status = "💥 **ERROR**"
+                      detail = (error.attrib.get("message") or (error.text or "")).splitlines()[0] if (error.attrib.get("message") or error.text) else "Error"
+                  elif skip is not None:
+                      status = "⚠️ **SKIPPED**"
+                      detail = (skip.attrib.get("message") or (skip.text or "")).splitlines()[0] if (skip.attrib.get("message") or skip.text) else "Skipped"
+                  else:
+                      status = "✅ **PASSED**"
+                      detail = "—"
+
+                  detail = detail.replace("|", "\\|").replace("\n", " ")[:120]
+                  by_file[module_name].append((name, status, f"{time_s:.3f}s", detail))
+
+          lines = [
+              "## Backend Test Summary",
+              "",
+              "| Total | ✅ Passed | ❌ Failed | 💥 Errors | ⚠️ Skipped | ⏱️ Duration |",
+              "| :--- | :--- | :--- | :--- | :--- | :--- |",
+              f"| **{total}** | **{passed}** | **{failures}** | **{errors}** | **{skipped}** | `{duration:.2f}s` |",
+              "",
+          ]
+
+          if total > 0 and failures == 0 and errors == 0 and skipped == 0:
+              lines.append(f"✅ **All {total} backend tests passed with 0 skipped!**")
+              lines.append("")
+          else:
+              lines.append("⚠️ **One or more tests failed, errored, or were skipped.**")
+              lines.append("")
+
+          for module_name in sorted(by_file):
+              cases = by_file[module_name]
+              lines.append(f"### Target: `backend/tests/{module_name}`")
+              lines.append("")
+              lines.append("| Test Case | Status | Duration | Details |")
+              lines.append("| :--- | :--- | :--- | :--- |")
+              for name, status, time_str, detail in cases:
+                  safe_name = name.replace("|", "\\|")
+                  lines.append(f"| `{safe_name}` | {status} | `{time_str}` | {detail} |")
+              lines.append("")
+
+          md_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+          if total == 0 or skipped > 0 or failures > 0 or errors > 0:
+              sys.exit(
+                  f"Test check failed: total={total}, passed={passed}, failed={failures}, errors={errors}, skipped={skipped}"
+              )
+          EOF
+
+      - name: Publish Pytest results to Job Summary
+        if: always()
+        run: |
+          if [ -f pytest-results.md ]; then
+            cat pytest-results.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "## Backend Test Summary" >> "$GITHUB_STEP_SUMMARY"
+            echo "⚠️ Pytest did not produce a report." >> "$GITHUB_STEP_SUMMARY"
+          fi
