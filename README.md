@@ -84,6 +84,24 @@ uv run python scripts/reset_range.py range-001 --create
 uv run python scripts/reset_range.py range-001 --start
 ```
 
+Create a *run's* environment, keyed by run ID (task 1.4.2) — every
+resource is named and labeled with the run key
+(`ocmer-<run_key>-linux-target-<n>`, `ocmer-<run_key>-network`, project
+label `ocmer-<run_key>`), so a run's resources can be enumerated and
+torn down by that ID alone. A run key is generated for you (same format
+the run record in the database assigns), or pass `--run-key` (must
+start with `run-`):
+
+```bash
+uv run python scripts/create_run_environment.py --replicas 2
+uv run python scripts/create_run_environment.py --run-key run-20261030-141530-123456 --start
+```
+
+All other environment scripts accept the run key in place of a range ID
+(`range_status.py`, `stop_range.py`, `reset_range.py`,
+`destroy_range.py`), since a run's environment is a range whose ID is
+the run key.
+
 Show the active environment and its resources with:
 
 ```bash
