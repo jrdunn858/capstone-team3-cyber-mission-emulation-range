@@ -102,6 +102,15 @@ All other environment scripts accept the run key in place of a range ID
 `destroy_range.py`), since a run's environment is a range whose ID is
 the run key.
 
+After a teardown, check that no containers were left behind (task
+1.4.3) — the check reports leftovers (a partially failed destroy, drift,
+or a stray) without removing anything, and exits nonzero when it finds
+them — with:
+
+```bash
+uv run python scripts/verify_teardown.py range-001
+```
+
 Show the active environment and its resources with:
 
 ```bash

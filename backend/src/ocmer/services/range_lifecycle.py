@@ -47,6 +47,11 @@ destruction (task 1.3.2). With ``start=True`` the recreated environment
 is also started, leaving it running (task 1.3.5); by default it ends
 created, not started. Like ``status``/``list``, it is an extension on
 the implementation class, not part of the four-operation protocol.
+
+Task 1.4.3 adds ``verify_teardown``: a post-teardown check that reports
+containers still carrying the range's Compose project label, so failed
+cleanup cannot pass unnoticed. It only reports — removing residue stays
+with ``destroy`` or the operator. Also an implementation extension.
 """
 
 from __future__ import annotations
@@ -784,6 +789,56 @@ class DockerComposeRangeLifecycle:
             "ranges": ranges,
             "active_ranges": active_ranges,
             "message": f"{len(active_ranges)} of {len(ranges)} range(s) active.",
+        }
+
+    def verify_teardown(self, range_id: str) -> dict:
+        """Check for containers left behind after a teardown (task 1.4.3).
+
+        Searches Docker for containers still carrying the range's
+        Compose project label (``com.docker.compose.project=
+        ocmer-<range_id>``) — the authoritative per-range selector from
+        the task-1.4.1 inventory — so residue is found whatever state
+        it is in and however it was left behind (a partially failed
+        ``destroy``, drift, a manually started stray). **This is a
+        check, not a cleanup**: it reports what it finds and never
+        removes anything.
+
+        Returns a report with ``status`` ``clean`` (no containers
+        found — a completed teardown left nothing behind) or
+        ``leftovers_found``, with ``leftover_containers`` naming each
+        one and its state. Finding leftovers is a *successful check*,
+        not an error: the method only raises ``InvalidRangeError`` for
+        a malformed ``range_id`` or ``RangeOperationError`` when
+        Docker itself cannot be queried. Use the returned report (or
+        the script's exit code) to decide what to do about residue —
+        usually ``destroy()`` again or removing the named containers
+        by hand.
+
+        An extension of the implementation class, not part of the
+        ``RangeLifecycle`` protocol.
+        """
+        return self._run_logged("verify_teardown", range_id, lambda: self._verify_teardown(range_id))
+
+    def _verify_teardown(self, range_id: str) -> dict:
+        """Implementation of verify_teardown(); logging is handled by the public method."""
+        project = self._project_for_existing_range(range_id)
+        states = self._list_container_states(project)
+        leftovers = [
+            {"name": name, "status": _report_state(state)}
+            for name, state in sorted(states.items())
+        ]
+        if leftovers:
+            message = (
+                f"Teardown check found {len(leftovers)} leftover container(s) "
+                f"for this environment: {', '.join(item['name'] for item in leftovers)}."
+            )
+        else:
+            message = "Teardown check found no leftover containers for this environment."
+        return {
+            "range_id": range_id,
+            "status": "leftovers_found" if leftovers else "clean",
+            "leftover_containers": leftovers,
+            "message": message,
         }
 
     # ------------------------------------------------------------------
