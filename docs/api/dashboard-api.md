@@ -93,7 +93,10 @@ memory use, in MB. Both are 0 or more.
 
 **Missing data is `null`, not `0`.** `peak_cpu_percent`, `peak_memory_mb` and `cleanup_status`
 are null when they were not recorded, so the dashboard can show "Not recorded".
-`killed_by`, `killed_at` and `kill_reason` are null unless the run was killed.
+`killed_by`, `killed_at` and `kill_reason` are null unless the run was killed or is being killed.
+The kill endpoint saves them before it tears the environment down, so a `pending` or `running`
+run has them for the few seconds a kill takes. If the environment can't be reached, they're
+cleared again.
 
 **Killing a run.** `POST .../kill` answers once the run is killed: its environment is torn down,
 its status is `killed` with `killed_by`, `killed_at` (when the kill was requested) and

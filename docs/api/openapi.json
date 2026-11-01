@@ -652,7 +652,7 @@
               }
             ],
             "title": "Killed By",
-            "description": "Who used the kill switch; null unless the run was killed."
+            "description": "Who used the kill switch; null unless the run was killed or a kill is in progress."
           },
           "killed_at": {
             "anyOf": [

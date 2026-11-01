@@ -130,7 +130,9 @@ class RunDetail(RunSummary):
     cleanup_error: str | None = Field(
         description="When cleanup failed, what was left behind or why verification failed."
     )
-    killed_by: str | None = Field(description="Who used the kill switch; null unless the run was killed.")
+    killed_by: str | None = Field(
+        description="Who used the kill switch; null unless the run was killed or a kill is in progress."
+    )
     killed_at: datetime | None
     kill_reason: str | None
     test_cases: list[TestCaseResult] = Field(

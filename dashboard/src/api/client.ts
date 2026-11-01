@@ -40,8 +40,8 @@ const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? ''
  * The error every client function rejects with when a request fails.
  *
  * - status: the HTTP status code (for example 404 "run not found", 409 "run is not active",
- *   422 "invalid request", 501 "not implemented yet"), or 0 when the backend could not be
- *   reached or did not return valid JSON.
+ *   422 "invalid request", 502 "the run's environment couldn't be reached"), or 0 when the
+ *   backend could not be reached or did not return valid JSON.
  * - detail: a message suitable for showing to the user. It is the backend's own error message
  *   when there is one.
  *
@@ -138,8 +138,8 @@ async function request<T>(method: 'GET' | 'POST', path: string, body?: unknown):
 
   const data: unknown = await response.json().catch(() => undefined)
   if (!response.ok) {
-    // 502-504 come from a proxy (Vite in development, nginx in the container) when the
-    // backend is down, so they have no FastAPI error body.
+    // 502-504 without a FastAPI error body come from a proxy (Vite in development, nginx in
+    // the container) when the backend is down. The backend's own 502 and 503 have a message.
     const fallback = [502, 503, 504].includes(response.status)
       ? `Could not reach the API server (${response.status}).`
       : `Request failed (${response.status}).`
@@ -153,7 +153,7 @@ async function request<T>(method: 'GET' | 'POST', path: string, body?: unknown):
 
 /**
  * Extract the message from a FastAPI error body, if there is one. FastAPI returns
- * {"detail": "message"} for errors the API raises (404, 409, 501) and {"detail": [...]} with
+ * {"detail": "message"} for errors the API raises (404, 409, 502, 503) and {"detail": [...]} with
  * one entry per invalid field for request validation errors (422); the entries' messages are
  * joined into one string.
  */
