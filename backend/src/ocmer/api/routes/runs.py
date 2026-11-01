@@ -6,14 +6,14 @@ Task 5.1.1 defines the paths and schemas, and each endpoint names the task that 
 import logging
 from collections.abc import Callable
 from datetime import UTC
-from typing import Annotated, Any
+from typing import Annotated
 
 import psycopg
 from fastapi import APIRouter, Body, Depends, HTTPException, status
 
 from ocmer.api.deps import get_conn, get_tear_down
 from ocmer.api.schemas import run_examples
-from ocmer.api.schemas.common import ErrorResponse
+from ocmer.api.schemas.common import ErrorResponse, example_response as _example
 from ocmer.api.schemas.runs import (
     AttackerEvent,
     KillRequest,
@@ -27,14 +27,6 @@ from ocmer.services.event_log import read_events
 from ocmer.services.kill_switch import Cleanup, TeardownUnavailable
 
 logger = logging.getLogger("uvicorn.error")
-
-
-def _example(description: str, value: dict, model: type | None = None) -> dict[str, Any]:
-    response: dict[str, Any] = {"description": description, "content": {"application/json": {"example": value}}}
-    if model is not None:
-        response["model"] = model
-    return response
-
 
 RUN_NOT_FOUND = _example("No run has this ID.", run_examples.RUN_NOT_FOUND, ErrorResponse)
 DATABASE_UNAVAILABLE = _example(

@@ -7,8 +7,10 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
 from ocmer.api.routes import ollama, runs, scenarios
+from ocmer.api.schemas.saved_scenarios import FieldError, ScenarioInvalid
 from ocmer.config import settings
 from ocmer.db.setup import prepare_database
+from ocmer.services.scenario_validation import ScenarioValidationError
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -39,6 +41,15 @@ async def database_unavailable(request: Request, exc: psycopg.OperationalError) 
     # The error text can name the database host and user, so it goes to the log, not to the caller.
     logger.error("Database unavailable for %s %s: %s", request.method, request.url.path, exc)
     return JSONResponse(status_code=503, content={"detail": "The database is not reachable."})
+
+
+@app.exception_handler(ScenarioValidationError)
+async def scenario_invalid(request: Request, exc: ScenarioValidationError) -> JSONResponse:
+    # Every endpoint answers an invalid scenario the same way (5.5.1): every problem on one line in
+    # "detail", which the dashboard shows as the error message, and each one with its field in "errors".
+    errors = [FieldError(path=issue.path, message=issue.message, type=issue.error_type) for issue in exc.errors]
+    body = ScenarioInvalid(detail=str(exc), errors=errors)
+    return JSONResponse(status_code=422, content=body.model_dump())
 
 
 app.include_router(runs.router)

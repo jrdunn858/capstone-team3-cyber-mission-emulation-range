@@ -1,8 +1,9 @@
 # Dashboard API contract (task 5.1.1)
 
 Draft contract between the FastAPI backend and the Vue dashboard. The source of truth is
-`backend/src/ocmer/api/schemas/runs.py`; [`openapi.json`](openapi.json) is generated from it and
-covers only the dashboard endpoints below. Run the API and open <http://127.0.0.1:8000/docs> to
+`backend/src/ocmer/api/schemas/runs.py` for runs and `saved_scenarios.py` next to it for saving
+and approving scenarios (the scenario file itself is `scenarios.py`, from 2.1.1);
+[`openapi.json`](openapi.json) is generated from them and covers only the dashboard endpoints below. Run the API and open <http://127.0.0.1:8000/docs> to
 see every endpoint in the backend, including these, with example requests and responses.
 
 ## What a run is
@@ -36,8 +37,13 @@ environment was created), or `failed` with `cleanup_error` listing what remains.
 | GET | `/api/runs/{run_id}` | 200 `RunDetail` | 404, 503 | 5.3.1 |
 | GET | `/api/runs/{run_id}/events` | 200 array of `AttackerEvent`, oldest first | 404, 503 | 5.3.2 |
 | POST | `/api/runs/{run_id}/kill` | 202 `KillResponse` | 404, 409 if not pending or running, 422, 502, 503 | 5.4.1 |
+| POST | `/api/scenarios` | 201 `SavedScenario` | 409 if already saved, 422 `ScenarioInvalid`, 503 | 5.5.1 |
+| POST | `/api/scenarios/{scenario_id}/approve` | 200 `PlanDecision` | 404, 409 if rejected, 422, 503 | 5.5.1 |
+| POST | `/api/scenarios/{scenario_id}/reject` | 200 `PlanDecision` | 404, 409 if approved, 422, 503 | 5.5.1 |
+| POST | `/api/scenarios/validate` | 200 `Scenario` | 422 `ScenarioInvalid` | 2.2.1 |
 
-Errors use FastAPI's `{"detail": "..."}` shape. An endpoint that uses the database answers **503**
+Errors use FastAPI's `{"detail": "..."}` shape. An invalid scenario's 422 also lists each problem
+with its field (see [Saving scenarios and approving plans](#saving-scenarios-and-approving-plans)). An endpoint that uses the database answers **503**
 with `{"detail": "The database is not reachable."}` when PostgreSQL can't be reached; the text
 never names the database host or user.
 
@@ -165,6 +171,54 @@ A run with no file yet returns `[]`, and an ID with no run record returns 404 ev
 exists. The `ocmer.execution_telemetry_logs` table from migration 0001 isn't used for attacker
 events.
 
+## Saving scenarios and approving plans
+
+Each scenario is saved as one test plan, so the API names a plan by its scenario's `scenario_id`,
+the same ID a run shows. The plan's `approval_status` (`ApprovalStatus`) says whether it can be
+run:
+
+- `approved`: it can be run. `POST /api/scenarios` saves a scenario a person wrote (the Scenario
+  Builder, 5.5.2) as approved, without a review, so its `decided_by` and `decided_at` are null.
+- `pending_approval`: an AI-drafted scenario waiting for a person to decide. The AI planner
+  handoff (2.5.2) saves drafts this way, with `save_scenario(..., approval_status="pending_approval")`
+  in `backend/src/ocmer/db/scenarios.py`.
+- `rejected`: it can never be run.
+
+`POST .../approve` and `.../reject` decide a plan that is waiting, and record who decided
+(`decided_by`, which defaults to `operator` and isn't verified until the system has user
+accounts), when (`decided_at`) and why (`reason`: required to reject, an optional note to
+approve). Spaces at either end of `decided_by` and `reason` are removed. A decision is final:
+asking for the same one again returns the first, unchanged, and asking for the other gets
+**409**. If two people decide at once, the second gets the first decision or a 409. Decisions are
+logged. Epic 3's approval workflow (3.4.1) may add states, such as sending a rejected draft back
+for review.
+
+**Only approved plans can be run.** `create_run` in `backend/src/ocmer/db/runs.py` raises
+`PlanNotApproved` for a plan that is waiting for approval or rejected, and saves nothing, so
+whatever starts runs (the Testing Center, or the CLI in 2.3.3) gets the same refusal.
+*Jacob (2.3.3) and Gaston (3.4.3): this is the check that refuses an unapproved scenario; please
+build on it rather than adding a second one.*
+
+**An invalid scenario** gets **422** with `ScenarioInvalid`, and nothing is saved:
+
+```json
+{
+  "detail": "Scenario validation failed (2 error(s)): target_template: Field required; test_cases[0].action: String should have at least 1 character",
+  "errors": [
+    {"path": "target_template", "message": "Field required", "type": "missing"},
+    {"path": "test_cases[0].action", "message": "String should have at least 1 character", "type": "string_too_short"}
+  ]
+}
+```
+
+`detail` is a string, as in every other error, so the dashboard shows it as the error message.
+`errors` has each problem with its field, for the Scenario Builder to show next to the field
+(5.5.2). The check is the shared scenario validator (2.2.1), and a `target_template` that isn't in
+the template catalog is `unknown_target_template`. `POST /api/scenarios/validate` answers the same
+way. A body that isn't JSON at all gets FastAPI's own 422, whose `detail` is a list, which the
+dashboard's client also shows. A scenario whose `scenario_id` is already saved gets **409**: a
+saved scenario can't be changed yet.
+
 ## Questions settled by the scenario schema
 
 This contract left two questions open. The scenario schema (2.1.1, `data/scenario.schema.json`)
@@ -182,5 +236,6 @@ answered both, without changing this contract.
 
 ## Changing the contract
 
-1. Edit `backend/src/ocmer/api/schemas/runs.py` (and `run_examples.py` next to it if the example changes).
+1. Edit `backend/src/ocmer/api/schemas/runs.py` or `saved_scenarios.py` (and `run_examples.py` or
+   `scenario_examples.py` next to them if an example changes).
 2. Regenerate the schema and commit it: `cd backend && uv run python -m ocmer.api.openapi_export`
