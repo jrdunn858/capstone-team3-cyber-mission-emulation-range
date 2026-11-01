@@ -6,6 +6,8 @@ A scenario file maps onto the spec's tables like this:
   environment_config  -> a new environment_configurations row (in its settings column)
   each test case      -> a test_cases row, linked to the plan through test_plan_cases,
                          which also keeps the stable ID like "tc-01" and the order
+
+The plan's approval_status says whether it can be run (ocmer.db.approvals, 5.5.1).
 """
 
 import json
@@ -27,16 +29,31 @@ class ScenarioAlreadyExists(ValueError):
     """A test plan with this scenario_id is already saved."""
 
 
+# A scenario is saved ready to run, or waiting for a person to approve it. Only
+# ocmer.db.approvals.decide_plan rejects one, since a rejection records who and why.
+SAVED_APPROVAL_STATUSES = frozenset({"approved", "pending_approval"})
+
+
 def save_scenario(
     conn: psycopg.Connection,
     scenario: Scenario | Mapping[str, Any] | str | bytes | Path,
+    *,
+    approval_status: str = "approved",
 ) -> str:
     """Insert the scenario and return the new plan_id.
 
     The scenario is validated through the shared scenario validator (2.2.1)
     before anything touches the database. Everything happens in one transaction,
     so if validation or any insert fails, nothing is saved.
+
+    A scenario a person wrote is saved approved, so it can be run. Save an
+    AI-drafted one with approval_status="pending_approval" (2.5.2): it can't be
+    run until someone approves it (5.5.1).
     """
+    if approval_status not in SAVED_APPROVAL_STATUSES:
+        raise ValueError(
+            f"approval_status must be one of {sorted(SAVED_APPROVAL_STATUSES)}, not {approval_status!r}"
+        )
     scenario = validate_scenario(scenario)
     with conn.transaction():
         row = conn.execute(
@@ -71,9 +88,10 @@ def save_scenario(
                 """
                 INSERT INTO ocmer.test_plans (
                     scenario_key, config_id, title, description, scenario_format_version,
-                    vulnerability_id, vulnerability_code, vulnerability_name, vulnerability_version
+                    vulnerability_id, vulnerability_code, vulnerability_name, vulnerability_version,
+                    approval_status
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 RETURNING plan_id
                 """,
                 (
@@ -86,6 +104,7 @@ def save_scenario(
                     vuln.id,
                     vuln.name,
                     vuln.version,
+                    approval_status,
                 ),
             ).fetchone()[0]
         except psycopg.errors.UniqueViolation as exc:
