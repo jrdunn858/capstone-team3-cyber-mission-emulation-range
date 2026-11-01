@@ -152,11 +152,13 @@ export const useRunDetailStore = defineStore('runDetail', () => {
    * Ask the backend to kill a pending or running run (POST /api/runs/{runId}/kill), recording why
    * and, optionally, who. Called by the kill switch when the operator confirms (5.4.2).
    *
-   * Returns true when the request was accepted: killRequested is set and the run is reloaded to
-   * pick up its new status. Returns false when it failed, with killError holding the API's
-   * message for the dialog (5.4.3). A 409 (the run already finished) or 404 (it no longer exists)
-   * means the page is out of date, so the run is reloaded to show its real state; other failures,
-   * such as the server being unreachable, leave the page as it is. Never throws.
+   * Returns true when the request was accepted: killRequested is set and the run and its events
+   * are reloaded, so the page shows the kill record and everything recorded up to the kill
+   * (5.4.3). Returns false when it failed, with killError holding the API's message for the dialog
+   * (5.4.3). A 409 (the run already finished) or 404 (it no longer exists) means the page is out of
+   * date, so the run and its events are reloaded to show their real state; other failures, such as
+   * the run's environment or the server being unreachable, leave the page as it is, so the run
+   * stays active. Never throws.
    */
   async function killRun(runId: string, reason: string, requestedBy?: string): Promise<boolean> {
     killing.value = true
@@ -175,7 +177,7 @@ export const useRunDetailStore = defineStore('runDetail', () => {
     if (runId !== currentRunId) return failure === null
     killError.value = failure
     if (failure === null) killRequested.value = true
-    if (reload) await fetchRun(runId)
+    if (reload) await Promise.all([fetchRun(runId), fetchEvents(runId)])
     return failure === null
   }
 
