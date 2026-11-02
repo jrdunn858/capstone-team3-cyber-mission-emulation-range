@@ -1,0 +1,13 @@
+{
+  "scenario_format_version": "1.0",
+  "scenario_id": "scn-empty-test-cases",
+  "scenario_name": "Scenario with no test cases",
+  "target_template": "linux-basic",
+  "vulnerability": {
+    "name": "Empty test cases check",
+    "version": "1.0"
+  },
+  "environment_config": {},
+  "test_cases": []
+}
+

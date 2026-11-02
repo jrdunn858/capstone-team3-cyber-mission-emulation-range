@@ -1,0 +1,19 @@
+{
+  "scenario_format_version": "1.0",
+  "scenario_id": "scn-linux-minimal-check",
+  "scenario_name": "Minimal Linux target check without optional fields",
+  "target_template": "linux-basic",
+  "vulnerability": {
+    "name": "Baseline connectivity verification",
+    "version": "1.0"
+  },
+  "environment_config": {},
+  "test_cases": [
+    {
+      "test_case_id": "tc-01",
+      "action": "Verify that the target container responds to a local health check.",
+      "expected_outcome": "The target container responds with status OK."
+    }
+  ]
+}
+

@@ -1,0 +1,6 @@
+{
+  "scenario_format_version": "1.0",
+  "scenario_id": "scn-malformed-json",
+  "scenario_name": "Broken JSON file missing closing brace and comma"
+  "target_template": "linux-basic"
+

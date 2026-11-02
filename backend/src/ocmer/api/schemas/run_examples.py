@@ -83,4 +83,6 @@ KILL_ACCEPTED = {
 
 RUN_NOT_FOUND = {"detail": "Run run-unknown not found"}
 
+DATABASE_UNAVAILABLE = {"detail": "The database is not reachable."}
+
 RUN_NOT_ACTIVE = {"detail": "Run run-20261005-0007 is failed; only pending or running runs can be killed"}

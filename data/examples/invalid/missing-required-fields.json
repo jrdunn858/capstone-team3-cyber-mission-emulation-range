@@ -1,0 +1,14 @@
+{
+  "scenario_format_version": "1.0",
+  "scenario_id": "scn-missing-fields",
+  "scenario_name": "Scenario missing vulnerability and environment_config",
+  "target_template": "linux-basic",
+  "test_cases": [
+    {
+      "test_case_id": "tc-01",
+      "action": "Check target status.",
+      "expected_outcome": "Target is running."
+    }
+  ]
+}
+
