@@ -207,3 +207,207 @@ def test_invalid_scenario_does_not_start_a_run(example_data):
 
     assert executed_queries == []
 
+
+class _FakeResult:
+    def __init__(self, rows):
+        self._rows = list(rows)
+
+    def fetchone(self):
+        return self._rows[0] if self._rows else None
+
+    def fetchall(self):
+        return list(self._rows)
+
+
+class _InMemoryScenarioConn:
+    """Minimal in-memory connection matching the SQL queries in ocmer.db.scenarios."""
+
+    def __init__(self):
+        self.templates = {"linux-basic": "tpl-1"}
+        self.vulnerabilities = {}
+        self.configs = {}
+        self.plans = {}
+        self.test_cases = {}
+        self.plan_cases = []
+        self._seq = 0
+
+    def _next_id(self, prefix: str) -> str:
+        self._seq += 1
+        return f"{prefix}-{self._seq}"
+
+    def transaction(self):
+        from contextlib import nullcontext
+
+        return nullcontext()
+
+    def execute(self, sql: str, params=()):
+        q = " ".join(sql.split())
+        if "SELECT template_id FROM ocmer.target_templates" in q:
+            tpl_id = self.templates.get(params[0])
+            return _FakeResult([(tpl_id,)] if tpl_id else [])
+        if "SELECT vulnerability_id FROM ocmer.vulnerabilities" in q:
+            vuln_id = self.vulnerabilities.get(params[0])
+            return _FakeResult([(vuln_id,)] if vuln_id else [])
+        if "SELECT plan_id, config_id FROM ocmer.test_plans" in q:
+            key, title, _ = params
+            matches = [
+                (pid, p["config_id"])
+                for pid, p in self.plans.items()
+                if p["scenario_key"] == key or p["title"] == title
+            ]
+            matches.sort(key=lambda item: self.plans[item[0]]["scenario_key"] != key)
+            return _FakeResult(matches)
+        if "INSERT INTO ocmer.environment_configurations" in q:
+            cid = self._next_id("cfg")
+            self.configs[cid] = {
+                "template_id": params[0],
+                "config_name": params[1],
+                "settings": json.loads(params[2]),
+            }
+            return _FakeResult([(cid,)])
+        if "UPDATE ocmer.environment_configurations" in q:
+            cid = params[3]
+            self.configs[cid] = {
+                "template_id": params[0],
+                "config_name": params[1],
+                "settings": json.loads(params[2]),
+            }
+            return _FakeResult([])
+        if "DELETE FROM ocmer.environment_configurations" in q:
+            cid = params[0]
+            self.configs.pop(cid, None)
+            for pid, p in list(self.plans.items()):
+                if p["config_id"] == cid:
+                    del self.plans[pid]
+            return _FakeResult([])
+        if "INSERT INTO ocmer.test_plans" in q:
+            pid = self._next_id("plan")
+            self.plans[pid] = {
+                "scenario_key": params[0],
+                "config_id": params[1],
+                "title": params[2],
+                "description": params[3],
+                "scenario_format_version": params[4],
+                "vulnerability_id": params[5],
+                "vulnerability_code": params[6],
+                "vulnerability_name": params[7],
+                "vulnerability_version": params[8],
+            }
+            return _FakeResult([(pid,)])
+        if "UPDATE ocmer.test_plans" in q:
+            pid = params[8]
+            self.plans[pid].update(
+                {
+                    "scenario_key": params[0],
+                    "title": params[1],
+                    "description": params[2],
+                    "scenario_format_version": params[3],
+                    "vulnerability_id": params[4],
+                    "vulnerability_code": params[5],
+                    "vulnerability_name": params[6],
+                    "vulnerability_version": params[7],
+                }
+            )
+            return _FakeResult([])
+        if "WITH removed AS ( DELETE FROM ocmer.test_plan_cases" in q:
+            pid = params[0]
+            removed_ids = {row["test_case_id"] for row in self.plan_cases if row["plan_id"] == pid}
+            self.plan_cases = [row for row in self.plan_cases if row["plan_id"] != pid]
+            for tcid in removed_ids:
+                self.test_cases.pop(tcid, None)
+            return _FakeResult([])
+        if "INSERT INTO ocmer.test_cases" in q:
+            tcid = self._next_id("tc")
+            self.test_cases[tcid] = {
+                "vulnerability_id": params[0],
+                "name": params[1],
+                "objective": params[2],
+                "expected_outcome_detail": params[3],
+            }
+            return _FakeResult([(tcid,)])
+        if "INSERT INTO ocmer.test_plan_cases" in q:
+            self.plan_cases.append(
+                {
+                    "plan_id": params[0],
+                    "test_case_id": params[1],
+                    "test_case_key": params[2],
+                    "execution_order": params[3],
+                }
+            )
+            return _FakeResult([])
+        if "SELECT p.plan_id, p.scenario_key, p.scenario_format_version" in q:
+            lookup = params[0]
+            matches = []
+            for pid, p in self.plans.items():
+                if p["scenario_key"] == lookup or p["title"] == lookup:
+                    cfg = self.configs[p["config_id"]]
+                    tpl_key = next(k for k, v in self.templates.items() if v == cfg["template_id"])
+                    matches.append(
+                        (
+                            pid,
+                            p["scenario_key"],
+                            p["scenario_format_version"],
+                            p["title"],
+                            p["description"],
+                            tpl_key,
+                            p["vulnerability_code"],
+                            p["vulnerability_name"],
+                            p["vulnerability_version"],
+                            cfg["settings"],
+                        )
+                    )
+            matches.sort(key=lambda row: row[1] != lookup)
+            return _FakeResult(matches[:1])
+        if "SELECT pc.test_case_key, tc.objective, tc.expected_outcome_detail" in q:
+            pid = params[0]
+            linked = [row for row in self.plan_cases if row["plan_id"] == pid]
+            linked.sort(key=lambda row: row["execution_order"])
+            rows = [
+                (
+                    row["test_case_key"],
+                    self.test_cases[row["test_case_id"]]["objective"],
+                    self.test_cases[row["test_case_id"]]["expected_outcome_detail"],
+                )
+                for row in linked
+            ]
+            return _FakeResult(rows)
+        if "SELECT scenario_key FROM ocmer.test_plans ORDER BY created_at" in q:
+            return _FakeResult([(p["scenario_key"],) for p in self.plans.values()])
+        raise AssertionError(f"Unexpected query: {q}")
+
+
+def test_save_and_load_round_trip_and_update_existing_scenario(example_data):
+    from ocmer.db.scenarios import list_scenarios, load_scenario, save_scenario
+
+    conn = _InMemoryScenarioConn()
+    original = Scenario.model_validate(example_data)
+    plan_id = save_scenario(conn, original)  # type: ignore[arg-type]
+
+    reloaded = load_scenario(conn, original.scenario_id)  # type: ignore[arg-type]
+    assert reloaded == original
+    assert reloaded.model_dump(exclude_none=True) == example_data
+    assert load_scenario(conn, original.scenario_name) == original  # type: ignore[arg-type]
+
+    # Saving again when the scenario name already exists updates it rather than duplicating it.
+    updated_data = copy.deepcopy(example_data)
+    updated_data["description"] = "Updated description"
+    updated_data["environment_config"] = {"os_version": "ubuntu-24.04", "ssh_password_auth": "no"}
+    updated_data["test_cases"] = [
+        {
+            "test_case_id": "tc-01",
+            "action": "Verify sshd_config disables password auth",
+            "expected_outcome": "PasswordAuthentication no is configured",
+        }
+    ]
+    updated = Scenario.model_validate(updated_data)
+    updated_plan_id = save_scenario(conn, updated)  # type: ignore[arg-type]
+
+    assert updated_plan_id == plan_id
+    assert len(conn.plans) == 1
+    assert len(conn.configs) == 1
+    assert len(conn.test_cases) == 1
+    assert load_scenario(conn, updated.scenario_id) == updated  # type: ignore[arg-type]
+    assert load_scenario(conn, updated.scenario_name) == updated  # type: ignore[arg-type]
+    assert list_scenarios(conn) == [updated]  # type: ignore[arg-type]
+
+

@@ -1,4 +1,4 @@
-"""Saving scenario files into PostgreSQL and the table rules behind them.
+"""Saving scenario files into PostgreSQL and the table rules behind them (2.4.2, 2.4.3).
 
 Needs a running PostgreSQL (see README). Skipped if it can't connect.
 """
@@ -10,7 +10,7 @@ from psycopg import errors
 
 from conftest import rejects
 from ocmer.api.schemas.scenarios import Scenario
-from ocmer.db.scenarios import ScenarioAlreadyExists, UnknownTargetTemplate, load_scenario, save_scenario
+from ocmer.db.scenarios import UnknownTargetTemplate, load_scenario, save_scenario
 
 
 def test_seed_adds_the_linux_basic_template(conn):
@@ -23,10 +23,24 @@ def test_seed_adds_the_linux_basic_template(conn):
 def test_scenario_round_trips_through_the_database(conn, example_data):
     original = Scenario.model_validate(example_data)
     save_scenario(conn, original)
-    loaded = load_scenario(conn, original.scenario_id)
-    assert loaded == original
+    loaded_by_id = load_scenario(conn, original.scenario_id)
+    loaded_by_name = load_scenario(conn, original.scenario_name)
+    assert loaded_by_id == original
+    assert loaded_by_name == original
     # Same as the file, with optional fields left out the same way.
-    assert loaded.model_dump(exclude_none=True) == example_data
+    assert loaded_by_id.model_dump(exclude_none=True) == example_data
+
+    # Also round-trips when optional fields (description, vulnerability.id) are omitted.
+    minimal_data = copy.deepcopy(example_data)
+    minimal_data["scenario_id"] = "scn-minimal"
+    minimal_data["scenario_name"] = "Minimal SSH Check"
+    minimal_data.pop("description", None)
+    minimal_data["vulnerability"].pop("id", None)
+    minimal = Scenario.model_validate(minimal_data)
+    save_scenario(conn, minimal)
+    loaded_minimal = load_scenario(conn, minimal.scenario_id)
+    assert loaded_minimal == minimal
+    assert loaded_minimal.model_dump(exclude_none=True) == minimal_data
 
 
 def test_scenario_is_split_across_the_spec_tables(conn, example_data):
@@ -56,19 +70,73 @@ def test_unknown_target_template_saves_nothing(conn, example_data):
     assert conn.execute("SELECT count(*) FROM ocmer.test_plans").fetchone()[0] == 0
 
 
-def test_saving_the_same_scenario_twice_is_rejected(conn, example_data):
-    scenario = Scenario.model_validate(example_data)
-    save_scenario(conn, scenario)
-    with pytest.raises(ScenarioAlreadyExists):
-        save_scenario(conn, scenario)
-    # The failed second save didn't leave an extra configuration behind.
+def test_saving_existing_scenario_updates_instead_of_duplicating(conn, example_data):
+    original = Scenario.model_validate(example_data)
+    first_plan_id = save_scenario(conn, original)
+
+    updated_data = copy.deepcopy(example_data)
+    updated_data["description"] = "Updated SSH verification scenario."
+    updated_data["environment_config"] = {"os_version": "ubuntu-24.04", "ssh_password_auth": "no"}
+    updated_data["vulnerability"] = {
+        "id": "OCMER-SSH-002",
+        "name": "SSH Hardened Authentication",
+        "version": "2.0.0",
+    }
+    updated_data["test_cases"] = [
+        {
+            "test_case_id": "tc-01",
+            "action": "Inspect /etc/ssh/sshd_config for PasswordAuthentication no",
+            "expected_outcome": "PasswordAuthentication is set to no",
+        },
+        {
+            "test_case_id": "tc-02",
+            "action": "Attempt password login over port 22",
+            "expected_outcome": "Password login is rejected",
+        },
+        {
+            "test_case_id": "tc-03",
+            "action": "Verify key-based authentication remains available",
+            "expected_outcome": "PubkeyAuthentication is enabled",
+        },
+    ]
+    updated = Scenario.model_validate(updated_data)
+    second_plan_id = save_scenario(conn, updated)
+
+    assert second_plan_id == first_plan_id
+    assert conn.execute("SELECT count(*) FROM ocmer.test_plans").fetchone()[0] == 1
     assert conn.execute("SELECT count(*) FROM ocmer.environment_configurations").fetchone()[0] == 1
+    assert conn.execute("SELECT count(*) FROM ocmer.test_cases").fetchone()[0] == 3
+    assert conn.execute("SELECT count(*) FROM ocmer.test_plan_cases").fetchone()[0] == 3
+
+    loaded = load_scenario(conn, updated.scenario_id)
+    assert loaded == updated
+    assert loaded.model_dump(exclude_none=True) == updated_data
+
+
+def test_saving_scenario_with_existing_name_updates_in_place(conn, example_data):
+    first_plan_id = save_scenario(conn, Scenario.model_validate(example_data))
+
+    same_name_data = copy.deepcopy(example_data)
+    same_name_data["scenario_id"] = "scn-ssh-password-auth-v2"
+    same_name_data["description"] = "Updated under the same scenario_name."
+    same_name_data["test_cases"] = [same_name_data["test_cases"][0]]
+    updated = Scenario.model_validate(same_name_data)
+
+    second_plan_id = save_scenario(conn, updated)
+    assert second_plan_id == first_plan_id
+    assert conn.execute("SELECT count(*) FROM ocmer.test_plans").fetchone()[0] == 1
+    assert conn.execute("SELECT count(*) FROM ocmer.environment_configurations").fetchone()[0] == 1
+    assert conn.execute("SELECT count(*) FROM ocmer.test_cases").fetchone()[0] == 1
+
+    assert load_scenario(conn, updated.scenario_name) == updated
+    assert load_scenario(conn, updated.scenario_id) == updated
 
 
 def test_two_scenarios_can_both_use_tc_01(conn, example_data):
     save_scenario(conn, Scenario.model_validate(example_data))
     other = copy.deepcopy(example_data)
     other["scenario_id"] = "scn-other"
+    other["scenario_name"] = "Other SSH Password Authentication Check"
     save_scenario(conn, Scenario.model_validate(other))
     count = conn.execute("SELECT count(*) FROM ocmer.test_plan_cases WHERE test_case_key = 'tc-01'").fetchone()[0]
     assert count == 2
