@@ -168,6 +168,18 @@ docker rm -f ocmer-postgres
 docker volume rm ocmer-pgdata
 ```
 
+#### Sample runs
+
+To fill the runs list with one run in each status, so `npm run dev:api` has something to show:
+
+```powershell
+docker exec ocmer-backend docker-entrypoint.sh python /repo/backend/scripts/seed_demo_runs.py
+```
+
+Running it again replaces the sample runs (their IDs start with `run-demo-`) and leaves other runs
+alone. They have no measurements or events yet. In Git Bash, start the command with
+`MSYS_NO_PATHCONV=1`, or Git Bash turns `/repo/...` into a Windows path and the script isn't found.
+
 #### Without the script
 
 The same thing by hand, from the repository root (run `./build.ps1` once first for the target
