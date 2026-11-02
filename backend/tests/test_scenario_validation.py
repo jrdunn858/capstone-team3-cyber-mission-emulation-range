@@ -13,6 +13,7 @@ from ocmer.api.schemas.scenarios import Scenario
 from ocmer.services.scenario_validation import (
     ScenarioValidationError,
     check_scenario,
+    load_scenario_file,
     validate_candidate_scenario,
     validate_scenario,
     validate_scenario_file,
@@ -180,6 +181,56 @@ def test_cli_validator_script(example_data, tmp_path, capsys):
     err = capsys.readouterr().err
     assert "Duplicate test_case_id: tc-01" in err
 
+
+def test_cli_load_scenario_command_confirms_valid_and_rejects_invalid(
+    example_data, tmp_path, capsys, monkeypatch
+):
+    import io
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from scripts.load_scenario import main as load_main
+
+    # Loading a valid scenario file confirms it is loaded and exits with 0.
+    assert load_scenario_file(EXAMPLE_PATH) == validate_scenario_file(EXAMPLE_PATH)
+    assert load_main([str(EXAMPLE_PATH)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["loaded"] is True
+    assert out["valid"] is True
+    assert out["status"] == "loaded"
+    assert out["scenario_id"] == example_data["scenario_id"]
+    assert out["scenario_name"] == example_data["scenario_name"]
+    assert "loaded and validated successfully" in out["message"]
+
+    # Every valid example file in data/examples/valid loads cleanly with exit code 0.
+    valid_dir = DATA_DIR / "examples" / "valid"
+    for valid_file in sorted(valid_dir.glob("*.json")):
+        assert load_main([str(valid_file)]) == 0
+        valid_out = json.loads(capsys.readouterr().out)
+        assert valid_out["loaded"] is True
+        assert valid_out["valid"] is True
+
+    # Loading valid JSON from stdin ('-') also confirms it is loaded.
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(example_data)))
+    assert load_main(["-"]) == 0
+    stdin_out = json.loads(capsys.readouterr().out)
+    assert stdin_out["loaded"] is True
+    assert stdin_out["scenario_id"] == example_data["scenario_id"]
+
+    # Every invalid example file in data/examples/invalid prints the validation error and exits non-zero.
+    invalid_dir = DATA_DIR / "examples" / "invalid"
+    for invalid_file in sorted(invalid_dir.glob("*.json")):
+        exit_code = load_main([str(invalid_file)])
+        captured = capsys.readouterr()
+        assert exit_code != 0
+        assert captured.out == ""
+        assert "error: Scenario validation failed" in captured.err
+
+    # A missing file prints a file validation error and exits with non-zero code.
+    missing_path = tmp_path / "does-not-exist.scenario.json"
+    assert load_main([str(missing_path)]) == 1
+    missing_err = capsys.readouterr().err
+    assert "Could not read scenario file" in missing_err
 
 
 def test_invalid_scenario_does_not_start_a_run(example_data):

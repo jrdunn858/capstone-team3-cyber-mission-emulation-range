@@ -258,6 +258,11 @@ def validate_scenario_file(path: str | Path) -> Scenario:
     return validate_scenario(raw)
 
 
+def load_scenario_file(path: str | Path) -> Scenario:
+    """Load and validate a scenario JSON file from disk (task 2.3.1)."""
+    return validate_scenario_file(path)
+
+
 def validate_candidate_scenario(
     candidate: Scenario | Mapping[str, Any] | str | bytes,
 ) -> Scenario:
@@ -339,7 +344,5 @@ def validate_candidate(
                 f"The candidate changed fixed field '{field}' "
                 f"for template '{template_id}'."
             )
-
-    return scenario
 
     return scenario
