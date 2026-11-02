@@ -10,6 +10,7 @@ from pydantic import ValidationError
 
 from ocmer.api.routes import ollama, scenarios
 from ocmer.api.schemas.scenarios import Scenario
+from ocmer.db.scenarios import UnknownTargetTemplate as DbUnknownTargetTemplate
 from ocmer.services.scenario_validation import (
     ScenarioValidationError,
     UnknownTargetTemplate,
@@ -107,11 +108,12 @@ def test_unknown_field_is_invalid(example_data):
 
 
 def test_unknown_target_template_is_rejected(example_data):
+    assert UnknownTargetTemplate is DbUnknownTargetTemplate
     data = copy.deepcopy(example_data)
     data["target_template"] = "windows-unlisted-target"
     with pytest.raises(UnknownTargetTemplate) as exc_info:
         validate_scenario(data)
-        
+
     assert exc_info.value.errors[0].path == "target_template"
     assert exc_info.value.errors[0].error_type == "unknown_target_template"
 
@@ -238,4 +240,3 @@ def test_invalid_scenario_does_not_start_a_run(example_data):
         create_run_for_scenario(FakeConn(), invalid_data)  # type: ignore[arg-type]
 
     assert executed_queries == []
-
