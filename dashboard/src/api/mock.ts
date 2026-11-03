@@ -41,6 +41,20 @@ const fixtures = import.meta.glob<unknown>('../mocks/fixtures/**/*.json', {
 const DELAY_MS = 300
 
 /**
+ * Runs whose kill fails with 502, as when Docker isn't running, so mock mode can show a failed
+ * kill (5.4.3): the dialog shows the backend's message and the run stays active.
+ */
+const KILL_UNAVAILABLE_RUNS = new Set(['run-0006'])
+
+/**
+ * The backend's message for that 502: KILL_UNAVAILABLE in
+ * backend/src/ocmer/api/schemas/run_examples.py.
+ */
+const KILL_UNAVAILABLE =
+  "The run's environment couldn't be reached, so the run wasn't stopped. " +
+  'Check that Docker is running, then try again.'
+
+/**
  * Answer one API request from the fixtures. Called by request() in client.ts in place of fetch,
  * with the same method, path and body it would have sent to the backend.
  *
@@ -79,7 +93,9 @@ export async function mockRequest(method: string, path: string, body?: unknown):
  *    for an unknown or finished run.
  * 2. 404 when there is no fixture for the run ID.
  * 3. 409 when the run is not active: only pending or running runs can be killed.
- * 4. Otherwise a kill response that records who killed the run, when and why, with status
+ * 4. 502 for a run in KILL_UNAVAILABLE_RUNS, as the backend answers when it can't reach the run's
+ *    environment. Nothing is recorded, so the run stays active.
+ * 5. Otherwise a kill response that records who killed the run, when and why, with status
  *    killed. Like the backend once it has torn the environment down, the mock marks the run
  *    killed (markKilled), so fetching the run again shows it killed.
  */
@@ -97,6 +113,9 @@ function mockKill(runId: string, body: unknown): KillResponse {
   }
   if (run.status !== 'pending' && run.status !== 'running') {
     throw new ApiError(409, `Run ${runId} is ${run.status}; only pending or running runs can be killed`)
+  }
+  if (KILL_UNAVAILABLE_RUNS.has(runId)) {
+    throw new ApiError(502, KILL_UNAVAILABLE)
   }
   const response: KillResponse = {
     run_id: runId,
