@@ -10,8 +10,10 @@ from pydantic import ValidationError
 
 from ocmer.api.routes import ollama, scenarios
 from ocmer.api.schemas.scenarios import Scenario
+from ocmer.db.scenarios import UnknownTargetTemplate as DbUnknownTargetTemplate
 from ocmer.services.scenario_validation import (
     ScenarioValidationError,
+    UnknownTargetTemplate,
     check_scenario,
     validate_candidate_scenario,
     validate_scenario,
@@ -88,8 +90,40 @@ def test_unknown_field_is_invalid(example_data):
     data["test_cases"][0]["expected_outcom"] = "typo"
     with pytest.raises(ValidationError):
         Scenario.model_validate(data)
-    with pytest.raises(ScenarioValidationError):
+    with pytest.raises(ScenarioValidationError) as exc_info:
         validate_scenario(data)
+    assert any(issue.path == "test_cases[0].expected_outcom" for issue in exc_info.value.errors)
+
+    top_level_extra = copy.deepcopy(example_data)
+    top_level_extra["unknown_top_field"] = "unexpected"
+    with pytest.raises(ScenarioValidationError) as top_exc:
+        validate_scenario(top_level_extra)
+    assert any(issue.path == "unknown_top_field" for issue in top_exc.value.errors)
+
+    vuln_extra = copy.deepcopy(example_data)
+    vuln_extra["vulnerability"]["severity"] = "high"
+    with pytest.raises(ScenarioValidationError) as vuln_exc:
+        validate_scenario(vuln_extra)
+    assert any(issue.path == "vulnerability.severity" for issue in vuln_exc.value.errors)
+
+
+def test_unknown_target_template_is_rejected(example_data):
+    assert UnknownTargetTemplate is DbUnknownTargetTemplate
+    data = copy.deepcopy(example_data)
+    data["target_template"] = "windows-unlisted-target"
+    with pytest.raises(UnknownTargetTemplate) as exc_info:
+        validate_scenario(data)
+
+    assert exc_info.value.errors[0].path == "target_template"
+    assert exc_info.value.errors[0].error_type == "unknown_target_template"
+
+    result = check_scenario(data)
+    assert result.valid is False
+    assert any(issue.path == "target_template" for issue in result.errors)
+
+    invalid_example = DATA_DIR / "examples" / "invalid" / "unknown-target-template.json"
+    with pytest.raises(UnknownTargetTemplate):
+        validate_scenario_file(invalid_example)
 
 
 def test_json_schema_file_lists_the_same_required_fields():
@@ -207,4 +241,3 @@ def test_invalid_scenario_does_not_start_a_run(example_data):
         create_run_for_scenario(FakeConn(), invalid_data)  # type: ignore[arg-type]
 
     assert executed_queries == []
-

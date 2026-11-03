@@ -1,19 +1,22 @@
-"""Shared scenario validation library (tickets 2.2.1 and 3.2).
+"""Shared scenario validation library (tickets 2.2.1, 2.2.2, and 3.2).
 
 Used by the CLI, the AI planner (Epic 3), the API (Epic 5) and the run/storage
 workflow to validate scenario definitions against the shared scenario schema
-(tickets 2.1.1 and 2.1.2) as well as the AI planner's approved template catalog.
+(tickets 2.1.1 and 2.1.2), the Epic 1 target template catalog (ticket 2.2.2),
+and the AI planner's approved template catalog (ticket 3.2).
 
 When a valid scenario is checked, validation passes and returns a validated
-``Scenario`` model; when it violates the schema, validation fails with
-``ScenarioValidationError`` (or ``InvalidCandidateError`` for AI template rules)
-so a run cannot start from an invalid scenario.
+``Scenario`` model; when it violates the schema or names an unknown target
+template, validation fails with ``ScenarioValidationError`` (or
+``InvalidCandidateError`` for AI template rules) so a run cannot start from an
+invalid scenario.
 """
 
 from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
@@ -24,6 +27,9 @@ from referencing import Registry, Resource
 
 from ocmer.api.schemas.scenarios import Scenario
 from ocmer.config import settings
+
+# Epic 1 target template catalog (ticket 1.1 / 0002_seed_linux_basic_template.sql).
+EPIC1_TEMPLATE_CATALOG: frozenset[str] = frozenset({"linux-basic"})
 
 # Matches a Markdown code block like ```json ... ``` or ``` ... ``` so raw LLM
 # output with code blocks can be read before parsing it as JSON.
@@ -88,6 +94,10 @@ class ScenarioValidationError(ValueError):
         }
 
 
+class UnknownTargetTemplate(ScenarioValidationError, LookupError):
+    """The scenario names a target template that is not in the Epic 1 template catalog."""
+
+
 class InvalidCandidateError(ScenarioValidationError):
     """A generated AI scenario does not satisfy the approved template rules."""
 
@@ -148,17 +158,20 @@ def _strip_code_fence(raw: str) -> str:
 
 def validate_scenario(
     candidate: Scenario | Mapping[str, Any] | str | bytes | Path,
+    *,
+    allowed_templates: Iterable[str] | None = None,
 ) -> Scenario:
     """Validate a scenario from a dict, JSON string/bytes, file Path or Scenario.
 
     Shared validator used by the CLI, the AI planner (Epic 3), the API (Epic 5)
     and database/run workflows. Returns a validated ``Scenario`` instance on
     success or raises ``ScenarioValidationError`` when the input cannot be
-    parsed or violates the scenario schema.
+    parsed, violates the scenario schema, or names an unknown target template
+    (ticket 2.2.2).
     """
     # When given a file path, read the file first and validate its contents.
     if isinstance(candidate, Path):
-        return validate_scenario_file(candidate)
+        return validate_scenario_file(candidate, allowed_templates=allowed_templates)
 
     data: Any = candidate
     # Raw strings or bytes come from CLI files, stdin, or LLM responses and need JSON parsing first.
@@ -234,12 +247,38 @@ def validate_scenario(
                     ]
                 )
         # Validate with the Pydantic Scenario model, which also enforces unique test_case_id values (2.1.2).
-        return Scenario.model_validate(dict(data))
+        scenario = Scenario.model_validate(dict(data))
     except ValidationError as exc:
         raise _build_error(_issues_from_pydantic(exc)) from exc
 
+    # Check target_template against the Epic 1 template catalog (ticket 2.2.2).
+    allowed = (
+        frozenset(allowed_templates)
+        if allowed_templates is not None
+        else EPIC1_TEMPLATE_CATALOG
+    )
+    if scenario.target_template not in allowed:
+        issue = ValidationIssue(
+            path="target_template",
+            message=(
+                f"Unknown target_template {scenario.target_template!r}; "
+                f"expected one of: {', '.join(sorted(allowed))}."
+            ),
+            error_type="unknown_target_template",
+        )
+        raise UnknownTargetTemplate(
+            f"Scenario validation failed (1 error(s)): {issue.path}: {issue.message}",
+            errors=[issue],
+        )
 
-def validate_scenario_file(path: str | Path) -> Scenario:
+    return scenario
+
+
+def validate_scenario_file(
+    path: str | Path,
+    *,
+    allowed_templates: Iterable[str] | None = None,
+) -> Scenario:
     """Read and validate a scenario JSON file from disk."""
     file_path = Path(path)
     # Turn missing or unreadable files into a ScenarioValidationError instead of a raw OSError.
@@ -255,23 +294,27 @@ def validate_scenario_file(path: str | Path) -> Scenario:
                 )
             ]
         ) from exc
-    return validate_scenario(raw)
+    return validate_scenario(raw, allowed_templates=allowed_templates)
 
 
 def validate_candidate_scenario(
     candidate: Scenario | Mapping[str, Any] | str | bytes,
+    *,
+    allowed_templates: Iterable[str] | None = None,
 ) -> Scenario:
     """Validate an AI planner candidate scenario against the shared scenario schema."""
-    return validate_scenario(candidate)
+    return validate_scenario(candidate, allowed_templates=allowed_templates)
 
 
 def check_scenario(
     candidate: Scenario | Mapping[str, Any] | str | bytes | Path,
+    *,
+    allowed_templates: Iterable[str] | None = None,
 ) -> ValidationResult:
     """Check a scenario without raising, returning a ``ValidationResult``."""
     # Catch ScenarioValidationError so callers that prefer a boolean result don't need try/except.
     try:
-        scenario = validate_scenario(candidate)
+        scenario = validate_scenario(candidate, allowed_templates=allowed_templates)
     except ScenarioValidationError as exc:
         return ValidationResult(valid=False, scenario=None, errors=exc.errors)
     return ValidationResult(valid=True, scenario=scenario, errors=())
@@ -339,7 +382,5 @@ def validate_candidate(
                 f"The candidate changed fixed field '{field}' "
                 f"for template '{template_id}'."
             )
-
-    return scenario
 
     return scenario

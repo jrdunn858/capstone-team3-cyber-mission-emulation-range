@@ -18,11 +18,7 @@ from pathlib import Path
 import psycopg
 
 from ocmer.api.schemas.scenarios import Scenario
-from ocmer.services.scenario_validation import validate_scenario
-
-
-class UnknownTargetTemplate(LookupError):
-    """The scenario names a target template that isn't in target_templates."""
+from ocmer.services.scenario_validation import UnknownTargetTemplate, validate_scenario
 
 
 class ScenarioAlreadyExists(ValueError):
