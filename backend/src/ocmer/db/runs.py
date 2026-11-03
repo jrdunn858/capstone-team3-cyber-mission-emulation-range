@@ -6,8 +6,10 @@ listed, opened and killed even if the environment never comes up:
 
     plan     -> create_run(...)      status pending
              -> environment starts    mark_run_started(...)
+             -> each test case ends   record_test_result(...)
              -> run ends             finish_run(..., "passed"/"failed"/"error")
                 or an operator kills it finish_run(..., "killed", killed_by=...)
+             -> teardown is checked   record_cleanup(...)
 
 Each function checks the status it expects, so a finished run can't be
 restarted or updated a second time.
@@ -15,6 +17,10 @@ restarted or updated a second time.
 Creating a run also records a pending result for each of the scenario's test
 cases, so the run shows every test case from the start. Finishing the run marks
 the ones that never executed as not_run.
+
+The run's peak CPU and memory use can be recorded at any time with
+record_metrics. The dashboard API shows all of this on the run detail page
+(GET /api/runs/{run_id}, see ocmer.db.run_queries).
 """
 
 import json
@@ -31,6 +37,12 @@ from ocmer.services.scenario_validation import validate_scenario
 
 RUN_STATUSES = frozenset({"pending", "running", "passed", "failed", "killed", "error"})
 FINISHED_STATUSES = frozenset({"passed", "failed", "killed", "error"})
+TEST_CASE_RESULTS = frozenset({"pass", "fail", "error", "not_run"})
+CLEANUP_STATUSES = frozenset({"verified", "failed"})
+
+# The Evaluation Framework's (4.1) result for a test case, as the result record_test_result takes.
+# An interrupted test case didn't complete, so it can't pass.
+EVALUATION_RESULTS = {"PASS": "pass", "FAIL": "fail", "INTERRUPTED": "error"}
 
 
 class RunNotFound(LookupError):
@@ -39,6 +51,10 @@ class RunNotFound(LookupError):
 
 class InvalidRunTransition(ValueError):
     """The run isn't in a status that allows this change."""
+
+
+class UnknownTestCase(LookupError):
+    """The run's scenario has no test case with this ID."""
 
 
 @dataclass(frozen=True)
@@ -199,3 +215,109 @@ def finish_run(
             " WHERE execution_id = %s AND result = 'pending'",
             (updated[0],),
         )
+
+
+def record_test_result(
+    conn: psycopg.Connection,
+    run_key: str,
+    test_case_id: str,
+    result: str,
+    *,
+    actual_outcome: str | None = None,
+    duration_seconds: float | None = None,
+) -> None:
+    """Record how one of a running run's test cases turned out.
+
+    result is pass, fail, error or not_run; EVALUATION_RESULTS converts the
+    Evaluation Framework's PASS, FAIL and INTERRUPTED. actual_outcome is what was
+    observed and duration_seconds how long the test case took; leave either as
+    None if it wasn't measured. Recording a test case again replaces its result,
+    so a retried test case shows how it last turned out. Once the run has
+    finished, its results can't change.
+    """
+    if result not in TEST_CASE_RESULTS:
+        raise ValueError(f"{result!r} is not a test case result; use one of {sorted(TEST_CASE_RESULTS)}")
+
+    with conn.transaction():
+        updated = conn.execute(
+            """
+            UPDATE ocmer.execution_test_results r
+            SET result = %s, actual_outcome = %s, duration_seconds = %s
+            FROM ocmer.scenario_executions e
+            WHERE e.execution_id = r.execution_id AND e.run_key = %s AND e.status = 'running'
+              AND r.test_case_key = %s
+            RETURNING r.test_case_key
+            """,
+            (result, actual_outcome, duration_seconds, run_key, test_case_id),
+        ).fetchone()
+        if updated is None:
+            # Say which of the three conditions failed.
+            run = conn.execute(
+                "SELECT status FROM ocmer.scenario_executions WHERE run_key = %s", (run_key,)
+            ).fetchone()
+            if run is None:
+                raise RunNotFound(f"No run with run_key {run_key!r}")
+            if run[0] != "running":
+                raise InvalidRunTransition(
+                    f"Run {run_key!r} is {run[0]}; test case results can only be recorded while it is running"
+                )
+            raise UnknownTestCase(f"Run {run_key!r} has no test case {test_case_id!r}")
+
+
+def record_metrics(
+    conn: psycopg.Connection,
+    run_key: str,
+    *,
+    peak_cpu_percent: float | None = None,
+    peak_memory_mb: float | None = None,
+) -> None:
+    """Record a run's peak resource use, for example from RunResourceMonitor.summary() (4.2).
+
+    peak_cpu_percent is percent of one CPU core added up across the run's
+    containers, so it can exceed 100, and peak_memory_mb is their combined
+    memory in MB. A stored peak only goes up: a lower value or None leaves it as
+    it is, so recording during the run or a partial measurement never erases a
+    higher peak. Can be recorded after the run has finished, since monitoring
+    stops at teardown.
+    """
+    for name, value in (("peak_cpu_percent", peak_cpu_percent), ("peak_memory_mb", peak_memory_mb)):
+        # Written this way so NaN is rejected too.
+        if value is not None and not value >= 0:
+            raise ValueError(f"{name} must be 0 or more, not {value!r}")
+
+    with conn.transaction():
+        updated = conn.execute(
+            """
+            UPDATE ocmer.scenario_executions
+            SET peak_cpu_percent = GREATEST(peak_cpu_percent, %s),
+                peak_memory_mb = GREATEST(peak_memory_mb, %s)
+            WHERE run_key = %s
+            RETURNING run_key
+            """,
+            (peak_cpu_percent, peak_memory_mb, run_key),
+        ).fetchone()
+    if updated is None:
+        raise RunNotFound(f"No run with run_key {run_key!r}")
+
+
+def record_cleanup(conn: psycopg.Connection, run_key: str, status: str, error: str | None = None) -> None:
+    """Record the cleanup check after the run's environment was torn down (1.4).
+
+    status is verified when nothing was left behind (including a run whose
+    environment was never created), or failed, with error saying what was left
+    behind or why the check failed. Recording again replaces the earlier result,
+    for example when a retried teardown succeeds.
+    """
+    if status not in CLEANUP_STATUSES:
+        raise ValueError(f"{status!r} is not a cleanup status; use one of {sorted(CLEANUP_STATUSES)}")
+    if status == "verified" and error is not None:
+        raise ValueError("A verified cleanup has no error")
+
+    with conn.transaction():
+        updated = conn.execute(
+            "UPDATE ocmer.scenario_executions SET cleanup_status = %s, cleanup_error = %s"
+            " WHERE run_key = %s RETURNING run_key",
+            (status, error, run_key),
+        ).fetchone()
+    if updated is None:
+        raise RunNotFound(f"No run with run_key {run_key!r}")

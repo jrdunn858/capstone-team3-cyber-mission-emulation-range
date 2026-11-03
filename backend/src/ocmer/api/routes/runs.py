@@ -1,7 +1,7 @@
 """Dashboard run endpoints.
 
 Task 5.1.1 defines the paths and schemas. Each handler returns 501 until its implementation
-task lands (named in the handler); GET /api/runs (5.2.1) is built.
+task lands (named in the handler); GET /api/runs (5.2.1) and GET /api/runs/{run_id} (5.3.1) are built.
 """
 
 from typing import Annotated, Any
@@ -19,7 +19,7 @@ from ocmer.api.schemas.runs import (
     RunDetail,
     RunSummary,
 )
-from ocmer.db.run_queries import list_run_summaries
+from ocmer.db.run_queries import get_run_detail, list_run_summaries
 
 
 def _example(description: str, value: dict, model: type | None = None) -> dict[str, Any]:
@@ -66,9 +66,12 @@ def list_runs(conn: Annotated[psycopg.Connection, Depends(get_conn)]) -> list[Ru
         404: RUN_NOT_FOUND,
     },
 )
-def get_run(run_id: str) -> RunDetail:
+def get_run(run_id: str, conn: Annotated[psycopg.Connection, Depends(get_conn)]) -> RunDetail:
     """Return one run with its measurements, cleanup result, kill record and test-case results."""
-    raise _not_implemented("5.3.1")
+    run = get_run_detail(conn, run_id)
+    if run is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=f"Run {run_id} not found")
+    return run
 
 
 @router.get(
