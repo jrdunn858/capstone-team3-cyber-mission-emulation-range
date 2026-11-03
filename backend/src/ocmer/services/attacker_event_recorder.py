@@ -1,21 +1,58 @@
+"""Generate validated attacker events and optionally persist them per run."""
 
-"""Generate timestamped events for attacker actions during test runs."""
+from __future__ import annotations
 
+import logging
 from datetime import datetime, timezone
 
 from ocmer.api.schemas.runs import AttackerEvent
+from ocmer.services.attacker_event_log import AttackerEventLog
 from ocmer.services.attacker_events import AttackerEventInput
 
 
+LOGGER = logging.getLogger(__name__)
 _AUTO_TIMESTAMP = object()
 
 
 class AttackerEventRecorder:
-    """Create and retain validated events for a specific run."""
+    """Generate events for one run, with optional JSONL persistence."""
 
-    def __init__(self, run_id: str):
+    def __init__(
+        self,
+        run_id: str,
+        *,
+        event_log: AttackerEventLog | None = None,
+    ) -> None:
+        if event_log is not None and event_log.run_id != run_id:
+            raise ValueError(
+                "Recorder run_id does not match event log run_id."
+            )
+
         self.run_id = run_id
+        self.event_log = event_log
         self.events: list[AttackerEvent] = []
+        self.logging_failures = 0
+
+    def _validate_action(
+        self,
+        action: str,
+        *,
+        source: str,
+        test_case_id: str | None,
+        detail: str | None,
+        timestamp: object,
+    ) -> AttackerEventInput:
+        if timestamp is _AUTO_TIMESTAMP:
+            timestamp = datetime.now(timezone.utc)
+
+        return AttackerEventInput.model_validate({
+            "source": source,
+            "run_id": self.run_id,
+            "timestamp": timestamp,
+            "action": action,
+            "test_case_id": test_case_id,
+            "detail": detail,
+        })
 
     def record_action(
         self,
@@ -27,29 +64,79 @@ class AttackerEventRecorder:
         timestamp: object = _AUTO_TIMESTAMP,
     ) -> AttackerEvent:
         """
-        Record an attacker action.
+        Record a validated attacker event.
 
-        A timestamp is generated automatically when not provided.
-        Invalid actions are rejected without modifying the event log.
+        Validation errors and storage failures are raised.
+        This preserves the behavior from tasks 4.4.2 and 4.4.3.
         """
+        validated = self._validate_action(
+            action,
+            source=source,
+            test_case_id=test_case_id,
+            detail=detail,
+            timestamp=timestamp,
+        )
 
-        if timestamp is _AUTO_TIMESTAMP:
-            timestamp = datetime.now(timezone.utc)
-
-        # Validate the event using the schema from 4.3.1.
-        validated = AttackerEventInput.model_validate({
-            "source": source,
-            "run_id": self.run_id,
-            "timestamp": timestamp,
-            "action": action,
-            "test_case_id": test_case_id,
-            "detail": detail,
-        })
-
-        # Convert to the existing dashboard event structure.
         event = validated.to_api_event()
 
-        # Only append after validation succeeds.
-        self.events.append(event)
+        if self.event_log is not None:
+            self.event_log.append(validated)
 
+        self.events.append(event)
+        return event
+
+    def record_action_safely(
+        self,
+        action: str,
+        *,
+        source: str,
+        test_case_id: str | None = None,
+        detail: str | None = None,
+        timestamp: object = _AUTO_TIMESTAMP,
+    ) -> AttackerEvent | None:
+        """
+        Record an attacker event without allowing logging failures
+        to terminate test execution.
+
+        Returns:
+            AttackerEvent if successfully recorded.
+            None if persistent logging failed.
+
+        Invalid attacker actions and timestamps are still rejected.
+        """
+        # Validate before handling logging failures.
+        # Invalid events must never be treated as valid events.
+        validated = self._validate_action(
+            action,
+            source=source,
+            test_case_id=test_case_id,
+            detail=detail,
+            timestamp=timestamp,
+        )
+
+        event = validated.to_api_event()
+
+        if self.event_log is not None:
+            try:
+                self.event_log.append(validated)
+
+            except (OSError, ValueError):
+                # Examples:
+                # - Permission denied
+                # - Disk unavailable
+                # - Invalid or unsafe log path
+                self.logging_failures += 1
+
+                LOGGER.exception(
+                    "Attacker event log write failed for run %s "
+                    "(test case %s); test execution may continue",
+                    self.run_id,
+                    test_case_id,
+                )
+
+                # Do not mark an event as successfully recorded
+                # if it could not be persisted.
+                return None
+
+        self.events.append(event)
         return event
