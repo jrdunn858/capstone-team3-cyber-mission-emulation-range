@@ -1,4 +1,4 @@
-"""Validate an OCMER scenario file from the CLI (task 2.2.1).
+"""Validate an OCMER scenario file from the CLI (tasks 2.2.1 and 2.3.1).
 
 Uses the shared scenario validator (``ocmer.services.scenario_validation``)
 that is also used by the AI planner (Epic 3) and the API (Epic 5).
@@ -46,10 +46,16 @@ def main(argv: list[str] | None = None) -> int:
         json.dumps(
             {
                 "valid": True,
+                "loaded": True,
+                "status": "loaded",
                 "scenario_id": scenario.scenario_id,
                 "scenario_name": scenario.scenario_name,
                 "target_template": scenario.target_template,
                 "test_cases": [case.test_case_id for case in scenario.test_cases],
+                "message": (
+                    f"Scenario '{scenario.scenario_id}' ({scenario.scenario_name}) "
+                    "loaded and validated successfully."
+                ),
                 "scenario": scenario.model_dump(exclude_none=True),
             },
             indent=2,

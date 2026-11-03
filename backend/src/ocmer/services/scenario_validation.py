@@ -297,6 +297,11 @@ def validate_scenario_file(
     return validate_scenario(raw, allowed_templates=allowed_templates)
 
 
+def load_scenario_file(path: str | Path) -> Scenario:
+    """Load and validate a scenario JSON file from disk (task 2.3.1)."""
+    return validate_scenario_file(path)
+
+
 def validate_candidate_scenario(
     candidate: Scenario | Mapping[str, Any] | str | bytes,
     *,
