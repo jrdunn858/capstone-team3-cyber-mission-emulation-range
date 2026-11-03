@@ -7,6 +7,7 @@ import { isMockMode } from '@/api/client'
 const items = [
   { label: 'Runs', icon: 'pi pi-list', route: '/runs' },
   { label: 'New scenario', icon: 'pi pi-plus', route: '/scenarios/new' },
+  { label: 'Help', icon: 'pi pi-question-circle', route: '/help' },
 ]
 </script>
 
