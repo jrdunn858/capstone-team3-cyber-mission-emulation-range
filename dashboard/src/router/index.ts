@@ -28,6 +28,8 @@ const router = createRouter({
       component: () => import('@/views/ScenarioReviewView.vue'),
       props: true,
     },
+    // Help: how OCMER works (5.10.1)
+    { path: '/help', name: 'help', component: () => import('@/views/HelpView.vue') },
     {
       path: '/:pathMatch(.*)*',
       name: 'not-found',
