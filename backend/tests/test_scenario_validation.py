@@ -145,10 +145,11 @@ def test_api_validate_and_plan_scenario_endpoints(example_data):
 
     bad = copy.deepcopy(example_data)
     bad["scenario_format_version"] = "2.0"
-    with pytest.raises(HTTPException) as exc_info:
+    # The app answers this error with a 422 listing each problem and its field (ScenarioInvalid in
+    # ocmer.api.app; see tests/test_scenarios_api.py).
+    with pytest.raises(ScenarioValidationError) as exc_info:
         scenarios.validate_scenario_endpoint(bad)
-    assert exc_info.value.status_code == 422
-    assert exc_info.value.detail["valid"] is False
+    assert [issue.path for issue in exc_info.value.errors] == ["scenario_format_version"]
 
     # AI planner endpoint uses the same validator on Ollama's candidate scenario.
     plan_ok = ollama.validate_generated_candidate_scenario("test-model", json.dumps(example_data))

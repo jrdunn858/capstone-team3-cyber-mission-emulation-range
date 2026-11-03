@@ -4,7 +4,7 @@ A run record (one row in ocmer.scenario_executions) is created with a unique
 run ID *before* the target environment is provisioned, so every run can be
 listed, opened and killed even if the environment never comes up:
 
-    plan     -> create_run(...)      status pending
+    plan     -> create_run(...)      status pending (approved plans only)
              -> environment starts    mark_run_started(...)
              -> each test case ends   record_test_result(...)
              -> run ends             finish_run(..., "passed"/"failed"/"error")
@@ -67,6 +67,10 @@ class UnknownTestCase(LookupError):
     """The run's scenario has no test case with this ID."""
 
 
+class PlanNotApproved(ValueError):
+    """The plan is waiting for approval or was rejected, so it can't be run (5.5.1)."""
+
+
 @dataclass(frozen=True)
 class NewRun:
     """The created run record. Keep the run_key: it's the ID everything uses."""
@@ -84,11 +88,14 @@ def create_run(conn: psycopg.Connection, plan_id: str, *, run_key: str | None = 
     old run still shows what it ran with even if the scenario changes later.
     Each test case is copied too, as a pending result with its ID, order, action
     and expected outcome. The run and its results are saved in one transaction.
+
+    Only an approved plan can be run. One waiting for approval or rejected raises
+    PlanNotApproved, and nothing is saved.
     """
     with conn.transaction():
         plan = conn.execute(
             """
-            SELECT p.title, t.template_key, c.settings
+            SELECT p.title, t.template_key, c.settings, p.scenario_key, p.approval_status
             FROM ocmer.test_plans p
             JOIN ocmer.environment_configurations c ON c.config_id = p.config_id
             JOIN ocmer.target_templates t ON t.template_id = c.template_id
@@ -98,7 +105,13 @@ def create_run(conn: psycopg.Connection, plan_id: str, *, run_key: str | None = 
         ).fetchone()
         if plan is None:
             raise RunNotFound(f"No test plan with plan_id {plan_id!r}; save the scenario first")
-        title, template_key, environment_settings = plan
+        title, template_key, environment_settings, scenario_key, approval_status = plan
+        # An AI draft waits for a person to approve it, and a rejected plan never runs (5.5.1).
+        # Decisions are final (ocmer.db.approvals), so an approved plan can't be rejected
+        # before this run is saved.
+        if approval_status != "approved":
+            state = "waiting for approval" if approval_status == "pending_approval" else approval_status
+            raise PlanNotApproved(f"Scenario {scenario_key} is {state}; only approved scenarios can be run")
 
         if run_key is None:
             # The time makes each run ID unique without a counter to reset.

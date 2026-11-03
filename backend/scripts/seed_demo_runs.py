@@ -1,4 +1,4 @@
-"""Add sample runs, one in each status, for trying the dashboard (tasks 5.2.1, 5.3.1, 5.3.2).
+"""Add sample runs and a draft scenario for trying the dashboard (tasks 5.2.1, 5.3.1, 5.3.2, 5.5.1).
 
 Usage, from the ``backend/`` directory:
 
@@ -13,6 +13,9 @@ leaves every other run alone. Each has test case results, peak CPU and memory, a
 to match its status, saved with the same functions the Testing Center uses (ocmer.db.runs). Each run
 that started also has attacker events, in its event log ``data/runs/<run_id>/events.jsonl``
 (ocmer.services.event_log).
+
+It also saves ``scn-demo-draft`` as an AI draft waiting for approval, to try approving or rejecting
+at /docs. Running the script again puts it back to waiting.
 """
 
 from __future__ import annotations
@@ -45,6 +48,10 @@ SCENARIOS = {
     "scn-demo-b": "Scenario B",
     "scn-demo-c": "Scenario C",
 }
+
+# Saved the way the AI planner handoff (2.5.2) saves a draft, so it can't run until it's approved.
+DRAFT_SCENARIO_ID = "scn-demo-draft"
+DRAFT_SCENARIO_NAME = "Scenario D"
 
 
 @dataclass(frozen=True)
@@ -112,7 +119,10 @@ DEMO_RUNS = [
 
 
 def save_demo_scenarios(conn: psycopg.Connection) -> dict[str, str]:
-    """Save the demo scenarios (copies of the example scenario) and return their plan IDs."""
+    """Save the demo scenarios (copies of the example scenario) and return their plan IDs.
+
+    The draft is saved waiting for approval, or put back to waiting if it was already decided.
+    """
     example = json.loads((Path(settings.data_dir) / "scenario.example.json").read_text(encoding="utf-8"))
     plan_ids = {}
     for scenario_id, name in SCENARIOS.items():
@@ -122,6 +132,15 @@ def save_demo_scenarios(conn: psycopg.Connection) -> dict[str, str]:
             plan_ids[scenario_id] = save_scenario(conn, scenario)
         else:
             plan_ids[scenario_id] = str(row[0])
+
+    reset = conn.execute(
+        "UPDATE ocmer.test_plans SET approval_status = 'pending_approval', approval_decided_by = NULL,"
+        " approval_decided_at = NULL, approval_reason = NULL WHERE scenario_key = %s",
+        (DRAFT_SCENARIO_ID,),
+    )
+    if reset.rowcount == 0:
+        draft = {**example, "scenario_id": DRAFT_SCENARIO_ID, "scenario_name": DRAFT_SCENARIO_NAME}
+        save_scenario(conn, Scenario.model_validate(draft), approval_status="pending_approval")
     return plan_ids
 
 
@@ -200,6 +219,7 @@ def main() -> int:
         write_demo_events(run, now)
         events = f"{len(run.events)} attacker event(s)"
         print(f"run-demo-{run.number}  {run.status:8}  {SCENARIOS[run.scenario_id]}, {events}")
+    print(f"{DRAFT_SCENARIO_ID}  waiting for approval  {DRAFT_SCENARIO_NAME}, approve or reject it at /docs")
     return 0
 
 
