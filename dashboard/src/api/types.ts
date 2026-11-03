@@ -118,11 +118,15 @@ export interface RunDetail extends RunSummary {
   cleanup_status: CleanupStatus | null
   /** When cleanup failed, what was left behind or why verification failed; otherwise null. */
   cleanup_error: string | null
-  /** Who used the kill switch; null unless the run was killed. */
+  /**
+   * Who used the kill switch; null unless the run was killed. The kill endpoint saves the three
+   * kill fields before it tears the environment down, so a pending or running run also has them
+   * while a kill is in progress.
+   */
   killed_by: string | null
-  /** When the kill was requested; null unless the run was killed. */
+  /** When the kill was requested; null unless the run was killed or is being killed. */
   killed_at: string | null
-  /** Why the run was killed; null unless the run was killed. */
+  /** Why the run was killed; null unless the run was killed or is being killed. */
   kill_reason: string | null
   test_cases: TestCaseResult[]
 }
@@ -155,13 +159,15 @@ export interface KillRequest {
 }
 
 /**
- * Returned by POST /api/runs/{run_id}/kill (client killRun) once the kill request is accepted.
- * The run's status changes to killed only after the Testing Center has stopped it, so fetch the
- * run again to see the change.
+ * Returned by POST /api/runs/{run_id}/kill (client killRun) once the run is killed and its
+ * environment torn down. Fetch the run again to see its cleanup result and test cases.
  */
 export interface KillResponse {
   run_id: string
-  /** The run's status when the request was accepted, usually running. */
+  /**
+   * killed, or still pending or running when another kill request for the run is stopping it;
+   * the kill record is then that request's.
+   */
   status: RunStatus
   killed_by: string
   /** When the kill was requested. */

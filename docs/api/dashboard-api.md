@@ -35,13 +35,11 @@ environment was created), or `failed` with `cleanup_error` listing what remains.
 | GET | `/api/runs` | 200 array of `RunSummary`, newest first | 503 | 5.2.1 |
 | GET | `/api/runs/{run_id}` | 200 `RunDetail` | 404, 503 | 5.3.1 |
 | GET | `/api/runs/{run_id}/events` | 200 array of `AttackerEvent`, oldest first | 404, 503 | 5.3.2 |
-| POST | `/api/runs/{run_id}/kill` | 202 `KillResponse` | 404, 409 if not pending or running, 422 | 5.4.1 |
+| POST | `/api/runs/{run_id}/kill` | 202 `KillResponse` | 404, 409 if not pending or running, 422, 502, 503 | 5.4.1 |
 
-Until each task lands, the endpoint returns **501 Not Implemented**; `GET /api/runs` (5.2.1),
-`GET /api/runs/{run_id}` (5.3.1) and `GET /api/runs/{run_id}/events` (5.3.2) are built. Errors use
-FastAPI's `{"detail": "..."}` shape. An endpoint that uses the database answers **503** with
-`{"detail": "The database is not reachable."}` when PostgreSQL can't be reached; the text never
-names the database host or user.
+Errors use FastAPI's `{"detail": "..."}` shape. An endpoint that uses the database answers **503**
+with `{"detail": "The database is not reachable."}` when PostgreSQL can't be reached; the text
+never names the database host or user.
 
 ## Decisions for review
 
@@ -95,12 +93,23 @@ memory use, in MB. Both are 0 or more.
 
 **Missing data is `null`, not `0`.** `peak_cpu_percent`, `peak_memory_mb` and `cleanup_status`
 are null when they were not recorded, so the dashboard can show "Not recorded".
-`killed_by`, `killed_at` and `kill_reason` are null unless the run was killed.
+`killed_by`, `killed_at` and `kill_reason` are null unless the run was killed or is being killed.
+The kill endpoint saves them before it tears the environment down, so a `pending` or `running`
+run has them for the few seconds a kill takes. If the environment can't be reached, they're
+cleared again.
 
-**Kill is asynchronous.** `POST .../kill` returns 202 with `killed_by`, `killed_at` and
-`kill_reason` as soon as the request is accepted. The run's status changes to `killed` once the Testing
-Center has stopped it (target: within 10 seconds); the dashboard polls the run detail.
-`requested_by` defaults to `operator` until the system has user accounts.
+**Killing a run.** `POST .../kill` answers once the run is killed: its environment is torn down,
+its status is `killed` with `killed_by`, `killed_at` (when the kill was requested) and
+`kill_reason`, test cases that hadn't run are `not_run`, and the cleanup fields hold the teardown
+result. That normally takes a few seconds, within 5.4.1's 10. A second request while the first
+is still tearing the run down gets 202 with the first request's record and the run's current
+status (`pending` or `running`), and doesn't tear it down again. A finished run gets 409. If the
+environment can't be reached (for example, Docker isn't running), nothing is recorded, the run
+stays active and the answer is **502**, so the operator can try again. `requested_by` defaults to
+`operator` until the system has user accounts, and spaces at either end of `reason` and
+`requested_by` are removed. The teardown is `tear_down_run` in
+`backend/src/ocmer/services/kill_switch.py`, which for now only calls `destroy`; the kill switch
+(1.5) replaces it with the full stop.
 
 **Attacker events** come from the run's JSON Lines log (4.4). Each event has `timestamp`,
 `run_id`, optional `test_case_id`, `action` and optional `detail`. See
@@ -126,6 +135,13 @@ is `running`, and recording a test case again replaces its result. `finish_run` 
 still `pending` as `not_run`. `record_metrics` can be called at any time, including after the run
 ends, and `RunResourceMonitor.summary()` (4.2) has the two values it takes; a stored peak only goes
 up. `record_cleanup` takes `verified` or `failed`, with `error` saying what was left behind.
+
+**When an operator kills a run**, the kill endpoint records it with `claim_kill` before tearing the
+environment down, and with `finish_run(..., "killed")` afterwards. While the kill is in progress,
+`mark_run_started` and `finish_run` with any other status raise `InvalidRunTransition`, and once
+the run is killed, so do `record_test_result` and `finish_run`. The Testing Center should take
+that error to mean the run was killed: stop executing test cases, and if it was still creating
+the environment, destroy it.
 
 ## Writing a run's attacker events
 

@@ -79,10 +79,9 @@ export async function mockRequest(method: string, path: string, body?: unknown):
  *    for an unknown or finished run.
  * 2. 404 when there is no fixture for the run ID.
  * 3. 409 when the run is not active: only pending or running runs can be killed.
- * 4. Otherwise a kill response that records who killed the run, when and why. The status is
- *    the run's current status (pending or running). The backend's run changes to killed a few
- *    seconds later, once the Testing Center has stopped it; the mock does it at once
- *    (markKilled), so fetching the run again shows it killed.
+ * 4. Otherwise a kill response that records who killed the run, when and why, with status
+ *    killed. Like the backend once it has torn the environment down, the mock marks the run
+ *    killed (markKilled), so fetching the run again shows it killed.
  */
 function mockKill(runId: string, body: unknown): KillResponse {
   const problems = validateKillRequest(body)
@@ -101,11 +100,11 @@ function mockKill(runId: string, body: unknown): KillResponse {
   }
   const response: KillResponse = {
     run_id: runId,
-    status: run.status,
+    status: 'killed',
     // The backend defaults requested_by to "operator" until the system has user accounts.
-    killed_by: request.requested_by ?? 'operator',
+    killed_by: request.requested_by?.trim() ?? 'operator',
     killed_at: killTime(run),
-    kill_reason: request.reason,
+    kill_reason: request.reason.trim(),
   }
   markKilled(run, response)
   return response
@@ -157,8 +156,8 @@ function markKilled(run: RunDetail, kill: KillResponse): void {
  * (backend/src/ocmer/api/schemas/runs.py), returning one message per problem in FastAPI's
  * wording, or an empty array when the body is valid:
  *
- * - reason: required string, 1 to 500 characters. Spaces count, as in the backend, so a reason
- *   of only spaces is accepted.
+ * - reason: required string, 1 to 500 characters once spaces at either end are removed, as in
+ *   the backend, so a reason of only spaces is rejected.
  * - requested_by: optional string, 1 to 100 characters when given; the backend uses "operator"
  *   when it is omitted.
  */
@@ -180,8 +179,9 @@ function checkString(
 ): string | undefined {
   if (value === undefined) return rules.required ? 'Field required' : undefined
   if (typeof value !== 'string') return 'Input should be a valid string'
-  // Count characters the way the backend does (by code point, so an emoji counts as one).
-  const length = [...value].length
+  // Count characters the way the backend does: after removing spaces at either end, and by
+  // code point, so an emoji counts as one.
+  const length = [...value.trim()].length
   if (length < 1) return 'String should have at least 1 character'
   if (length > rules.maxLength) return `String should have at most ${rules.maxLength} characters`
   return undefined

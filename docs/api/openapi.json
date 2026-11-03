@@ -12,7 +12,7 @@
           "runs"
         ],
         "summary": "List runs",
-        "description": "Return a summary of every run, newest first.\n\nNewest means most recently created, so a run that has not started yet is at the top. Returns an\nempty list when no runs exist.",
+        "description": "Return a summary of every run, newest first (5.2.1).\n\nNewest means most recently created, so a run that has not started yet is at the top. Returns an\nempty list when no runs exist.",
         "operationId": "list_runs_api_runs_get",
         "responses": {
           "200": {
@@ -72,7 +72,7 @@
           "runs"
         ],
         "summary": "Get run detail",
-        "description": "Return one run with its measurements, cleanup result, kill record and test-case results.",
+        "description": "Return one run with its measurements, cleanup result, kill record and test-case results (5.3.1).",
         "operationId": "get_run_api_runs__run_id__get",
         "parameters": [
           {
@@ -177,7 +177,7 @@
           "runs"
         ],
         "summary": "List attacker events for a run",
-        "description": "Return the run's attacker events oldest first. Returns an empty list if the run has no log file.\n\nEvents with the same timestamp are in the order they were logged.",
+        "description": "Return the run's attacker events oldest first (5.3.2). Returns an empty list if the run has no log file.\n\nEvents with the same timestamp are in the order they were logged.",
         "operationId": "list_run_events_api_runs__run_id__events_get",
         "parameters": [
           {
@@ -266,7 +266,7 @@
           "runs"
         ],
         "summary": "Kill an active run",
-        "description": "Ask the Testing Center to stop a pending or running run and record who stopped it and why.\n\nThe request is accepted immediately; poll the run detail until its status is killed.",
+        "description": "Stop a pending or running run, tear its environment down and record who stopped it and why (5.4.1).\n\nAnswers once the run is killed, normally within a few seconds. A second request while the first is\nstill stopping the run gets the first one's kill record and doesn't tear down again. If the\nenvironment can't be reached, the run stays active and the answer is 502.",
         "operationId": "kill_run_api_runs__run_id__kill_post",
         "parameters": [
           {
@@ -299,7 +299,7 @@
         },
         "responses": {
           "202": {
-            "description": "Kill accepted; the run stops within 10 seconds.",
+            "description": "The run is killed and its environment torn down.",
             "content": {
               "application/json": {
                 "schema": {
@@ -307,7 +307,7 @@
                 },
                 "example": {
                   "run_id": "run-20261005-0008",
-                  "status": "running",
+                  "status": "killed",
                   "killed_by": "operator",
                   "killed_at": "2026-10-05T14:11:00Z",
                   "kill_reason": "Target CPU pinned at 100%"
@@ -347,6 +347,19 @@
               "application/json": {
                 "example": {
                   "detail": "Run run-20261005-0007 is failed; only pending or running runs can be killed"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The run's environment couldn't be reached, so the run is still active.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "The run's environment couldn't be reached, so the run wasn't stopped. Check that Docker is running, then try again."
                 },
                 "schema": {
                   "$ref": "#/components/schemas/ErrorResponse"
@@ -484,7 +497,7 @@
           },
           "status": {
             "$ref": "#/components/schemas/RunStatus",
-            "description": "Status when the request was accepted, usually running."
+            "description": "killed, or still pending or running when another kill request for the run is stopping it. The kill record is that request's."
           },
           "killed_by": {
             "type": "string",
@@ -509,7 +522,7 @@
           "kill_reason"
         ],
         "title": "KillResponse",
-        "description": "Kill accepted. The run's status changes to killed once the Testing Center has stopped it."
+        "description": "The run's kill record, once its environment has been torn down."
       },
       "RunDetail": {
         "properties": {
@@ -639,7 +652,7 @@
               }
             ],
             "title": "Killed By",
-            "description": "Who used the kill switch; null unless the run was killed."
+            "description": "Who used the kill switch; null unless the run was killed or a kill is in progress."
           },
           "killed_at": {
             "anyOf": [
