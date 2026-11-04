@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class ApprovalStatus(StrEnum):
-    """Whether a saved scenario can be run. Only an approved one can, and a decision is final."""
+    """Whether a saved scenario can be run. Only an approved one can. A decision stands until the contents change."""
 
     PENDING_APPROVAL = "pending_approval"  # An AI draft waiting for a person to approve or reject it.
     APPROVED = "approved"  # Can be run. A scenario a person wrote is approved when it's saved.

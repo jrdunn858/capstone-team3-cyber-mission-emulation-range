@@ -8,8 +8,11 @@ Each scenario is saved as one test plan (ocmer.db.scenarios), and the plan's app
                                                                                      or rejected
 
 Only an approved plan can be run: create_run (ocmer.db.runs) refuses the others. A decision is
-final, so an approved plan never becomes rejected and a rejected one never gets a run. Epic 3's
-approval workflow (3.4.1) may add states, such as sending a rejected draft back for review.
+final for the contents it was made on, so an approved plan never becomes rejected and a rejected
+one never gets a run. Updating a saved scenario clears its decision (save_scenario with
+update_existing=True), so a plan can't stay approved for contents nobody reviewed, and a rejected
+one can't be updated. Epic 3's approval workflow (3.4.1) may add states, such as sending a rejected
+draft back for review.
 """
 
 from dataclasses import dataclass

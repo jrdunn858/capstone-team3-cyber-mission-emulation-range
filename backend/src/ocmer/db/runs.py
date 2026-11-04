@@ -100,6 +100,7 @@ def create_run(conn: psycopg.Connection, plan_id: str, *, run_key: str | None = 
             JOIN ocmer.environment_configurations c ON c.config_id = p.config_id
             JOIN ocmer.target_templates t ON t.template_id = c.template_id
             WHERE p.plan_id = %s
+            FOR SHARE OF p
             """,
             (plan_id,),
         ).fetchone()
@@ -107,8 +108,8 @@ def create_run(conn: psycopg.Connection, plan_id: str, *, run_key: str | None = 
             raise RunNotFound(f"No test plan with plan_id {plan_id!r}; save the scenario first")
         title, template_key, environment_settings, scenario_key, approval_status = plan
         # An AI draft waits for a person to approve it, and a rejected plan never runs (5.5.1).
-        # Decisions are final (ocmer.db.approvals), so an approved plan can't be rejected
-        # before this run is saved.
+        # The row lock above keeps the plan from being updated or decided until this run is saved, so
+        # the run's copy is one version of the plan, and the version that was approved.
         if approval_status != "approved":
             state = "waiting for approval" if approval_status == "pending_approval" else approval_status
             raise PlanNotApproved(f"Scenario {scenario_key} is {state}; only approved scenarios can be run")

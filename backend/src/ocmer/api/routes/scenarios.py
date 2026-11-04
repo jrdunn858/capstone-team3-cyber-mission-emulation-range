@@ -89,7 +89,9 @@ def validate_scenario_endpoint(
     responses={
         201: example_response("The scenario is saved and approved.", scenario_examples.SAVED_SCENARIO),
         409: example_response(
-            "A scenario with this scenario_id is already saved.", scenario_examples.SCENARIO_EXISTS, ErrorResponse
+            "A scenario with this scenario_id is already saved, or another scenario uses this scenario_name.",
+            scenario_examples.SCENARIO_EXISTS,
+            ErrorResponse,
         ),
         422: SCENARIO_INVALID,
         503: DATABASE_UNAVAILABLE,
@@ -104,7 +106,8 @@ def save_scenario_endpoint(
 
     The scenario is checked with the shared validator first, so an invalid one is never saved and
     gets a 422 listing each problem and its field. A scenario saved here is approved. AI-drafted
-    scenarios are saved waiting for approval by the AI planner handoff (2.5.2) instead.
+    scenarios are saved waiting for approval by the AI planner handoff (2.5.2) instead. This can't
+    change a saved scenario, and two scenarios can't share a scenario_name, so both get a 409.
     """
     # Only a JSON object goes to the validator: it reads text as raw AI planner output.
     if not isinstance(payload, dict):

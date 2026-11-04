@@ -7,10 +7,10 @@ A scenario file maps onto the spec's tables like this:
   each test case      -> a test_cases row, linked to the plan through test_plan_cases,
                          which also keeps the stable ID like "tc-01" and the order
 
-The plan's approval_status says whether it can be run (ocmer.db.approvals, 5.5.1).
-When a scenario with the same scenario_id or scenario_name already exists, saving
-updates the existing plan, configuration and test cases in place rather than
-duplicating them (2.4.3).
+The plan's approval_status says whether it can be run (ocmer.db.approvals, 5.5.1). Saving with
+update_existing=True replaces a saved scenario's contents in place, so its run history stays
+linked to the same plan (2.4.3). Changed contents haven't been reviewed, so an update never leaves
+a plan more approved than it was.
 """
 
 import json
@@ -21,16 +21,19 @@ from pathlib import Path
 import psycopg
 
 from ocmer.api.schemas.scenarios import Scenario
+from ocmer.db.approvals import PlanAlreadyDecided
 from ocmer.services.scenario_validation import UnknownTargetTemplate, validate_scenario
 
 
 class ScenarioAlreadyExists(ValueError):
-    """A test plan with this scenario_id is already saved."""
+    """A test plan with this scenario_id or scenario_name is already saved."""
 
 
 # A scenario is saved ready to run, or waiting for a person to approve it. Only
 # ocmer.db.approvals.decide_plan rejects one, since a rejection records who and why.
 SAVED_APPROVAL_STATUSES = frozenset({"approved", "pending_approval"})
+
+
 def _remove_plan_test_cases(conn: psycopg.Connection, plan_id: Any) -> None:
     """Delete a plan's test_plan_cases links and their underlying test_cases rows."""
     # Delete the plan's links first and use the returned IDs to remove the test_cases rows.
@@ -53,21 +56,25 @@ def save_scenario(
     scenario: Scenario | Mapping[str, Any] | str | bytes | Path,
     *,
     approval_status: str = "approved",
+    update_existing: bool = False,
 ) -> str:
-    """Insert or update the scenario and return its plan_id (2.4.3).
+    """Save the scenario and return its plan_id.
 
     The scenario is validated through the shared scenario validator (2.2.1)
     before anything touches the database. Everything happens in one transaction,
-    so if validation or any insert fails, nothing is saved.
+    so if validation or any database write fails, nothing is saved.
 
     A scenario a person wrote is saved approved, so it can be run. Save an
     AI-drafted one with approval_status="pending_approval" (2.5.2): it can't be
     run until someone approves it (5.5.1).
-    so if validation or any database write fails, nothing is saved.
 
-    When a scenario with the same ``scenario_id`` or ``scenario_name`` already
-    exists in ``ocmer.test_plans``, its plan row, environment configuration and
-    test cases are updated in place instead of creating duplicates.
+    A scenario_id that is already saved raises ScenarioAlreadyExists, unless
+    update_existing is True: then its plan, configuration and test cases are
+    replaced in place (2.4.3). The update clears any earlier decision, since it
+    was about the old contents. A plan waiting for approval keeps waiting, an
+    approved one takes approval_status, and a rejected one raises
+    PlanAlreadyDecided. A scenario_name used by another scenario_id always raises
+    ScenarioAlreadyExists, so two scenarios are never merged.
     """
     if approval_status not in SAVED_APPROVAL_STATUSES:
         raise ValueError(
@@ -92,30 +99,33 @@ def save_scenario(
             ).fetchone()
             vulnerability_id = found[0] if found else None
 
-        # Check whether a scenario with this ID or name already exists so we update rather than duplicate.
-        existing_rows = conn.execute(
+        # Locked so a decision or another save can't change the plan between this check and the update.
+        matches = conn.execute(
             """
-            SELECT plan_id, config_id
+            SELECT plan_id, config_id, scenario_key, approval_status
             FROM ocmer.test_plans
             WHERE scenario_key = %s OR title = %s
-            ORDER BY (scenario_key = %s) DESC, created_at ASC
+            FOR UPDATE
             """,
-            (scenario.scenario_id, scenario.scenario_name, scenario.scenario_id),
+            (scenario.scenario_id, scenario.scenario_name),
         ).fetchall()
+        existing = next((match for match in matches if match[2] == scenario.scenario_id), None)
+        for match in matches:
+            if match[2] != scenario.scenario_id:
+                raise ScenarioAlreadyExists(
+                    f"Scenario name {scenario.scenario_name!r} is already used by {match[2]!r}"
+                )
+        if existing is not None and not update_existing:
+            raise ScenarioAlreadyExists(f"Scenario {scenario.scenario_id!r} is already saved")
 
         config_name = f"{scenario.scenario_id} config"
         settings_json = json.dumps(scenario.environment_config)
 
-        if existing_rows:
-            plan_id, config_id = existing_rows[0]
-            # If separate rows matched by ID and by name, remove the extra duplicate plan before updating.
-            for extra_plan_id, extra_config_id in existing_rows[1:]:
-                _remove_plan_test_cases(conn, extra_plan_id)
-                conn.execute(
-                    "DELETE FROM ocmer.environment_configurations WHERE config_id = %s",
-                    (extra_config_id,),
-                )
-
+        if existing is not None:
+            plan_id, config_id, _, current_status = existing
+            if current_status == "rejected":
+                raise PlanAlreadyDecided(f"Scenario {scenario.scenario_id} was rejected, so it can't be changed")
+            new_status = "pending_approval" if "pending_approval" in (current_status, approval_status) else "approved"
             conn.execute(
                 """
                 UPDATE ocmer.environment_configurations
@@ -129,18 +139,20 @@ def save_scenario(
             conn.execute(
                 """
                 UPDATE ocmer.test_plans
-                SET scenario_key = %s,
-                    title = %s,
+                SET title = %s,
                     description = %s,
                     scenario_format_version = %s,
                     vulnerability_id = %s,
                     vulnerability_code = %s,
                     vulnerability_name = %s,
-                    vulnerability_version = %s
+                    vulnerability_version = %s,
+                    approval_status = %s,
+                    approval_decided_by = NULL,
+                    approval_decided_at = NULL,
+                    approval_reason = NULL
                 WHERE plan_id = %s
                 """,
                 (
-                    scenario.scenario_id,
                     scenario.scenario_name,
                     scenario.description,
                     scenario.scenario_format_version,
@@ -148,6 +160,7 @@ def save_scenario(
                     vuln.id,
                     vuln.name,
                     vuln.version,
+                    new_status,
                     plan_id,
                 ),
             )
@@ -163,29 +176,32 @@ def save_scenario(
                 (template_id, config_name, settings_json),
             ).fetchone()[0]
 
-            plan_id = conn.execute(
-                """
-                INSERT INTO ocmer.test_plans (
-                    scenario_key, config_id, title, description, scenario_format_version,
-                    vulnerability_id, vulnerability_code, vulnerability_name, vulnerability_version,
-                    approval_status
-                )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                RETURNING plan_id
-                """,
-                (
-                    scenario.scenario_id,
-                    config_id,
-                    scenario.scenario_name,
-                    scenario.description,
-                    scenario.scenario_format_version,
-                    vulnerability_id,
-                    vuln.id,
-                    vuln.name,
-                    vuln.version,
-                    approval_status,
-                ),
-            ).fetchone()[0]
+            try:
+                plan_id = conn.execute(
+                    """
+                    INSERT INTO ocmer.test_plans (
+                        scenario_key, config_id, title, description, scenario_format_version,
+                        vulnerability_id, vulnerability_code, vulnerability_name, vulnerability_version,
+                        approval_status
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    RETURNING plan_id
+                    """,
+                    (
+                        scenario.scenario_id,
+                        config_id,
+                        scenario.scenario_name,
+                        scenario.description,
+                        scenario.scenario_format_version,
+                        vulnerability_id,
+                        vuln.id,
+                        vuln.name,
+                        vuln.version,
+                        approval_status,
+                    ),
+                ).fetchone()[0]
+            except psycopg.errors.UniqueViolation as exc:
+                raise ScenarioAlreadyExists(f"Scenario {scenario.scenario_id!r} is already saved") from exc
 
         # Test cases are saved in file order; execution_order starts at 1.
         for order, case in enumerate(scenario.test_cases, start=1):
@@ -238,8 +254,6 @@ def load_scenario(conn: psycopg.Connection, scenario_key: str) -> Scenario | Non
         vuln_version,
         settings,
     ) = plan
-    if isinstance(settings, str):
-        settings = json.loads(settings)
 
     cases = conn.execute(
         """
