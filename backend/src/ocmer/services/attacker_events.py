@@ -1,7 +1,6 @@
 
 """Define and validate attacker events for the Evaluation Framework."""
 
-from datetime import datetime
 from enum import StrEnum
 from typing import Literal
 

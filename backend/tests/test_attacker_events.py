@@ -13,7 +13,7 @@ class TestAttackerEvents(unittest.TestCase):
     def setUp(self):
         self.event = {
             "source": "attacker_execution",
-            "run_id": "RUN-001",
+            "run_id": "run-001",
             "test_case_id": "TC-001",
             "timestamp": "2026-10-25T14:30:00Z",
             "action": "command_execution",
@@ -23,7 +23,7 @@ class TestAttackerEvents(unittest.TestCase):
     def test_valid_event(self):
         event = AttackerEventInput.model_validate(self.event)
 
-        self.assertEqual(event.run_id, "RUN-001")
+        self.assertEqual(event.run_id, "run-001")
         self.assertEqual(event.action.value, "command_execution")
         self.assertIsNotNone(event.timestamp)
 
@@ -39,7 +39,7 @@ class TestAttackerEvents(unittest.TestCase):
         event = AttackerEventInput.model_validate(self.event)
         result = event.to_api_event()
 
-        self.assertEqual(result.run_id, "RUN-001")
+        self.assertEqual(result.run_id, "run-001")
         self.assertEqual(result.test_case_id, "TC-001")
         self.assertEqual(result.action, "command_execution")
 

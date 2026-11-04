@@ -2,8 +2,8 @@
 
 A run's events are in one file, ``data/runs/<run_id>/events.jsonl``. It is JSON Lines: each line
 is one event, the JSON of an AttackerEvent (``event.model_dump_json()`` writes one), ending in a
-newline. The Testing Center adds a line for each attacker action while the run executes (4.4.3),
-and GET /api/runs/{run_id}/events reads the file.
+newline. The Testing Center adds a line for each attacker action while the run executes, with
+AttackerEventRecorder (4.4.3), and GET /api/runs/{run_id}/events reads the file.
 
 Reading never lets one line hide the rest of the log:
 

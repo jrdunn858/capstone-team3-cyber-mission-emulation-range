@@ -9,8 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from pydantic import ValidationError
-
+from ocmer.config import settings
 from ocmer.services.attacker_event_log import AttackerEventLog
 from ocmer.services.attacker_event_recorder import AttackerEventRecorder
 
@@ -25,9 +24,16 @@ from evaluation.evaluation import evaluate_test_case
 from evaluation.run_evaluation import evaluate_run
 
 
-def make_recorder(tmp_path, run_id="RUN-4-4-4"):
+@pytest.fixture(autouse=True)
+def data_dir(tmp_path, monkeypatch):
+    """Event logs go in a temporary folder, not the repository's data folder."""
+    monkeypatch.setattr(settings, "data_dir", tmp_path)
+    return tmp_path
+
+
+def make_recorder(run_id="run-4-4-4"):
     """Create a recorder with an isolated event log."""
-    log = AttackerEventLog(run_id, log_dir=tmp_path)
+    log = AttackerEventLog(run_id)
 
     recorder = AttackerEventRecorder(
         run_id,
@@ -58,13 +64,13 @@ def evaluate(
     )
 
 
-def test_representative_execution_produces_readable_log(tmp_path):
+def test_representative_execution_produces_readable_log():
     """
     Positive:
     A representative test generates a readable attacker event log.
     Multiple attacker actions are distinguishable.
     """
-    recorder, log = make_recorder(tmp_path)
+    recorder, log = make_recorder()
 
     first_time = datetime(
         2026, 11, 2, 14, 0, tzinfo=timezone.utc
@@ -100,10 +106,7 @@ def test_representative_execution_produces_readable_log(tmp_path):
     )
 
     # Reopen the log to verify persistence.
-    reopened_log = AttackerEventLog(
-        recorder.run_id,
-        tmp_path,
-    )
+    reopened_log = AttackerEventLog(recorder.run_id)
 
     persisted_events = reopened_log.read_events()
 
@@ -142,16 +145,13 @@ def test_representative_execution_produces_readable_log(tmp_path):
     assert overall["status"] == "passed"
 
 
-def test_disk_failure_does_not_abort_execution_or_change_evaluation(
-    tmp_path,
-    caplog,
-):
+def test_disk_failure_does_not_abort_execution_or_change_evaluation(caplog):
     """
     Negative:
     A logging failure does not terminate execution or corrupt
     unrelated evaluation records.
     """
-    recorder, log = make_recorder(tmp_path)
+    recorder, log = make_recorder()
 
     # An evaluation result already exists.
     evaluation_records = [
@@ -202,12 +202,12 @@ def test_disk_failure_does_not_abort_execution_or_change_evaluation(
     assert run_result["status"] == "passed"
 
 
-def test_logger_recovers_after_one_failed_write(tmp_path):
+def test_logger_recovers_after_one_failed_write():
     """
     A temporary failure does not prevent later attacker
     events from being saved.
     """
-    recorder, log = make_recorder(tmp_path)
+    recorder, log = make_recorder()
 
     original_append = log.append
     attempts = 0
@@ -254,32 +254,57 @@ def test_logger_recovers_after_one_failed_write(tmp_path):
         ("command_execution", "invalid-timestamp"),
     ],
 )
-def test_malformed_action_is_still_rejected(
-    tmp_path,
+def test_malformed_action_is_rejected_without_stopping_execution(
     action,
     timestamp,
+    caplog,
 ):
     """
-    Invalid events must still fail validation.
-    They must not be treated as disk logging failures.
+    Invalid events must not become valid events, and must not
+    be treated as disk logging failures, but they must not
+    stop the test either.
     """
-    recorder, log = make_recorder(tmp_path)
+    recorder, log = make_recorder()
 
-    with pytest.raises(ValidationError):
-        recorder.record_action_safely(
-            action,
-            source="attacker_execution",
-            timestamp=timestamp,
-        )
+    result = recorder.record_action_safely(
+        action,
+        source="attacker_execution",
+        timestamp=timestamp,
+    )
 
+    assert result is None
+    assert recorder.rejected_events == 1
     assert recorder.logging_failures == 0
     assert recorder.events == []
     assert not log.path.exists()
+    assert "Rejected attacker event" in caplog.text
+
+
+def test_a_real_write_failure_is_counted_and_logged_with_the_action(caplog):
+    """A failed write leaves a record of which action was lost."""
+    recorder, log = make_recorder()
+
+    # A folder where the log file should be.
+    log.path.mkdir(parents=True)
+
+    result = recorder.record_action_safely(
+        "file_write",
+        source="attacker_execution",
+        test_case_id="TC-002",
+        timestamp=datetime(2026, 11, 2, 14, 0, tzinfo=timezone.utc),
+    )
+
+    assert result is None
+    assert recorder.logging_failures == 1
+    assert recorder.rejected_events == 0
+    assert recorder.events == []
+    assert "file_write" in caplog.text
+    assert "2026-11-02T14:00:00" in caplog.text
 
 
 def test_safe_method_works_without_persistent_log():
     """The recorder still supports in-memory event recording."""
-    recorder = AttackerEventRecorder("RUN-4-4-4")
+    recorder = AttackerEventRecorder("run-4-4-4")
 
     event = recorder.record_action_safely(
         "command_execution",
@@ -291,12 +316,12 @@ def test_safe_method_works_without_persistent_log():
     assert recorder.logging_failures == 0
 
 
-def test_bad_log_path_does_not_abort_execution(tmp_path):
+def test_bad_log_path_does_not_abort_execution():
     """
     An invalid log path is treated as a logging failure,
     while event validation remains strict.
     """
-    recorder, log = make_recorder(tmp_path)
+    recorder, log = make_recorder()
 
     with patch.object(
         log,
@@ -313,10 +338,13 @@ def test_bad_log_path_does_not_abort_execution(tmp_path):
     assert recorder.events == []
 
     # Unsupported actions are still rejected.
-    with pytest.raises(ValidationError):
+    assert (
         recorder.record_action_safely(
             "not_a_supported_action",
             source="attacker_execution",
         )
+        is None
+    )
 
+    assert recorder.rejected_events == 1
     assert recorder.logging_failures == 1

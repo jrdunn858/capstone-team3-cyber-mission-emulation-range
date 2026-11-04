@@ -20,6 +20,7 @@ from ocmer.db.runs import (
     record_metrics,
     record_test_result,
 )
+from ocmer.db.run_queries import get_run_detail
 from ocmer.db.scenarios import save_scenario
 
 
@@ -305,3 +306,41 @@ def test_only_real_cleanup_results_are_allowed(conn, plan_id):
         record_cleanup(conn, "run-unknown", "verified")
 
     assert cleanup(conn, "run-0001") == (None, None)
+
+
+@pytest.mark.parametrize("error", [None, "", "   "])
+def test_a_failed_cleanup_must_say_what_went_wrong(conn, plan_id, error):
+    create_run(conn, plan_id, run_key="run-0001")
+    with pytest.raises(ValueError):
+        record_cleanup(conn, "run-0001", "failed", error)
+
+    assert cleanup(conn, "run-0001") == (None, None)
+
+
+def test_a_malformed_cleanup_result_does_not_overwrite_a_valid_one(conn, plan_id):
+    create_run(conn, plan_id, run_key="run-0001")
+    record_cleanup(conn, "run-0001", "verified")
+
+    with pytest.raises(ValueError):
+        record_cleanup(conn, "run-0001", "ok")
+    with pytest.raises(ValueError):
+        record_cleanup(conn, "run-0001", "failed")
+
+    assert cleanup(conn, "run-0001") == ("verified", None)
+
+
+def test_a_missing_cleanup_result_is_not_reported_as_successful(conn, plan_id):
+    create_run(conn, plan_id, run_key="run-0001")
+
+    assert get_run_detail(conn, "run-0001").cleanup_status is None
+
+
+def test_each_run_has_its_own_cleanup_result(conn, plan_id):
+    create_run(conn, plan_id, run_key="run-0001")
+    create_run(conn, plan_id, run_key="run-0002")
+
+    record_cleanup(conn, "run-0001", "failed", "Container still exists")
+    record_cleanup(conn, "run-0002", "verified")
+
+    assert cleanup(conn, "run-0001") == ("failed", "Container still exists")
+    assert cleanup(conn, "run-0002") == ("verified", None)

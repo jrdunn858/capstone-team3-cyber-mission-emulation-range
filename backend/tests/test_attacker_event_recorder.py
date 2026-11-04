@@ -12,7 +12,7 @@ from ocmer.services.attacker_event_recorder import AttackerEventRecorder
 class TestAttackerEventRecorder(unittest.TestCase):
 
     def setUp(self):
-        self.recorder = AttackerEventRecorder("RUN-001")
+        self.recorder = AttackerEventRecorder("run-001")
 
     def record(self, action="command_execution", **kwargs):
         return self.recorder.record_action(
@@ -28,7 +28,7 @@ class TestAttackerEventRecorder(unittest.TestCase):
 
         after = datetime.now(timezone.utc)
 
-        self.assertEqual(event.run_id, "RUN-001")
+        self.assertEqual(event.run_id, "run-001")
         self.assertEqual(event.action, "command_execution")
         self.assertTrue(before <= event.timestamp <= after)
         self.assertEqual(len(self.recorder.events), 1)

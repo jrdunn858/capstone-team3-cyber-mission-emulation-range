@@ -427,6 +427,8 @@ def record_cleanup(conn: psycopg.Connection, run_key: str, status: str, error: s
         raise ValueError(f"{status!r} is not a cleanup status; use one of {sorted(CLEANUP_STATUSES)}")
     if status == "verified" and error is not None:
         raise ValueError("A verified cleanup has no error")
+    if status == "failed" and not (error and error.strip()):
+        raise ValueError("A failed cleanup needs an error saying what was left behind or why the check failed")
 
     with conn.transaction():
         updated = conn.execute(
