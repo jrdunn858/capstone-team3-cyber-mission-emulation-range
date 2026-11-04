@@ -2,7 +2,8 @@
 
 Uses the shared scenario validator (ocmer.services.scenario_validation)
 from task 2.2.1. When given a valid scenario file, confirms that the scenario
-is loaded (and optionally saves it to PostgreSQL when --save is passed).
+is loaded (and, when --save is passed, saves it to PostgreSQL, updating it if
+it is already saved).
 When given an invalid or unreadable file, prints the validation error to
 stderr and exits with a non-zero status code.
 
@@ -25,6 +26,7 @@ import psycopg
 
 from ocmer.api.schemas.scenarios import Scenario
 from ocmer.config import settings
+from ocmer.db.approvals import PlanAlreadyDecided
 from ocmer.db.scenarios import (
     ScenarioAlreadyExists,
     UnknownTargetTemplate,
@@ -39,17 +41,8 @@ from ocmer.services.scenario_validation import (
 
 
 def _persist_scenario(conn: psycopg.Connection, scenario: Scenario) -> str:
-    """Save the validated scenario in PostgreSQL, or return its existing plan_id."""
-    try:
-        return save_scenario(conn, scenario)
-    except ScenarioAlreadyExists:
-        row = conn.execute(
-            "SELECT plan_id FROM ocmer.test_plans WHERE scenario_key = %s",
-            (scenario.scenario_id,),
-        ).fetchone()
-        if row is None:
-            raise
-        return str(row[0])
+    """Save the validated scenario in PostgreSQL, updating it if it is already saved."""
+    return save_scenario(conn, scenario, update_existing=True)
 
 
 def main(argv: list[str] | None = None, *, conn: psycopg.Connection | None = None,) -> int:
@@ -65,7 +58,7 @@ def main(argv: list[str] | None = None, *, conn: psycopg.Connection | None = Non
     parser.add_argument(
         "--save",
         action="store_true",
-        help="also save the validated scenario into the PostgreSQL database",
+        help="also save the validated scenario into the PostgreSQL database, updating it if it is already saved",
     )
 
     args = parser.parse_args(argv)
@@ -81,16 +74,16 @@ def main(argv: list[str] | None = None, *, conn: psycopg.Connection | None = Non
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
-    # Either save the new scenario or return the existing one
+    # Save the scenario, updating it if it is already saved
     plan_id: str | None = None
     if conn is not None:
         try:
             plan_id = _persist_scenario(conn, scenario)
-        except (UnknownTargetTemplate, ScenarioAlreadyExists) as exc:
+        except (UnknownTargetTemplate, ScenarioAlreadyExists, PlanAlreadyDecided) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
 
-    # If the connection to the database is open, save the new/updated scenario to the database
+    # Without a connection passed in, --save opens its own
     elif args.save:
         try:
             prepare_database(settings.database_url)
@@ -99,7 +92,7 @@ def main(argv: list[str] | None = None, *, conn: psycopg.Connection | None = Non
         except psycopg.OperationalError as exc:
             print(f"error: could not reach PostgreSQL: {exc}", file=sys.stderr)
             return 1
-        except (UnknownTargetTemplate, ScenarioAlreadyExists) as exc:
+        except (UnknownTargetTemplate, ScenarioAlreadyExists, PlanAlreadyDecided) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
 

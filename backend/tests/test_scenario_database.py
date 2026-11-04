@@ -1,4 +1,4 @@
-"""Saving scenario files into PostgreSQL and the table rules behind them.
+"""Saving scenario files into PostgreSQL and the table rules behind them (2.4.2, 2.4.3).
 
 Needs a running PostgreSQL (see README). Skipped if it can't connect.
 """
@@ -6,11 +6,20 @@ Needs a running PostgreSQL (see README). Skipped if it can't connect.
 import copy
 
 import pytest
+import psycopg
 from psycopg import errors
 
 from conftest import rejects
 from ocmer.api.schemas.scenarios import Scenario
-from ocmer.db.scenarios import ScenarioAlreadyExists, UnknownTargetTemplate, load_scenario, save_scenario
+from ocmer.db.approvals import PlanAlreadyDecided, decide_plan
+from ocmer.db.runs import PlanNotApproved, create_run
+from ocmer.db.scenarios import (
+    ScenarioAlreadyExists,
+    UnknownTargetTemplate,
+    list_scenarios,
+    load_scenario,
+    save_scenario,
+)
 
 
 def test_seed_adds_the_linux_basic_template(conn):
@@ -23,10 +32,24 @@ def test_seed_adds_the_linux_basic_template(conn):
 def test_scenario_round_trips_through_the_database(conn, example_data):
     original = Scenario.model_validate(example_data)
     save_scenario(conn, original)
-    loaded = load_scenario(conn, original.scenario_id)
-    assert loaded == original
+    loaded_by_id = load_scenario(conn, original.scenario_id)
+    loaded_by_name = load_scenario(conn, original.scenario_name)
+    assert loaded_by_id == original
+    assert loaded_by_name == original
     # Same as the file, with optional fields left out the same way.
-    assert loaded.model_dump(exclude_none=True) == example_data
+    assert loaded_by_id.model_dump(exclude_none=True) == example_data
+
+    # Also round-trips when optional fields (description, vulnerability.id) are omitted.
+    minimal_data = copy.deepcopy(example_data)
+    minimal_data["scenario_id"] = "scn-minimal"
+    minimal_data["scenario_name"] = "Minimal SSH Check"
+    minimal_data.pop("description", None)
+    minimal_data["vulnerability"].pop("id", None)
+    minimal = Scenario.model_validate(minimal_data)
+    save_scenario(conn, minimal)
+    loaded_minimal = load_scenario(conn, minimal.scenario_id)
+    assert loaded_minimal == minimal
+    assert loaded_minimal.model_dump(exclude_none=True) == minimal_data
 
 
 def test_scenario_is_split_across_the_spec_tables(conn, example_data):
@@ -56,6 +79,49 @@ def test_unknown_target_template_saves_nothing(conn, example_data):
     assert conn.execute("SELECT count(*) FROM ocmer.test_plans").fetchone()[0] == 0
 
 
+def test_saving_existing_scenario_updates_instead_of_duplicating(conn, example_data):
+    original = Scenario.model_validate(example_data)
+    first_plan_id = save_scenario(conn, original)
+
+    updated_data = copy.deepcopy(example_data)
+    updated_data["description"] = "Updated SSH verification scenario."
+    updated_data["environment_config"] = {"os_version": "ubuntu-24.04", "ssh_password_auth": "no"}
+    updated_data["vulnerability"] = {
+        "id": "OCMER-SSH-002",
+        "name": "SSH Hardened Authentication",
+        "version": "2.0.0",
+    }
+    updated_data["test_cases"] = [
+        {
+            "test_case_id": "tc-01",
+            "action": "Inspect /etc/ssh/sshd_config for PasswordAuthentication no",
+            "expected_outcome": "PasswordAuthentication is set to no",
+        },
+        {
+            "test_case_id": "tc-02",
+            "action": "Attempt password login over port 22",
+            "expected_outcome": "Password login is rejected",
+        },
+        {
+            "test_case_id": "tc-03",
+            "action": "Verify key-based authentication remains available",
+            "expected_outcome": "PubkeyAuthentication is enabled",
+        },
+    ]
+    updated = Scenario.model_validate(updated_data)
+    second_plan_id = save_scenario(conn, updated, update_existing=True)
+
+    assert second_plan_id == first_plan_id
+    assert conn.execute("SELECT count(*) FROM ocmer.test_plans").fetchone()[0] == 1
+    assert conn.execute("SELECT count(*) FROM ocmer.environment_configurations").fetchone()[0] == 1
+    assert conn.execute("SELECT count(*) FROM ocmer.test_cases").fetchone()[0] == 3
+    assert conn.execute("SELECT count(*) FROM ocmer.test_plan_cases").fetchone()[0] == 3
+
+    loaded = load_scenario(conn, updated.scenario_id)
+    assert loaded == updated
+    assert loaded.model_dump(exclude_none=True) == updated_data
+
+
 def test_saving_the_same_scenario_twice_is_rejected(conn, example_data):
     scenario = Scenario.model_validate(example_data)
     save_scenario(conn, scenario)
@@ -65,10 +131,85 @@ def test_saving_the_same_scenario_twice_is_rejected(conn, example_data):
     assert conn.execute("SELECT count(*) FROM ocmer.environment_configurations").fetchone()[0] == 1
 
 
+def test_a_name_used_by_another_scenario_is_refused_and_nothing_changes(conn, example_data):
+    save_scenario(conn, example_data)
+    other = {**copy.deepcopy(example_data), "scenario_id": "scn-other"}
+    for update_existing in (False, True):
+        with pytest.raises(ScenarioAlreadyExists, match="already used by"):
+            save_scenario(conn, other, update_existing=update_existing)
+    assert load_scenario(conn, "scn-other") is None
+    assert load_scenario(conn, example_data["scenario_id"]) == Scenario.model_validate(example_data)
+
+
+def _changed(example_data):
+    changed = copy.deepcopy(example_data)
+    changed["test_cases"][0]["action"] = "A changed action"
+    return changed
+
+
+def _approval(conn, scenario_id):
+    return conn.execute(
+        "SELECT approval_status, approval_decided_by FROM ocmer.test_plans WHERE scenario_key = %s", (scenario_id,)
+    ).fetchone()
+
+
+def test_an_approved_draft_needs_approval_again_when_it_changes(conn, example_data):
+    plan_id = save_scenario(conn, example_data, approval_status="pending_approval")
+    decide_plan(conn, example_data["scenario_id"], "approved", "reviewer")
+    save_scenario(conn, _changed(example_data), approval_status="pending_approval", update_existing=True)
+    assert _approval(conn, example_data["scenario_id"]) == ("pending_approval", None)
+    with pytest.raises(PlanNotApproved):
+        create_run(conn, plan_id)
+
+
+def test_a_person_saving_over_a_draft_does_not_approve_it(conn, example_data):
+    save_scenario(conn, example_data, approval_status="pending_approval")
+    save_scenario(conn, _changed(example_data), update_existing=True)
+    assert _approval(conn, example_data["scenario_id"]) == ("pending_approval", None)
+
+
+def test_a_person_editing_an_approved_scenario_keeps_it_approved_without_the_old_decision(conn, example_data):
+    save_scenario(conn, example_data, approval_status="pending_approval")
+    decide_plan(conn, example_data["scenario_id"], "approved", "reviewer")
+    save_scenario(conn, _changed(example_data), update_existing=True)
+    assert _approval(conn, example_data["scenario_id"]) == ("approved", None)
+
+
+def test_a_rejected_scenario_cannot_be_changed(conn, example_data):
+    save_scenario(conn, example_data, approval_status="pending_approval")
+    decide_plan(conn, example_data["scenario_id"], "rejected", "reviewer", "Out of scope")
+    with pytest.raises(PlanAlreadyDecided):
+        save_scenario(conn, _changed(example_data), update_existing=True)
+    assert load_scenario(conn, example_data["scenario_id"]) == Scenario.model_validate(example_data)
+
+
+def test_updating_a_scenario_keeps_its_runs_as_they_were(conn, example_data):
+    plan_id = save_scenario(conn, example_data)
+    run = create_run(conn, plan_id)
+    assert save_scenario(conn, _changed(example_data), update_existing=True) == plan_id
+    action = conn.execute(
+        "SELECT action FROM ocmer.execution_test_results r JOIN ocmer.scenario_executions e USING (execution_id)"
+        " WHERE e.run_key = %s AND r.test_case_key = 'tc-01'",
+        (run.run_key,),
+    ).fetchone()[0]
+    assert action == example_data["test_cases"][0]["action"]
+
+
+def test_list_scenarios_returns_every_saved_scenario_oldest_first(conn, example_data):
+    other = {**copy.deepcopy(example_data), "scenario_id": "scn-other", "scenario_name": "Another name"}
+    save_scenario(conn, example_data)
+    save_scenario(conn, other)
+    # Saved in one transaction, so they share a created_at and the scenario_id breaks the tie.
+    assert [scenario.scenario_id for scenario in list_scenarios(conn)] == sorted(
+        [example_data["scenario_id"], "scn-other"]
+    )
+
+
 def test_two_scenarios_can_both_use_tc_01(conn, example_data):
     save_scenario(conn, Scenario.model_validate(example_data))
     other = copy.deepcopy(example_data)
     other["scenario_id"] = "scn-other"
+    other["scenario_name"] = "Other SSH Password Authentication Check"
     save_scenario(conn, Scenario.model_validate(other))
     count = conn.execute("SELECT count(*) FROM ocmer.test_plan_cases WHERE test_case_key = 'tc-01'").fetchone()[0]
     assert count == 2
@@ -127,3 +268,107 @@ def test_cli_load_scenario_saves_valid_file_and_rejects_invalid_file(
     assert "vulnerability" in err
     assert load_scenario(conn, "scn-invalid-cli") is None
 
+
+def test_cli_load_scenario_updates_a_saved_scenario_and_reports_a_refusal(conn, example_data, tmp_path, capsys):
+    import json
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from scripts.load_scenario import main as load_main
+
+    def load(data):
+        path = tmp_path / "scenario.json"
+        path.write_text(json.dumps(data), encoding="utf-8")
+        return load_main([str(path)], conn=conn)
+
+    plan_id = save_scenario(conn, example_data)
+    assert load(_changed(example_data)) == 0
+    assert json.loads(capsys.readouterr().out)["plan_id"] == plan_id
+    assert load_scenario(conn, example_data["scenario_id"]) == Scenario.model_validate(_changed(example_data))
+
+    # A name another scenario uses is refused, and so is changing a rejected scenario.
+    assert load({**example_data, "scenario_id": "scn-other"}) == 1
+    assert "already used by" in capsys.readouterr().err
+
+    rejected = {**example_data, "scenario_id": "scn-rejected", "scenario_name": "A rejected scenario"}
+    save_scenario(conn, rejected, approval_status="pending_approval")
+    decide_plan(conn, "scn-rejected", "rejected", "reviewer", "Out of scope")
+    assert load(rejected) == 1
+    assert "was rejected" in capsys.readouterr().err
+
+
+class _PausesAfterPlanRead:
+    """A connection that runs something else right after its first read of a test plan."""
+
+    def __init__(self, connection, meanwhile):
+        self._connection = connection
+        self._meanwhile = meanwhile
+
+    def transaction(self):
+        return self._connection.transaction()
+
+    def execute(self, query, params=None):
+        result = self._connection.execute(query, params)
+        if self._meanwhile is not None and "FROM ocmer.test_plans" in query:
+            meanwhile, self._meanwhile = self._meanwhile, None
+            meanwhile()
+        return result
+
+
+@pytest.fixture
+def committed(database_url):
+    """Saves for real, so a second connection can see the rows, and removes them after the test."""
+    saved = []
+
+    def save(data, **kwargs):
+        saved.append(data["scenario_id"])
+        with psycopg.connect(database_url) as connection:
+            return save_scenario(connection, data, **kwargs)
+
+    yield save
+    with psycopg.connect(database_url) as connection:
+        plans = connection.execute(
+            "SELECT plan_id, config_id FROM ocmer.test_plans WHERE scenario_key = ANY(%s)", (saved,)
+        ).fetchall()
+        for plan_id, config_id in plans:
+            connection.execute(
+                "DELETE FROM ocmer.test_cases WHERE test_case_id IN"
+                " (SELECT test_case_id FROM ocmer.test_plan_cases WHERE plan_id = %s)",
+                (plan_id,),
+            )
+            connection.execute("DELETE FROM ocmer.environment_configurations WHERE config_id = %s", (config_id,))
+
+
+def test_create_run_holds_the_plan_until_the_run_is_saved(database_url, committed, example_data):
+    plan_id = committed(example_data)
+
+    def update_meanwhile():
+        with psycopg.connect(database_url) as other:
+            other.execute("SET lock_timeout = '200ms'")
+            with pytest.raises(errors.LockNotAvailable):
+                save_scenario(other, _changed(example_data), update_existing=True)
+
+    with psycopg.connect(database_url) as connection:
+        with connection.transaction():
+            create_run(_PausesAfterPlanRead(connection, update_meanwhile), plan_id)
+            raise psycopg.Rollback()
+
+
+def test_saving_holds_the_plan_so_a_decision_cannot_slip_in(database_url, committed, example_data):
+    committed(example_data, approval_status="pending_approval")
+
+    def decide_meanwhile():
+        with psycopg.connect(database_url) as other:
+            other.execute("SET lock_timeout = '200ms'")
+            with pytest.raises(errors.LockNotAvailable):
+                decide_plan(other, example_data["scenario_id"], "rejected", "reviewer", "Out of scope")
+
+    with psycopg.connect(database_url) as connection:
+        save_scenario(_PausesAfterPlanRead(connection, decide_meanwhile), _changed(example_data), update_existing=True)
+
+
+def test_a_simultaneous_first_save_gets_already_exists(database_url, committed, example_data):
+    with psycopg.connect(database_url) as connection:
+        with pytest.raises(ScenarioAlreadyExists):
+            save_scenario(_PausesAfterPlanRead(connection, lambda: committed(example_data)), example_data)

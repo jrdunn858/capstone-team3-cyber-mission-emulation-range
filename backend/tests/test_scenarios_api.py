@@ -126,6 +126,28 @@ def test_saving_a_scenario_twice_is_a_409(api_client, conn, example_data):
     assert plan_count(conn) == 1
 
 
+def test_saving_over_a_scenario_waiting_for_approval_is_a_409_and_it_keeps_waiting(api_client, conn, example_data):
+    save_scenario(conn, example_data, approval_status="pending_approval")
+
+    response = api_client.post("/api/scenarios", json={**example_data, "description": "Changed."})
+
+    assert response.status_code == 409
+    saved = conn.execute("SELECT approval_status, description FROM ocmer.test_plans").fetchone()
+    assert saved == ("pending_approval", example_data["description"])
+
+
+def test_saving_a_name_another_scenario_uses_is_a_409(api_client, conn, example_data):
+    api_client.post("/api/scenarios", json=example_data)
+
+    response = api_client.post("/api/scenarios", json={**example_data, "scenario_id": "scn-other"})
+
+    assert response.status_code == 409
+    assert response.json() == {
+        "detail": f"Scenario name {example_data['scenario_name']!r} is already used by {SCENARIO_ID!r}"
+    }
+    assert plan_count(conn) == 1
+
+
 def test_validate_answers_an_invalid_scenario_the_same_way(api_client):
     scenario = json.loads((INVALID_EXAMPLES / "missing-required-fields.json").read_text(encoding="utf-8"))
 
