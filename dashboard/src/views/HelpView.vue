@@ -26,9 +26,12 @@ const README_SAMPLE_RUNS =
   <LifecycleDiagram />
 
   <p class="note">
-    <strong>For now:</strong> steps 1 and 2 work in the
-    <a :href="API_DOCS_URL" target="_blank" rel="noopener">API docs</a> (Save a scenario, then
-    Approve or Reject). Until step 3 is built, load the sample runs to see one run in each status
+    <strong>For now:</strong> save a scenario in the
+    <a :href="API_DOCS_URL" target="_blank" rel="noopener">API docs</a> (Save a scenario) or with
+    <code>load_scenario.py --save</code>, which can also update a saved one. A scenario you save is
+    already approved, so to try Approve or Reject, use the sample draft
+    <code>scn-demo-draft</code>. Until step 3 is built, load the sample runs to see one run in each
+    status and get that draft
     (<a :href="README_SAMPLE_RUNS" target="_blank" rel="noopener">Sample runs</a> in the README).
   </p>
 
