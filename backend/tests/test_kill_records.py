@@ -16,6 +16,7 @@ from ocmer.db.runs import (
     RunNotFound,
     claim_kill,
     create_run,
+    finish_kill,
     finish_run,
     mark_run_started,
     release_kill,
@@ -120,6 +121,83 @@ def test_releasing_a_claim_that_was_taken_over_changes_nothing(conn, run_key):
     assert kill_fields(conn, run_key) == (
         "running", "someone else", new.killed_at, "the first kill never finished"
     )
+
+
+class ClaimReleasedBetweenStatements:
+    """A connection where another request's claim is released just before claim_kill looks it up."""
+
+    def __init__(self, connection, run_key, claim):
+        self.connection = connection
+        self.run_key = run_key
+        self.claim = claim
+
+    def transaction(self):
+        return self.connection.transaction()
+
+    def execute(self, query, params=None):
+        if self.claim is not None and query.startswith("SELECT status"):
+            claim, self.claim = self.claim, None
+            release_kill(self.connection, self.run_key, claim)
+        return self.connection.execute(query, params)
+
+
+def test_a_claim_released_while_another_request_checks_it_can_be_claimed(conn, run_key):
+    first = claim_kill(conn, run_key, "operator", "taking too long")
+
+    second = claim_kill(
+        ClaimReleasedBetweenStatements(conn, run_key, first), run_key, "someone else", "another reason"
+    )
+
+    assert second.claimed
+    assert (second.killed_by, second.kill_reason) == ("someone else", "another reason")
+    assert kill_fields(conn, run_key) == ("running", "someone else", second.killed_at, "another reason")
+
+
+def cleanup_fields(conn, run_key):
+    return conn.execute(
+        "SELECT cleanup_status, cleanup_error FROM ocmer.scenario_executions WHERE run_key = %s", (run_key,)
+    ).fetchone()
+
+
+def test_finishing_a_kill_saves_it_with_its_cleanup_result(conn, run_key):
+    claim = claim_kill(conn, run_key, "operator", "taking too long")
+
+    record = finish_kill(conn, run_key, claim, "failed", "Still present after teardown: network x.")
+
+    assert (record.status, record.killed_by, record.killed_at, record.kill_reason) == (
+        "killed", "operator", claim.killed_at, "taking too long"
+    )
+    assert kill_fields(conn, run_key) == ("killed", "operator", claim.killed_at, "taking too long")
+    assert cleanup_fields(conn, run_key) == ("failed", "Still present after teardown: network x.")
+
+
+@pytest.mark.parametrize("first_to_finish", ["the first request", "the request that took over"])
+def test_after_a_takeover_both_requests_can_finish_in_either_order(conn, run_key, first_to_finish):
+    first = claim_kill(conn, run_key, "operator", "taking too long")
+    age_claim(conn, run_key, STALE_KILL_SECONDS + 1)
+    takeover = claim_kill(conn, run_key, "someone else", "another reason")
+    earlier, later = (first, takeover) if first_to_finish == "the first request" else (takeover, first)
+
+    earlier_record = finish_kill(conn, run_key, earlier, "failed", "Still present after teardown: network x.")
+    later_record = finish_kill(conn, run_key, later, "verified")
+
+    assert earlier_record == later_record
+    assert (later_record.status, later_record.killed_by, later_record.killed_at, later_record.kill_reason) == (
+        "killed", "someone else", takeover.killed_at, "another reason"
+    )
+    assert cleanup_fields(conn, run_key) == ("verified", None)
+
+
+def test_a_run_that_finished_another_way_can_not_finish_as_killed(conn, run_key):
+    claim = claim_kill(conn, run_key, "operator", "taking too long")
+    release_kill(conn, run_key, claim)
+    finish_run(conn, run_key, "passed")
+
+    with pytest.raises(InvalidRunTransition, match="is passed"):
+        finish_kill(conn, run_key, claim, "verified")
+
+    assert kill_fields(conn, run_key) == ("passed", None, None, None)
+    assert cleanup_fields(conn, run_key) == ("verified", None)
 
 
 def test_finishing_a_claimed_kill_keeps_the_claims_record(conn, run_key):

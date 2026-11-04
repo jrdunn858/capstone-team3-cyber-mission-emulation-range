@@ -13,7 +13,14 @@ from ocmer.api.app import app
 from ocmer.api.deps import get_conn, get_tear_down
 from ocmer.api.schemas.runs import KillResponse
 from ocmer.api.schemas.scenarios import Scenario
-from ocmer.db.runs import claim_kill, create_run, finish_run, mark_run_started, record_test_result
+from ocmer.db.runs import (
+    STALE_KILL_SECONDS,
+    claim_kill,
+    create_run,
+    finish_run,
+    mark_run_started,
+    record_test_result,
+)
 from ocmer.db.scenarios import save_scenario
 from ocmer.services.kill_switch import Cleanup, TeardownUnavailable
 
@@ -24,14 +31,21 @@ UNAVAILABLE = (
 
 
 class FakeTearDown:
-    """Stands in for tear_down_run: records the runs it was asked to stop and answers as set up."""
+    """Stands in for tear_down_run: records the runs it was asked to stop and answers as set up.
+
+    during, if set, runs once while the environment is being torn down.
+    """
 
     def __init__(self):
         self.result = Cleanup("verified")
         self.calls = []
+        self.during = None
 
     def __call__(self, run_id):
         self.calls.append(run_id)
+        if self.during is not None:
+            during, self.during = self.during, None
+            during()
         if isinstance(self.result, Exception):
             raise self.result
         return self.result
@@ -158,6 +172,51 @@ def test_a_second_request_while_the_run_is_being_killed_does_not_tear_down_again
     assert (body["status"], body["killed_by"], body["kill_reason"]) == ("running", "operator", "first request")
     assert datetime.fromisoformat(body["killed_at"]) == first.killed_at
     assert tear_down.calls == []
+
+
+def test_a_kill_taken_over_during_its_teardown_gets_a_normal_answer(api_client, tear_down, conn, running):
+    answers = []
+
+    def taken_over_and_finished_first():
+        conn.execute(
+            "UPDATE ocmer.scenario_executions SET killed_at = killed_at - make_interval(secs => %s)"
+            " WHERE run_key = %s",
+            (STALE_KILL_SECONDS + 1, running),
+        )
+        tear_down.result = Cleanup("failed", "Still present after teardown: network ocmer-run-0001-network.")
+        answers.append(kill(api_client, running, requested_by="second"))
+        tear_down.result = Cleanup("verified")
+
+    tear_down.during = taken_over_and_finished_first
+
+    answers.append(kill(api_client, running, requested_by="first"))
+
+    assert [answer.status_code for answer in answers] == [202, 202]
+    assert answers[0].json() == answers[1].json()
+    assert (answers[0].json()["status"], answers[0].json()["killed_by"]) == ("killed", "second")
+    run = get_run(api_client, running)
+    assert (run["status"], run["killed_by"]) == ("killed", "second")
+    # The request that finished last made the more recent check.
+    assert (run["cleanup_status"], run["cleanup_error"]) == ("verified", None)
+
+
+def test_a_run_that_finished_another_way_during_the_kill_is_a_409(api_client, tear_down, conn, running):
+    def finished_another_way():
+        conn.execute(
+            "UPDATE ocmer.scenario_executions SET killed_by = NULL, killed_at = NULL, kill_reason = NULL"
+            " WHERE run_key = %s",
+            (running,),
+        )
+        finish_run(conn, running, "passed")
+
+    tear_down.during = finished_another_way
+
+    response = kill(api_client, running)
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": "Run run-0001 is passed; only pending or running runs can be killed"}
+    run = get_run(api_client, running)
+    assert (run["status"], run["cleanup_status"]) == ("passed", "verified")
 
 
 @pytest.mark.parametrize("status", ["passed", "killed"])

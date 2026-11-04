@@ -53,6 +53,10 @@ containers still carrying the range's Compose project label (1.4.3) and
 the range's network by its exact name (1.4.4), so failed cleanup cannot
 pass unnoticed. It only reports — removing residue stays with
 ``destroy`` or the operator. Also an implementation extension.
+
+Every Docker call has a time limit (task 5.4.5), so a Docker that stops
+responding can't hang an operation: a call that times out counts as any
+other failed Docker call.
 """
 
 from __future__ import annotations
@@ -151,6 +155,23 @@ _ROLLBACK_ATTEMPTS = 3
 _ROLLBACK_RETRY_SECONDS = 1.0
 """Delay between rollback attempts; compose can hold failed resources in a
 transient ``marked for removal`` state right after an error."""
+
+DOCKER_TIMEOUT_SECONDS = 10
+"""Time limit for a quick Docker call: a lookup, or force-removing containers or a network.
+
+These normally take under a second. Killing a run only makes quick calls, so if
+Docker stops responding the kill fails after a few of them, inside
+``ocmer.db.runs.STALE_KILL_SECONDS``.
+"""
+
+DOCKER_SLOW_TIMEOUT_SECONDS = 120
+"""Time limit for a call that waits on containers: start, stop, cp or compose up.
+
+``docker stop`` alone normally waits 10 seconds for the targets to shut down.
+"""
+
+DOCKER_BUILD_TIMEOUT_SECONDS = 1800
+"""Time limit for building the target image."""
 
 
 def _utcnow() -> str:
@@ -305,7 +326,7 @@ class DockerComposeRangeLifecycle:
             self._log(
                 logging.INFO, range_id, "create", "building_image", image=settings.target_image
             )
-            self._compose(project, env, "build")
+            self._compose(project, env, "build", timeout=DOCKER_BUILD_TIMEOUT_SECONDS)
 
         try:
             self._compose(
@@ -383,7 +404,7 @@ class DockerComposeRangeLifecycle:
         )
         if not already_running:
             try:
-                self._run(["docker", "start", *containers])
+                self._run(["docker", "start", *containers], timeout=DOCKER_SLOW_TIMEOUT_SECONDS)
             except RangeOperationError as exc:
                 states = self._rollback_failed_start(project)
                 self._log(
@@ -454,7 +475,7 @@ class DockerComposeRangeLifecycle:
         already_stopped = all(state in _STOPPED_STATES for state in states.values())
         running = sorted(name for name, state in states.items() if state == "running")
         if running:
-            self._run(["docker", "stop", *running])
+            self._run(["docker", "stop", *running], timeout=DOCKER_SLOW_TIMEOUT_SECONDS)
 
         states = dict(self._list_container_states(project))
         not_stopped = {
@@ -760,7 +781,9 @@ class DockerComposeRangeLifecycle:
         Combines registry entries with ranges discovered from Docker
         (containers whose Compose project starts with ``ocmer-``), so ranges
         created outside the registry are still reported. ``active_ranges``
-        names the ranges whose containers are all running.
+        names the ranges whose containers are all running. Raises
+        ``RangeOperationError`` when Docker can't be queried, rather than
+        leaving a range out.
         """
         registry = self._load_registry().get("ranges", {})
         range_ids = set(registry) | {
@@ -772,7 +795,7 @@ class DockerComposeRangeLifecycle:
         for range_id in sorted(range_ids):
             try:
                 report = self.status(range_id)
-            except RangeError:
+            except (InvalidRangeError, RangeNotFoundError):
                 continue
             ranges.append(
                 {
@@ -971,7 +994,10 @@ class DockerComposeRangeLifecycle:
                 # whole folder into /etc.
                 shutil.copytree(config_dir, Path(staging) / "ocmer" / "config")
                 for container in containers:
-                    self._run(["docker", "cp", str(Path(staging) / "ocmer"), f"{container}:/etc/"])
+                    self._run(
+                        ["docker", "cp", str(Path(staging) / "ocmer"), f"{container}:/etc/"],
+                        timeout=DOCKER_SLOW_TIMEOUT_SECONDS,
+                    )
         except OSError as exc:
             raise RangeOperationError(f"could not stage the config in {config_dir}: {exc}") from exc
 
@@ -1009,8 +1035,25 @@ class DockerComposeRangeLifecycle:
         return result.returncode == 0
 
     def _network_exists(self, network: str) -> bool:
-        result = self._run(["docker", "network", "inspect", network], check=False)
-        return result.returncode == 0
+        """Whether this exact network exists. Raises ``RangeOperationError`` if Docker can't say.
+
+        ``docker network inspect`` fails the same way for a missing network and an
+        unreachable Docker, so it can't tell them apart. The name filter also matches
+        partial names, so the result is compared exactly.
+        """
+        result = self._run(["docker", "network", "ls", "--filter", f"name={network}", "--format", "{{.Name}}"])
+        return network in result.stdout.split()
+
+    def _tolerant_network_exists(self, network: str) -> bool:
+        """Whether a network exists, without raising on Docker errors.
+
+        When Docker can't say, the network counts as still there, so a rollback
+        never reports it as gone without knowing.
+        """
+        try:
+            return self._network_exists(network)
+        except RangeOperationError:
+            return True
 
     def _tolerant_list_containers(self, project: str) -> list[str]:
         """List a project's containers without raising on Docker errors."""
@@ -1041,9 +1084,9 @@ class DockerComposeRangeLifecycle:
             containers = self._tolerant_list_containers(project)
             if containers:
                 self._run(["docker", "rm", "-f", *containers], check=False)
-            if self._network_exists(network):
+            if self._tolerant_network_exists(network):
                 self._run(["docker", "network", "rm", network], check=False)
-            if not self._tolerant_list_containers(project) and not self._network_exists(network):
+            if not self._tolerant_list_containers(project) and not self._tolerant_network_exists(network):
                 return []
             if attempt < _ROLLBACK_ATTEMPTS - 1:
                 time.sleep(_ROLLBACK_RETRY_SECONDS)
@@ -1051,7 +1094,7 @@ class DockerComposeRangeLifecycle:
         leftovers: list[str] = []
         if self._tolerant_list_containers(project):
             leftovers.append(f"containers of project {project!r}")
-        if self._network_exists(network):
+        if self._tolerant_network_exists(network):
             leftovers.append(f"network {network!r}")
         return leftovers
 
@@ -1088,7 +1131,7 @@ class DockerComposeRangeLifecycle:
         states = self._tolerant_list_states(project)
         running = sorted(name for name, state in states.items() if state == "running")
         if running:
-            self._run(["docker", "stop", *running], check=False)
+            self._run(["docker", "stop", *running], check=False, timeout=DOCKER_SLOW_TIMEOUT_SECONDS)
             states = self._tolerant_list_states(project)
         return states
 
@@ -1106,7 +1149,13 @@ class DockerComposeRangeLifecycle:
         )
         return sorted(result.stdout.split())
 
-    def _compose(self, project: str, env: dict[str, str], *args: str) -> subprocess.CompletedProcess:
+    def _compose(
+        self,
+        project: str,
+        env: dict[str, str],
+        *args: str,
+        timeout: float = DOCKER_SLOW_TIMEOUT_SECONDS,
+    ) -> subprocess.CompletedProcess:
         cmd = [
             "docker",
             "compose",
@@ -1121,18 +1170,25 @@ class DockerComposeRangeLifecycle:
             project,
             *args,
         ]
-        return self._run(cmd, env=env)
+        return self._run(cmd, env=env, timeout=timeout)
 
     def _run(
         self,
         cmd: list[str],
         env: dict[str, str] | None = None,
         check: bool = True,
+        timeout: float = DOCKER_TIMEOUT_SECONDS,
     ) -> subprocess.CompletedProcess:
         try:
-            result = subprocess.run(cmd, capture_output=True, text=True, env=env, check=False)
+            result = subprocess.run(cmd, capture_output=True, text=True, env=env, check=False, timeout=timeout)
         except OSError as exc:
             raise RangeOperationError(f"failed to run {cmd[0]!r}: {exc}") from exc
+        except subprocess.TimeoutExpired as exc:
+            message = f"command timed out after {timeout} seconds: {' '.join(cmd)}"
+            if check:
+                raise RangeOperationError(message) from exc
+            # Best-effort callers only look at the return code, so they carry on as after any failure.
+            return subprocess.CompletedProcess(cmd, 124, stdout="", stderr=message)
         if check and result.returncode != 0:
             detail = (result.stderr or result.stdout or "").strip()
             raise RangeOperationError(f"command failed: {' '.join(cmd)}\n{detail}")

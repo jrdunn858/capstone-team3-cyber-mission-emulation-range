@@ -266,7 +266,7 @@
           "runs"
         ],
         "summary": "Kill an active run",
-        "description": "Stop a pending or running run, tear its environment down and record who stopped it and why (5.4.1).\n\nAnswers once the run is killed, normally within a few seconds. A second request while the first is\nstill stopping the run gets the first one's kill record and doesn't tear down again. If the\nenvironment can't be reached, the run stays active and the answer is 502.",
+        "description": "Stop a pending or running run, tear its environment down and record who stopped it and why (5.4.1).\n\nAnswers once the run is killed, normally within a few seconds. A second request while the first is\nstill stopping the run gets the first one's kill record and doesn't tear down again. If the\nenvironment can't be reached, the run stays active and the answer is 502, within a minute.",
         "operationId": "kill_run_api_runs__run_id__kill_post",
         "parameters": [
           {
