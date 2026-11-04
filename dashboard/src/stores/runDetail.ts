@@ -53,10 +53,10 @@ export const useRunDetailStore = defineStore('runDetail', () => {
   const killError = ref<string | null>(null)
 
   /**
-   * True once a kill request for this run has been accepted. The run is normally killed by then,
-   * but if another kill request is still stopping it, it stays pending or running for a few
-   * seconds, so the kill switch uses this to show "Kill requested…" instead of offering to kill
-   * the run again.
+   * True when a kill request was just accepted but another request is still stopping the run, so
+   * it stays pending or running for a few seconds. The kill switch uses this to show "Kill
+   * requested…" instead of offering to kill the run again. Every fresh load of the run clears it,
+   * so the button can't stay locked if that other request fails or never finishes.
    */
   const killRequested = ref(false)
 
@@ -96,8 +96,8 @@ export const useRunDetailStore = defineStore('runDetail', () => {
       events.value = []
       eventsError.value = null
       killError.value = null
-      killRequested.value = false
     }
+    killRequested.value = false
     loading.value = true
     try {
       // Wait for the API client; it returns the run or throws an ApiError.
@@ -152,9 +152,10 @@ export const useRunDetailStore = defineStore('runDetail', () => {
    * Ask the backend to kill a pending or running run (POST /api/runs/{runId}/kill), recording why
    * and, optionally, who. Called by the kill switch when the operator confirms (5.4.2).
    *
-   * Returns true when the request was accepted: killRequested is set and the run and its events
-   * are reloaded, so the page shows the kill record and everything recorded up to the kill
-   * (5.4.3). Returns false when it failed, with killError holding the API's message for the dialog
+   * Returns true when the request was accepted: the run and its events are reloaded, so the page
+   * shows the kill record and everything recorded up to the kill (5.4.3), and killRequested is set
+   * if another request is still stopping the run. Returns false when it failed, with killError
+   * holding the API's message for the dialog
    * (5.4.3). A 409 (the run already finished) or 404 (it no longer exists) means the page is out of
    * date, so the run and its events are reloaded to show their real state; other failures, such as
    * the run's environment or the server being unreachable, leave the page as it is, so the run
@@ -176,8 +177,8 @@ export const useRunDetailStore = defineStore('runDetail', () => {
     // Leave the state alone if the operator has opened a different run in the meantime.
     if (runId !== currentRunId) return failure === null
     killError.value = failure
-    if (failure === null) killRequested.value = true
     if (reload) await Promise.all([fetchRun(runId), fetchEvents(runId)])
+    if (failure === null && runId === currentRunId) killRequested.value = isBeingKilled(run.value)
     return failure === null
   }
 
@@ -197,6 +198,12 @@ export const useRunDetailStore = defineStore('runDetail', () => {
     killRun,
   }
 })
+
+/** The run is still active but already has a kill record, so a kill request is stopping it. */
+function isBeingKilled(run: RunDetail | null): boolean {
+  if (run === null || run.killed_at === null) return false
+  return run.status === 'pending' || run.status === 'running'
+}
 
 /** The message to show for a failed request: the API's message, or a fallback. */
 function errorMessage(caught: unknown, fallback: string): string {
