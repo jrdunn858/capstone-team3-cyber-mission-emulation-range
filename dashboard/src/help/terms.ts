@@ -5,7 +5,7 @@
 
 export interface Term {
   term: string
-  /** One or two short sentences. */
+  /** A few short sentences. */
   definition: string
   /** A concrete case from OCMER itself. */
   example: string
@@ -49,7 +49,8 @@ export const TERM_GROUPS: TermGroup[] = [
         term: 'Scenario',
         definition:
           'The test you write: the target template, the vulnerability or capability under test, the ' +
-          'environment settings and the test cases. Saving it creates a test plan.',
+          'environment settings and the test cases. Saving it creates a test plan. Each scenario needs its ' +
+          'own ID and its own name.',
         example:
           '"SSH password authentication configuration check" (scn-ssh-password-auth-check): on linux-basic ' +
           'with ssh_password_auth set to yes, it reads that setting (tc-01) and connects on port 22 (tc-02).',
@@ -74,7 +75,9 @@ export const TERM_GROUPS: TermGroup[] = [
         term: 'Test plan',
         definition:
           'A scenario once OCMER has checked it for errors and saved it, with its approval status. Only an ' +
-          'approved plan can run: one you save is approved straight away, and an AI draft waits for a person.',
+          'approved plan can run: one you save is approved straight away, and an AI draft waits for a person. ' +
+          'Changing a saved plan clears that decision, so an AI draft needs approving again, and a rejected ' +
+          "plan can't be changed.",
         example:
           'Saving scn-ssh-password-auth-check creates its plan, approved and ready to run. The AI draft ' +
           'scn-linux-basic-os-check is saved as a plan waiting for approval; if it\'s rejected ("Out of ' +
