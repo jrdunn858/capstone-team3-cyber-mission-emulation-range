@@ -140,7 +140,8 @@ Evaluation Framework's `PASS`, `FAIL` and `INTERRUPTED`. Results can be recorded
 is `running`, and recording a test case again replaces its result. `finish_run` marks any test case
 still `pending` as `not_run`. `record_metrics` can be called at any time, including after the run
 ends, and `RunResourceMonitor.summary()` (4.2) has the two values it takes; a stored peak only goes
-up. `record_cleanup` takes `verified` or `failed`, with `error` saying what was left behind.
+up. `record_cleanup` takes `verified`, or `failed` with a required `error` saying what was left
+behind.
 
 **When an operator kills a run**, the kill endpoint records it with `claim_kill` before tearing the
 environment down, and with `finish_run(..., "killed")` afterwards. While the kill is in progress,
@@ -152,8 +153,9 @@ the environment, destroy it.
 ## Writing a run's attacker events
 
 `GET /api/runs/{run_id}/events` reads the run's event log from a file, not the database. The
-Testing Center (4.4.3) writes it, and `backend/src/ocmer/services/event_log.py` defines where it
-is and how it's read:
+Testing Center (4.4.3) writes it with `AttackerEventRecorder`, which validates each event first (see
+[attacker_events.md](../attacker_events.md)), and `backend/src/ocmer/services/event_log.py` defines
+where it is and how it's read:
 
 - **Where:** `data/runs/<run_id>/events.jsonl`, from `event_log_path(run_id)`. It raises
   `ValueError` for an ID that breaks the range ID rule, so a bad ID can't reach another run's

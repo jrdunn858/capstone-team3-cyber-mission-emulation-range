@@ -15,6 +15,8 @@ from ocmer.api.schemas.scenarios import Scenario
 from ocmer.config import settings
 from ocmer.db.runs import create_run
 from ocmer.db.scenarios import save_scenario
+from ocmer.services.attacker_event_log import AttackerEventLog
+from ocmer.services.attacker_event_recorder import AttackerEventRecorder
 from ocmer.services.event_log import event_log_path
 
 
@@ -106,3 +108,15 @@ def test_an_unreachable_database_is_a_503(api_client):
 
     assert response.status_code == 503
     assert response.json() == {"detail": "The database is not reachable."}
+
+
+def test_events_from_the_attacker_event_recorder_are_returned(api_client, run_id):
+    recorder = AttackerEventRecorder(run_id, event_log=AttackerEventLog(run_id))
+    event = recorder.record_action(
+        "file_read", source="attacker_execution", test_case_id="tc-01", detail="Read a file."
+    )
+
+    response = api_client.get(f"/api/runs/{run_id}/events")
+
+    assert response.status_code == 200
+    assert [AttackerEvent.model_validate(item) for item in response.json()] == [event]
