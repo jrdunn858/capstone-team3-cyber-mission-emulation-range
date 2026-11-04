@@ -5,10 +5,11 @@
 //
 // Usage: <KillSwitchButton :run="run" />
 //
-// The request goes through the run detail store (killRun), which reloads the run afterwards. A
-// kill is accepted at once, but the run only becomes killed when the Testing Center has stopped
-// it, so until then the button shows "Kill requested…". If the request fails, the dialog stays
-// open with the API's message (5.4.3), and the run stays as it was.
+// The request goes through the run detail store (killRun), which reloads the run afterwards. The
+// backend answers once the run is killed, so the button usually disappears; if another kill
+// request is still stopping the run, the button shows "Kill requested…" until it has. If the
+// request fails, the dialog stays open with the API's message (5.4.3), and the run stays as it
+// was.
 import { computed, ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import Button from 'primevue/button'

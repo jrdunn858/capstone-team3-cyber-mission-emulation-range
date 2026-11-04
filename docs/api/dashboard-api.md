@@ -1,8 +1,9 @@
 # Dashboard API contract (task 5.1.1)
 
 Draft contract between the FastAPI backend and the Vue dashboard. The source of truth is
-`backend/src/ocmer/api/schemas/runs.py`; [`openapi.json`](openapi.json) is generated from it and
-covers only the dashboard endpoints below. Run the API and open <http://127.0.0.1:8000/docs> to
+`backend/src/ocmer/api/schemas/runs.py` for runs and `saved_scenarios.py` next to it for saving
+and approving scenarios (the scenario file itself is `scenarios.py`, from 2.1.1);
+[`openapi.json`](openapi.json) is generated from them and covers only the dashboard endpoints below. Run the API and open <http://127.0.0.1:8000/docs> to
 see every endpoint in the backend, including these, with example requests and responses.
 
 ## What a run is
@@ -33,14 +34,18 @@ environment was created), or `failed` with `cleanup_error` listing what remains.
 | Method | Path | Success | Errors | Implemented in |
 |---|---|---|---|---|
 | GET | `/api/runs` | 200 array of `RunSummary`, newest first | 503 | 5.2.1 |
-| GET | `/api/runs/{run_id}` | 200 `RunDetail` | 404 | 5.3.1 |
-| GET | `/api/runs/{run_id}/events` | 200 array of `AttackerEvent`, oldest first | 404 | 5.3.2 |
-| POST | `/api/runs/{run_id}/kill` | 202 `KillResponse` | 404, 409 if not pending or running, 422 | 5.4.1 |
+| GET | `/api/runs/{run_id}` | 200 `RunDetail` | 404, 503 | 5.3.1 |
+| GET | `/api/runs/{run_id}/events` | 200 array of `AttackerEvent`, oldest first | 404, 503 | 5.3.2 |
+| POST | `/api/runs/{run_id}/kill` | 202 `KillResponse` | 404, 409 if not pending or running, 422, 502, 503 | 5.4.1 |
+| POST | `/api/scenarios` | 201 `SavedScenario` | 409 if already saved, 422 `ScenarioInvalid`, 503 | 5.5.1 |
+| POST | `/api/scenarios/{scenario_id}/approve` | 200 `PlanDecision` | 404, 409 if rejected, 422, 503 | 5.5.1 |
+| POST | `/api/scenarios/{scenario_id}/reject` | 200 `PlanDecision` | 404, 409 if approved, 422, 503 | 5.5.1 |
+| POST | `/api/scenarios/validate` | 200 `Scenario` | 422 `ScenarioInvalid` | 2.2.1 |
 
-Until each task lands, the endpoint returns **501 Not Implemented**; `GET /api/runs` (5.2.1) is
-built. Errors use FastAPI's `{"detail": "..."}` shape. An endpoint that uses the database
-answers **503** with `{"detail": "The database is not reachable."}` when PostgreSQL can't be
-reached; the text never names the database host or user.
+Errors use FastAPI's `{"detail": "..."}` shape. An invalid scenario's 422 also lists each problem
+with its field (see [Saving scenarios and approving plans](#saving-scenarios-and-approving-plans)). An endpoint that uses the database answers **503**
+with `{"detail": "The database is not reachable."}` when PostgreSQL can't be reached; the text
+never names the database host or user.
 
 ## Decisions for review
 
@@ -71,7 +76,10 @@ example, because the run was killed) is `not_run`, and one that did not complete
 **Environment settings.** `RunDetail.environment_config` holds the configuration values the target
 template was started with for that run (1.1.6), as a flat string-to-string map. Two runs of the
 same template can differ here, which is what failure traceability (4.5) and run comparison (5.8)
-need to show which environment change broke a test.
+need to show which environment change broke a test. For now it holds the scenario's requested
+`environment_config`, copied onto the run when the run is created; once 4.5.1 captures the values
+the environment actually started with, it should write them to the same place (the run's
+`environment_settings_snapshot`), as text.
 *Josh (1.1.6): please confirm target configuration can be expressed as key-value pairs.*
 
 **IDs**: `run_id`, `scenario_id` and `test_case_id` are strings. `test_case_id` is the stable ID
@@ -91,15 +99,125 @@ memory use, in MB. Both are 0 or more.
 
 **Missing data is `null`, not `0`.** `peak_cpu_percent`, `peak_memory_mb` and `cleanup_status`
 are null when they were not recorded, so the dashboard can show "Not recorded".
-`killed_by`, `killed_at` and `kill_reason` are null unless the run was killed.
+`killed_by`, `killed_at` and `kill_reason` are null unless the run was killed or is being killed.
+The kill endpoint saves them before it tears the environment down, so a `pending` or `running`
+run has them for the few seconds a kill takes. If the environment can't be reached, they're
+cleared again.
 
-**Kill is asynchronous.** `POST .../kill` returns 202 with `killed_by`, `killed_at` and
-`kill_reason` as soon as the request is accepted. The run's status changes to `killed` once the Testing
-Center has stopped it (target: within 10 seconds); the dashboard polls the run detail.
-`requested_by` defaults to `operator` until the system has user accounts.
+**Killing a run.** `POST .../kill` answers once the run is killed: its environment is torn down,
+its status is `killed` with `killed_by`, `killed_at` (when the kill was requested) and
+`kill_reason`, test cases that hadn't run are `not_run`, and the cleanup fields hold the teardown
+result. That normally takes a few seconds, within 5.4.1's 10. A second request while the first
+is still tearing the run down gets 202 with the first request's record and the run's current
+status (`pending` or `running`), and doesn't tear it down again. A finished run gets 409. If the
+environment can't be reached (for example, Docker isn't running), nothing is recorded, the run
+stays active and the answer is **502**, so the operator can try again. `requested_by` defaults to
+`operator` until the system has user accounts, and spaces at either end of `reason` and
+`requested_by` are removed. The teardown is `tear_down_run` in
+`backend/src/ocmer/services/kill_switch.py`, which for now only calls `destroy`; the kill switch
+(1.5) replaces it with the full stop.
 
 **Attacker events** come from the run's JSON Lines log (4.4). Each event has `timestamp`,
-`run_id`, optional `test_case_id`, `action` and optional `detail`.
+`run_id`, optional `test_case_id`, `action` and optional `detail`. See
+[Writing a run's attacker events](#writing-a-runs-attacker-events) for the file.
+
+## Recording a run's results
+
+`GET /api/runs/{run_id}` reads everything from the run record in PostgreSQL. The Testing Center
+and the Evaluation Framework (Epic 4) save to it with these functions in
+`backend/src/ocmer/db/runs.py`, which take this contract's values:
+
+| When | Function | Shown in `RunDetail` as |
+|---|---|---|
+| The environment is up | `mark_run_started(conn, run_id)` | `status` `running`, `started_at` |
+| A test case finishes | `record_test_result(conn, run_id, test_case_id, result, actual_outcome=..., duration_seconds=...)` | `test_cases[]` |
+| Resource use is measured | `record_metrics(conn, run_id, peak_cpu_percent=..., peak_memory_mb=...)` | `peak_cpu_percent`, `peak_memory_mb` |
+| The run ends | `finish_run(conn, run_id, status, killed_by=..., kill_reason=...)` | `status`, `ended_at`, kill fields |
+| Teardown is checked | `record_cleanup(conn, run_id, status, error)` | `cleanup_status`, `cleanup_error` |
+
+A test case's `result` is `pass`, `fail`, `error` or `not_run`; `EVALUATION_RESULTS` converts the
+Evaluation Framework's `PASS`, `FAIL` and `INTERRUPTED`. Results can be recorded only while the run
+is `running`, and recording a test case again replaces its result. `finish_run` marks any test case
+still `pending` as `not_run`. `record_metrics` can be called at any time, including after the run
+ends, and `RunResourceMonitor.summary()` (4.2) has the two values it takes; a stored peak only goes
+up. `record_cleanup` takes `verified` or `failed`, with `error` saying what was left behind.
+
+**When an operator kills a run**, the kill endpoint records it with `claim_kill` before tearing the
+environment down, and with `finish_run(..., "killed")` afterwards. While the kill is in progress,
+`mark_run_started` and `finish_run` with any other status raise `InvalidRunTransition`, and once
+the run is killed, so do `record_test_result` and `finish_run`. The Testing Center should take
+that error to mean the run was killed: stop executing test cases, and if it was still creating
+the environment, destroy it.
+
+## Writing a run's attacker events
+
+`GET /api/runs/{run_id}/events` reads the run's event log from a file, not the database. The
+Testing Center (4.4.3) writes it, and `backend/src/ocmer/services/event_log.py` defines where it
+is and how it's read:
+
+- **Where:** `data/runs/<run_id>/events.jsonl`, from `event_log_path(run_id)`. It raises
+  `ValueError` for an ID that breaks the range ID rule, so a bad ID can't reach another run's
+  file. `data/` is git-ignored, and `run-backend.ps1` mounts it into the backend container.
+- **Format:** JSON Lines, one `AttackerEvent` per line, written with `event.model_dump_json()`,
+  each line ending in a newline. Add each event to the end of the file as it happens, with times
+  that include a time zone. The API sorts by `timestamp` and returns UTC, and events with the same
+  time stay in the order they were written.
+- **Reading while the run executes:** a line counts once its newline is written, so the dashboard
+  can read the file while it's being written. A line that isn't a valid event, has a time with no
+  time zone, or names a different `run_id` is skipped and logged, and the other events are still
+  returned.
+
+A run with no file yet returns `[]`, and an ID with no run record returns 404 even if a file
+exists. The `ocmer.execution_telemetry_logs` table from migration 0001 isn't used for attacker
+events.
+
+## Saving scenarios and approving plans
+
+Each scenario is saved as one test plan, so the API names a plan by its scenario's `scenario_id`,
+the same ID a run shows. The plan's `approval_status` (`ApprovalStatus`) says whether it can be
+run:
+
+- `approved`: it can be run. `POST /api/scenarios` saves a scenario a person wrote (the Scenario
+  Builder, 5.5.2) as approved, without a review, so its `decided_by` and `decided_at` are null.
+- `pending_approval`: an AI-drafted scenario waiting for a person to decide. The AI planner
+  handoff (2.5.2) saves drafts this way, with `save_scenario(..., approval_status="pending_approval")`
+  in `backend/src/ocmer/db/scenarios.py`.
+- `rejected`: it can never be run.
+
+`POST .../approve` and `.../reject` decide a plan that is waiting, and record who decided
+(`decided_by`, which defaults to `operator` and isn't verified until the system has user
+accounts), when (`decided_at`) and why (`reason`: required to reject, an optional note to
+approve). Spaces at either end of `decided_by` and `reason` are removed. A decision is final:
+asking for the same one again returns the first, unchanged, and asking for the other gets
+**409**. If two people decide at once, the second gets the first decision or a 409. Decisions are
+logged. Epic 3's approval workflow (3.4.1) may add states, such as sending a rejected draft back
+for review.
+
+**Only approved plans can be run.** `create_run` in `backend/src/ocmer/db/runs.py` raises
+`PlanNotApproved` for a plan that is waiting for approval or rejected, and saves nothing, so
+whatever starts runs (the Testing Center, or the CLI in 2.3.3) gets the same refusal.
+*Jacob (2.3.3) and Gaston (3.4.3): this is the check that refuses an unapproved scenario; please
+build on it rather than adding a second one.*
+
+**An invalid scenario** gets **422** with `ScenarioInvalid`, and nothing is saved:
+
+```json
+{
+  "detail": "Scenario validation failed (2 error(s)): target_template: Field required; test_cases[0].action: String should have at least 1 character",
+  "errors": [
+    {"path": "target_template", "message": "Field required", "type": "missing"},
+    {"path": "test_cases[0].action", "message": "String should have at least 1 character", "type": "string_too_short"}
+  ]
+}
+```
+
+`detail` is a string, as in every other error, so the dashboard shows it as the error message.
+`errors` has each problem with its field, for the Scenario Builder to show next to the field
+(5.5.2). The check is the shared scenario validator (2.2.1), and a `target_template` that isn't in
+the template catalog is `unknown_target_template`. `POST /api/scenarios/validate` answers the same
+way. A body that isn't JSON at all gets FastAPI's own 422, whose `detail` is a list, which the
+dashboard's client also shows. A scenario whose `scenario_id` is already saved gets **409**: a
+saved scenario can't be changed yet.
 
 ## Questions settled by the scenario schema
 
@@ -118,5 +236,6 @@ answered both, without changing this contract.
 
 ## Changing the contract
 
-1. Edit `backend/src/ocmer/api/schemas/runs.py` (and `run_examples.py` next to it if the example changes).
+1. Edit `backend/src/ocmer/api/schemas/runs.py` or `saved_scenarios.py` (and `run_examples.py` or
+   `scenario_examples.py` next to them if an example changes).
 2. Regenerate the schema and commit it: `cd backend && uv run python -m ocmer.api.openapi_export`

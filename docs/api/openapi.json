@@ -12,7 +12,7 @@
           "runs"
         ],
         "summary": "List runs",
-        "description": "Return a summary of every run, newest first.\n\nNewest means most recently created, so a run that has not started yet is at the top. Returns an\nempty list when no runs exist.",
+        "description": "Return a summary of every run, newest first (5.2.1).\n\nNewest means most recently created, so a run that has not started yet is at the top. Returns an\nempty list when no runs exist.",
         "operationId": "list_runs_api_runs_get",
         "responses": {
           "200": {
@@ -72,7 +72,7 @@
           "runs"
         ],
         "summary": "Get run detail",
-        "description": "Return one run with its measurements, cleanup result, kill record and test-case results.",
+        "description": "Return one run with its measurements, cleanup result, kill record and test-case results (5.3.1).",
         "operationId": "get_run_api_runs__run_id__get",
         "parameters": [
           {
@@ -177,7 +177,7 @@
           "runs"
         ],
         "summary": "List attacker events for a run",
-        "description": "Return the run's attacker events oldest first. Returns an empty list if the run has no log file.",
+        "description": "Return the run's attacker events oldest first (5.3.2). Returns an empty list if the run has no log file.\n\nEvents with the same timestamp are in the order they were logged.",
         "operationId": "list_run_events_api_runs__run_id__events_get",
         "parameters": [
           {
@@ -207,15 +207,15 @@
                     "timestamp": "2026-10-05T14:02:12Z",
                     "run_id": "run-20261005-0007",
                     "test_case_id": "tc-01",
-                    "action": "port_scan",
-                    "detail": "Scanned 10.10.0.5 ports 1-1024"
+                    "action": "network_connection",
+                    "detail": "Connected to 10.10.0.5 port 22"
                   },
                   {
                     "timestamp": "2026-10-05T14:02:40Z",
                     "run_id": "run-20261005-0007",
                     "test_case_id": "tc-02",
-                    "action": "ssh_login_attempt",
-                    "detail": "user=admin"
+                    "action": "credential_access",
+                    "detail": "Tried signing in as admin"
                   }
                 ]
               }
@@ -266,7 +266,7 @@
           "runs"
         ],
         "summary": "Kill an active run",
-        "description": "Ask the Testing Center to stop a pending or running run and record who stopped it and why.\n\nThe request is accepted immediately; poll the run detail until its status is killed.",
+        "description": "Stop a pending or running run, tear its environment down and record who stopped it and why (5.4.1).\n\nAnswers once the run is killed, normally within a few seconds. A second request while the first is\nstill stopping the run gets the first one's kill record and doesn't tear down again. If the\nenvironment can't be reached, the run stays active and the answer is 502.",
         "operationId": "kill_run_api_runs__run_id__kill_post",
         "parameters": [
           {
@@ -299,7 +299,7 @@
         },
         "responses": {
           "202": {
-            "description": "Kill accepted; the run stops within 10 seconds.",
+            "description": "The run is killed and its environment torn down.",
             "content": {
               "application/json": {
                 "schema": {
@@ -307,7 +307,7 @@
                 },
                 "example": {
                   "run_id": "run-20261005-0008",
-                  "status": "running",
+                  "status": "killed",
                   "killed_by": "operator",
                   "killed_at": "2026-10-05T14:11:00Z",
                   "kill_reason": "Target CPU pinned at 100%"
@@ -354,6 +354,413 @@
               }
             }
           },
+          "502": {
+            "description": "The run's environment couldn't be reached, so the run is still active.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "The run's environment couldn't be reached, so the run wasn't stopped. Check that Docker is running, then try again."
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scenarios/validate": {
+      "post": {
+        "tags": [
+          "scenarios"
+        ],
+        "summary": "Validate a scenario against the shared scenario schema",
+        "description": "Validate a scenario or AI-planner candidate scenario (task 2.2.1).\n\nReturns the validated scenario on success, or HTTP 422 listing each problem\nand its field (ScenarioInvalid) when the scenario violates the schema.",
+        "operationId": "validate_scenario_endpoint_api_scenarios_validate_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "title": "Payload",
+                "description": "Scenario JSON object to validate."
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Scenario"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The scenario isn't valid, so nothing was saved. Each problem is listed with its field.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScenarioInvalid"
+                },
+                "example": {
+                  "detail": "Scenario validation failed (2 error(s)): target_template: Field required; test_cases[0].action: String should have at least 1 character",
+                  "errors": [
+                    {
+                      "path": "target_template",
+                      "message": "Field required",
+                      "type": "missing"
+                    },
+                    {
+                      "path": "test_cases[0].action",
+                      "message": "String should have at least 1 character",
+                      "type": "string_too_short"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scenarios": {
+      "post": {
+        "tags": [
+          "scenarios"
+        ],
+        "summary": "Save a scenario",
+        "description": "Save a scenario a person wrote, so it can be run (5.5.1).\n\nThe scenario is checked with the shared validator first, so an invalid one is never saved and\ngets a 422 listing each problem and its field. A scenario saved here is approved. AI-drafted\nscenarios are saved waiting for approval by the AI planner handoff (2.5.2) instead.",
+        "operationId": "save_scenario_endpoint_api_scenarios_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Scenario",
+                "title": "Payload"
+              },
+              "examples": {
+                "scenario": {
+                  "value": {
+                    "scenario_format_version": "1.0",
+                    "scenario_id": "scn-ssh-password-auth-check",
+                    "scenario_name": "SSH password authentication configuration check",
+                    "target_template": "linux-basic",
+                    "vulnerability": {
+                      "id": "OCMER-SSH-001",
+                      "name": "SSH password authentication enabled",
+                      "version": "1.0"
+                    },
+                    "environment_config": {
+                      "os_version": "ubuntu-22.04",
+                      "ssh_password_auth": "yes"
+                    },
+                    "test_cases": [
+                      {
+                        "test_case_id": "tc-01",
+                        "action": "Read the SSH password-authentication setting from the target configuration.",
+                        "expected_outcome": "The setting is enabled."
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The scenario is saved and approved.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedScenario"
+                },
+                "example": {
+                  "scenario_id": "scn-ssh-password-auth-check",
+                  "scenario_name": "SSH password authentication configuration check",
+                  "approval_status": "approved"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A scenario with this scenario_id is already saved.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "detail": "Scenario 'scn-ssh-password-auth-check' is already saved"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The scenario isn't valid, so nothing was saved. Each problem is listed with its field.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScenarioInvalid"
+                },
+                "example": {
+                  "detail": "Scenario validation failed (2 error(s)): target_template: Field required; test_cases[0].action: String should have at least 1 character",
+                  "errors": [
+                    {
+                      "path": "target_template",
+                      "message": "Field required",
+                      "type": "missing"
+                    },
+                    {
+                      "path": "test_cases[0].action",
+                      "message": "String should have at least 1 character",
+                      "type": "string_too_short"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The database can't be reached.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "detail": "The database is not reachable."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scenarios/{scenario_id}/approve": {
+      "post": {
+        "tags": [
+          "scenarios"
+        ],
+        "summary": "Approve a scenario's plan",
+        "description": "Approve a scenario that is waiting for approval, so it can be run (5.5.1).\n\nRecords who approved it and when, with an optional note; the body can be left out. Approving it\nagain returns the first approval. A rejected scenario can't be approved (409).",
+        "operationId": "approve_scenario_api_scenarios__scenario_id__approve_post",
+        "parameters": [
+          {
+            "name": "scenario_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Scenario Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ApproveRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Request"
+              },
+              "examples": {
+                "approve": {
+                  "value": {
+                    "decided_by": "operator",
+                    "reason": "Test cases reviewed"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The scenario is approved, so it can be run.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanDecision"
+                },
+                "example": {
+                  "scenario_id": "scn-ai-draft-0001",
+                  "approval_status": "approved",
+                  "decided_by": "operator",
+                  "decided_at": "2026-11-01T15:04:05Z",
+                  "reason": "Test cases reviewed"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No saved scenario has this ID.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Scenario scn-unknown not found"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The scenario was rejected.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Scenario scn-ai-draft-0001 is rejected; only a scenario waiting for approval can be approved"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The database can't be reached.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "The database is not reachable."
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scenarios/{scenario_id}/reject": {
+      "post": {
+        "tags": [
+          "scenarios"
+        ],
+        "summary": "Reject a scenario's plan",
+        "description": "Reject a scenario that is waiting for approval, so it can never be run (5.5.1).\n\nRecords who rejected it, when and why; the reason is required. Rejecting it again returns the first\nrejection. An approved scenario can't be rejected (409).",
+        "operationId": "reject_scenario_api_scenarios__scenario_id__reject_post",
+        "parameters": [
+          {
+            "name": "scenario_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Scenario Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RejectRequest"
+              },
+              "examples": {
+                "reject": {
+                  "value": {
+                    "decided_by": "operator",
+                    "reason": "Test case tc-02 is out of scope"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The scenario is rejected, so it can never be run.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanDecision"
+                },
+                "example": {
+                  "scenario_id": "scn-ai-draft-0001",
+                  "approval_status": "rejected",
+                  "decided_by": "operator",
+                  "decided_at": "2026-11-01T15:04:05Z",
+                  "reason": "Test case tc-02 is out of scope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No saved scenario has this ID.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Scenario scn-unknown not found"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The scenario was approved.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Scenario scn-ai-draft-0001 is approved; only a scenario waiting for approval can be rejected"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The database can't be reached.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "The database is not reachable."
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -370,6 +777,44 @@
   },
   "components": {
     "schemas": {
+      "ApprovalStatus": {
+        "type": "string",
+        "enum": [
+          "pending_approval",
+          "approved",
+          "rejected"
+        ],
+        "title": "ApprovalStatus",
+        "description": "Whether a saved scenario can be run. Only an approved one can, and a decision is final."
+      },
+      "ApproveRequest": {
+        "properties": {
+          "decided_by": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Decided By",
+            "description": "Who is deciding, as typed. Not verified: there are no user accounts yet.",
+            "default": "operator"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason",
+            "description": "Optional note."
+          }
+        },
+        "type": "object",
+        "title": "ApproveRequest"
+      },
       "AttackerEvent": {
         "properties": {
           "timestamp": {
@@ -441,6 +886,33 @@
         "title": "ErrorResponse",
         "description": "Body of every 4xx error response, e.g. {\"detail\": \"Run run-unknown not found\"}."
       },
+      "FieldError": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Path",
+            "description": "The field, e.g. \"test_cases[0].action\", or \"<root>\" for the scenario as a whole."
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "description": "What's wrong with it."
+          },
+          "type": {
+            "type": "string",
+            "title": "Type",
+            "description": "The kind of problem, e.g. missing, string_too_short or unknown_target_template."
+          }
+        },
+        "type": "object",
+        "required": [
+          "path",
+          "message",
+          "type"
+        ],
+        "title": "FieldError",
+        "description": "One problem with a scenario, and the field it's in."
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -484,7 +956,7 @@
           },
           "status": {
             "$ref": "#/components/schemas/RunStatus",
-            "description": "Status when the request was accepted, usually running."
+            "description": "killed, or still pending or running when another kill request for the run is stopping it. The kill record is that request's."
           },
           "killed_by": {
             "type": "string",
@@ -509,7 +981,89 @@
           "kill_reason"
         ],
         "title": "KillResponse",
-        "description": "Kill accepted. The run's status changes to killed once the Testing Center has stopped it."
+        "description": "The run's kill record, once its environment has been torn down."
+      },
+      "PlanDecision": {
+        "properties": {
+          "scenario_id": {
+            "type": "string",
+            "title": "Scenario Id"
+          },
+          "approval_status": {
+            "$ref": "#/components/schemas/ApprovalStatus"
+          },
+          "decided_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decided By",
+            "description": "null for a scenario a person wrote and saved, which is approved without a review."
+          },
+          "decided_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decided At",
+            "description": "UTC time of the decision; null when decided_by is."
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason",
+            "description": "Why it was rejected, or the note left with an approval."
+          }
+        },
+        "type": "object",
+        "required": [
+          "scenario_id",
+          "approval_status",
+          "decided_by",
+          "decided_at",
+          "reason"
+        ],
+        "title": "PlanDecision",
+        "description": "A saved scenario's approval status, and who decided it, when and why."
+      },
+      "RejectRequest": {
+        "properties": {
+          "decided_by": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Decided By",
+            "description": "Who is deciding, as typed. Not verified: there are no user accounts yet.",
+            "default": "operator"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reason",
+            "description": "Why the plan is rejected."
+          }
+        },
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "title": "RejectRequest"
       },
       "RunDetail": {
         "properties": {
@@ -639,7 +1193,7 @@
               }
             ],
             "title": "Killed By",
-            "description": "Who used the kill switch; null unless the run was killed."
+            "description": "Who used the kill switch; null unless the run was killed or a kill is in progress."
           },
           "killed_at": {
             "anyOf": [
@@ -785,6 +1339,166 @@
         "title": "RunSummary",
         "description": "One run as shown in the runs list."
       },
+      "SavedScenario": {
+        "properties": {
+          "scenario_id": {
+            "type": "string",
+            "title": "Scenario Id"
+          },
+          "scenario_name": {
+            "type": "string",
+            "title": "Scenario Name"
+          },
+          "approval_status": {
+            "$ref": "#/components/schemas/ApprovalStatus",
+            "description": "approved, since a person wrote the scenario."
+          }
+        },
+        "type": "object",
+        "required": [
+          "scenario_id",
+          "scenario_name",
+          "approval_status"
+        ],
+        "title": "SavedScenario",
+        "description": "The scenario that was just saved."
+      },
+      "Scenario": {
+        "properties": {
+          "scenario_format_version": {
+            "type": "string",
+            "const": "1.0",
+            "title": "Scenario Format Version",
+            "description": "Version of this scenario file format."
+          },
+          "scenario_id": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+            "title": "Scenario Id",
+            "description": "Stable identifier for the scenario."
+          },
+          "scenario_name": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Scenario Name",
+            "description": "Human-readable scenario name."
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "target_template": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Target Template",
+            "description": "Target template ID from the environment-template catalog."
+          },
+          "vulnerability": {
+            "$ref": "#/components/schemas/Vulnerability"
+          },
+          "environment_config": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Environment Config",
+            "description": "String-to-string configuration values used to provision this scenario's target."
+          },
+          "test_cases": {
+            "items": {
+              "$ref": "#/components/schemas/TestCase"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Test Cases",
+            "description": "Test cases in execution order; each test_case_id must be unique."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "scenario_format_version",
+          "scenario_id",
+          "scenario_name",
+          "target_template",
+          "vulnerability",
+          "environment_config",
+          "test_cases"
+        ],
+        "title": "Scenario",
+        "description": "A scenario file. A scenario whose test cases share an ID is invalid."
+      },
+      "ScenarioInvalid": {
+        "properties": {
+          "detail": {
+            "type": "string",
+            "title": "Detail",
+            "description": "Every problem on one line, for showing as a single message."
+          },
+          "errors": {
+            "items": {
+              "$ref": "#/components/schemas/FieldError"
+            },
+            "type": "array",
+            "title": "Errors",
+            "description": "One entry per problem, for showing each next to its field."
+          }
+        },
+        "type": "object",
+        "required": [
+          "detail",
+          "errors"
+        ],
+        "title": "ScenarioInvalid",
+        "description": "Body of the 422 for a scenario that isn't valid. Nothing was saved."
+      },
+      "TestCase": {
+        "properties": {
+          "test_case_id": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+            "title": "Test Case Id",
+            "description": "Stable identifier, unique within the scenario. Epic 4 results reference the test case by this ID, so keep it unchanged when the test case is edited.",
+            "examples": [
+              "tc-01"
+            ]
+          },
+          "action": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Action",
+            "description": "What the test case does against the target."
+          },
+          "expected_outcome": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Expected Outcome",
+            "description": "The result that counts as a pass for this test case."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "test_case_id",
+          "action",
+          "expected_outcome"
+        ],
+        "title": "TestCase",
+        "description": "One action to perform against the target and the outcome expected from it."
+      },
       "TestCaseOutcome": {
         "type": "string",
         "enum": [
@@ -891,6 +1605,45 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "Vulnerability": {
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id",
+            "description": "Optional CVE or project-specific vulnerability identifier."
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Name"
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Version",
+            "description": "Version of the vulnerability definition or capability under test."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "version"
+        ],
+        "title": "Vulnerability",
+        "description": "The vulnerability the scenario tests. Only id is optional."
       }
     }
   }

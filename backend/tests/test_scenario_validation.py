@@ -10,9 +10,12 @@ from pydantic import ValidationError
 
 from ocmer.api.routes import ollama, scenarios
 from ocmer.api.schemas.scenarios import Scenario
+from ocmer.db.scenarios import UnknownTargetTemplate as DbUnknownTargetTemplate
 from ocmer.services.scenario_validation import (
     ScenarioValidationError,
+    UnknownTargetTemplate,
     check_scenario,
+    load_scenario_file,
     validate_candidate_scenario,
     validate_scenario,
     validate_scenario_file,
@@ -88,8 +91,40 @@ def test_unknown_field_is_invalid(example_data):
     data["test_cases"][0]["expected_outcom"] = "typo"
     with pytest.raises(ValidationError):
         Scenario.model_validate(data)
-    with pytest.raises(ScenarioValidationError):
+    with pytest.raises(ScenarioValidationError) as exc_info:
         validate_scenario(data)
+    assert any(issue.path == "test_cases[0].expected_outcom" for issue in exc_info.value.errors)
+
+    top_level_extra = copy.deepcopy(example_data)
+    top_level_extra["unknown_top_field"] = "unexpected"
+    with pytest.raises(ScenarioValidationError) as top_exc:
+        validate_scenario(top_level_extra)
+    assert any(issue.path == "unknown_top_field" for issue in top_exc.value.errors)
+
+    vuln_extra = copy.deepcopy(example_data)
+    vuln_extra["vulnerability"]["severity"] = "high"
+    with pytest.raises(ScenarioValidationError) as vuln_exc:
+        validate_scenario(vuln_extra)
+    assert any(issue.path == "vulnerability.severity" for issue in vuln_exc.value.errors)
+
+
+def test_unknown_target_template_is_rejected(example_data):
+    assert UnknownTargetTemplate is DbUnknownTargetTemplate
+    data = copy.deepcopy(example_data)
+    data["target_template"] = "windows-unlisted-target"
+    with pytest.raises(UnknownTargetTemplate) as exc_info:
+        validate_scenario(data)
+
+    assert exc_info.value.errors[0].path == "target_template"
+    assert exc_info.value.errors[0].error_type == "unknown_target_template"
+
+    result = check_scenario(data)
+    assert result.valid is False
+    assert any(issue.path == "target_template" for issue in result.errors)
+
+    invalid_example = DATA_DIR / "examples" / "invalid" / "unknown-target-template.json"
+    with pytest.raises(UnknownTargetTemplate):
+        validate_scenario_file(invalid_example)
 
 
 def test_json_schema_file_lists_the_same_required_fields():
@@ -145,10 +180,11 @@ def test_api_validate_and_plan_scenario_endpoints(example_data):
 
     bad = copy.deepcopy(example_data)
     bad["scenario_format_version"] = "2.0"
-    with pytest.raises(HTTPException) as exc_info:
+    # The app answers this error with a 422 listing each problem and its field (ScenarioInvalid in
+    # ocmer.api.app; see tests/test_scenarios_api.py).
+    with pytest.raises(ScenarioValidationError) as exc_info:
         scenarios.validate_scenario_endpoint(bad)
-    assert exc_info.value.status_code == 422
-    assert exc_info.value.detail["valid"] is False
+    assert [issue.path for issue in exc_info.value.errors] == ["scenario_format_version"]
 
     # AI planner endpoint uses the same validator on Ollama's candidate scenario.
     plan_ok = ollama.validate_generated_candidate_scenario("test-model", json.dumps(example_data))
@@ -180,6 +216,56 @@ def test_cli_validator_script(example_data, tmp_path, capsys):
     err = capsys.readouterr().err
     assert "Duplicate test_case_id: tc-01" in err
 
+
+def test_cli_load_scenario_command_confirms_valid_and_rejects_invalid(
+    example_data, tmp_path, capsys, monkeypatch
+):
+    import io
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from scripts.load_scenario import main as load_main
+
+    # Loading a valid scenario file confirms it is loaded and exits with 0.
+    assert load_scenario_file(EXAMPLE_PATH) == validate_scenario_file(EXAMPLE_PATH)
+    assert load_main([str(EXAMPLE_PATH)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["loaded"] is True
+    assert out["valid"] is True
+    assert out["status"] == "loaded"
+    assert out["scenario_id"] == example_data["scenario_id"]
+    assert out["scenario_name"] == example_data["scenario_name"]
+    assert "loaded and validated successfully" in out["message"]
+
+    # Every valid example file in data/examples/valid loads cleanly with exit code 0.
+    valid_dir = DATA_DIR / "examples" / "valid"
+    for valid_file in sorted(valid_dir.glob("*.json")):
+        assert load_main([str(valid_file)]) == 0
+        valid_out = json.loads(capsys.readouterr().out)
+        assert valid_out["loaded"] is True
+        assert valid_out["valid"] is True
+
+    # Loading valid JSON from stdin ('-') also confirms it is loaded.
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(example_data)))
+    assert load_main(["-"]) == 0
+    stdin_out = json.loads(capsys.readouterr().out)
+    assert stdin_out["loaded"] is True
+    assert stdin_out["scenario_id"] == example_data["scenario_id"]
+
+    # Every invalid example file in data/examples/invalid prints the validation error and exits non-zero.
+    invalid_dir = DATA_DIR / "examples" / "invalid"
+    for invalid_file in sorted(invalid_dir.glob("*.json")):
+        exit_code = load_main([str(invalid_file)])
+        captured = capsys.readouterr()
+        assert exit_code != 0
+        assert captured.out == ""
+        assert "error: Scenario validation failed" in captured.err
+
+    # A missing file prints a file validation error and exits with non-zero code.
+    missing_path = tmp_path / "does-not-exist.scenario.json"
+    assert load_main([str(missing_path)]) == 1
+    missing_err = capsys.readouterr().err
+    assert "Could not read scenario file" in missing_err
 
 
 def test_invalid_scenario_does_not_start_a_run(example_data):

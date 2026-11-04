@@ -7,6 +7,7 @@ A scenario file maps onto the spec's tables like this:
   each test case      -> a test_cases row, linked to the plan through test_plan_cases,
                          which also keeps the stable ID like "tc-01" and the order
 
+The plan's approval_status says whether it can be run (ocmer.db.approvals, 5.5.1).
 When a scenario with the same scenario_id or scenario_name already exists, saving
 updates the existing plan, configuration and test cases in place rather than
 duplicating them (2.4.3).
@@ -20,17 +21,16 @@ from pathlib import Path
 import psycopg
 
 from ocmer.api.schemas.scenarios import Scenario
-from ocmer.services.scenario_validation import validate_scenario
-
-
-class UnknownTargetTemplate(LookupError):
-    """The scenario names a target template that isn't in target_templates."""
+from ocmer.services.scenario_validation import UnknownTargetTemplate, validate_scenario
 
 
 class ScenarioAlreadyExists(ValueError):
     """A test plan with this scenario_id is already saved."""
 
 
+# A scenario is saved ready to run, or waiting for a person to approve it. Only
+# ocmer.db.approvals.decide_plan rejects one, since a rejection records who and why.
+SAVED_APPROVAL_STATUSES = frozenset({"approved", "pending_approval"})
 def _remove_plan_test_cases(conn: psycopg.Connection, plan_id: Any) -> None:
     """Delete a plan's test_plan_cases links and their underlying test_cases rows."""
     # Delete the plan's links first and use the returned IDs to remove the test_cases rows.
@@ -51,17 +51,28 @@ def _remove_plan_test_cases(conn: psycopg.Connection, plan_id: Any) -> None:
 def save_scenario(
     conn: psycopg.Connection,
     scenario: Scenario | Mapping[str, Any] | str | bytes | Path,
+    *,
+    approval_status: str = "approved",
 ) -> str:
     """Insert or update the scenario and return its plan_id (2.4.3).
 
     The scenario is validated through the shared scenario validator (2.2.1)
     before anything touches the database. Everything happens in one transaction,
+    so if validation or any insert fails, nothing is saved.
+
+    A scenario a person wrote is saved approved, so it can be run. Save an
+    AI-drafted one with approval_status="pending_approval" (2.5.2): it can't be
+    run until someone approves it (5.5.1).
     so if validation or any database write fails, nothing is saved.
 
     When a scenario with the same ``scenario_id`` or ``scenario_name`` already
     exists in ``ocmer.test_plans``, its plan row, environment configuration and
     test cases are updated in place instead of creating duplicates.
     """
+    if approval_status not in SAVED_APPROVAL_STATUSES:
+        raise ValueError(
+            f"approval_status must be one of {sorted(SAVED_APPROVAL_STATUSES)}, not {approval_status!r}"
+        )
     scenario = validate_scenario(scenario)
     with conn.transaction():
         row = conn.execute(
@@ -156,9 +167,10 @@ def save_scenario(
                 """
                 INSERT INTO ocmer.test_plans (
                     scenario_key, config_id, title, description, scenario_format_version,
-                    vulnerability_id, vulnerability_code, vulnerability_name, vulnerability_version
+                    vulnerability_id, vulnerability_code, vulnerability_name, vulnerability_version,
+                    approval_status
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 RETURNING plan_id
                 """,
                 (
@@ -171,6 +183,7 @@ def save_scenario(
                     vuln.id,
                     vuln.name,
                     vuln.version,
+                    approval_status,
                 ),
             ).fetchone()[0]
 

@@ -9,11 +9,16 @@ import pytest
 
 from ocmer.api.schemas.scenarios import Scenario
 from ocmer.db.runs import (
+    EVALUATION_RESULTS,
     InvalidRunTransition,
     RunNotFound,
+    UnknownTestCase,
     create_run,
     finish_run,
     mark_run_started,
+    record_cleanup,
+    record_metrics,
+    record_test_result,
 )
 from ocmer.db.scenarios import save_scenario
 
@@ -195,3 +200,108 @@ def test_a_run_finished_before_it_started_has_no_pending_test_cases(conn, plan_i
     finish_run(conn, run.run_key, "error")  # e.g. the environment never came up
 
     assert {row[5] for row in result_rows(conn, run.execution_id)} == {"not_run"}
+
+
+def test_a_running_run_records_how_each_test_case_turned_out(conn, plan_id):
+    run = create_run(conn, plan_id, run_key="run-0001")
+    mark_run_started(conn, run.run_key)
+
+    record_test_result(
+        conn, run.run_key, "tc-02", "fail", actual_outcome="Connection refused.", duration_seconds=30.5
+    )
+
+    assert [row[4:] for row in result_rows(conn, run.execution_id)] == [
+        (None, "pending", None),
+        ("Connection refused.", "fail", 30.5),
+    ]
+
+
+def test_recording_a_test_case_again_replaces_its_result(conn, plan_id):
+    run = create_run(conn, plan_id, run_key="run-0001")
+    mark_run_started(conn, run.run_key)
+    record_test_result(conn, run.run_key, "tc-01", EVALUATION_RESULTS["INTERRUPTED"])
+
+    record_test_result(conn, run.run_key, "tc-01", "pass", actual_outcome="The setting is enabled.")  # a retry
+
+    assert result_rows(conn, run.execution_id)[0][4:6] == ("The setting is enabled.", "pass")
+
+
+def test_test_case_results_can_only_change_while_the_run_is_running(conn, plan_id):
+    create_run(conn, plan_id, run_key="run-0001")
+    with pytest.raises(InvalidRunTransition):
+        record_test_result(conn, "run-0001", "tc-01", "pass")  # not started yet
+
+    mark_run_started(conn, "run-0001")
+    finish_run(conn, "run-0001", "failed")
+    with pytest.raises(InvalidRunTransition):
+        record_test_result(conn, "run-0001", "tc-01", "pass")  # already finished
+
+
+def test_a_result_needs_a_real_run_test_case_and_result(conn, plan_id):
+    with pytest.raises(RunNotFound):
+        record_test_result(conn, "run-unknown", "tc-01", "pass")
+
+    create_run(conn, plan_id, run_key="run-0001")
+    mark_run_started(conn, "run-0001")
+    with pytest.raises(UnknownTestCase):
+        record_test_result(conn, "run-0001", "tc-99", "pass")
+    for result in ("pending", "PASS"):  # pending is only for test cases that haven't run yet
+        with pytest.raises(ValueError):
+            record_test_result(conn, "run-0001", "tc-01", result)
+
+
+def peaks(conn, run_key):
+    return conn.execute(
+        "SELECT peak_cpu_percent, peak_memory_mb FROM ocmer.scenario_executions WHERE run_key = %s", (run_key,)
+    ).fetchone()
+
+
+def test_peak_measurements_only_go_up(conn, plan_id):
+    create_run(conn, plan_id, run_key="run-0001")
+
+    record_metrics(conn, "run-0001", peak_cpu_percent=150.0, peak_memory_mb=400.0)
+    record_metrics(conn, "run-0001", peak_cpu_percent=90.0)  # lower, and memory wasn't measured
+    record_metrics(conn, "run-0001", peak_memory_mb=512.0)
+
+    assert peaks(conn, "run-0001") == (150, 512)
+
+
+def test_measurements_must_be_zero_or_more_for_a_real_run(conn, plan_id):
+    create_run(conn, plan_id, run_key="run-0001")
+    for bad in (-1, float("nan")):
+        with pytest.raises(ValueError):
+            record_metrics(conn, "run-0001", peak_cpu_percent=bad)
+        with pytest.raises(ValueError):
+            record_metrics(conn, "run-0001", peak_memory_mb=bad)
+    with pytest.raises(RunNotFound):
+        record_metrics(conn, "run-unknown", peak_cpu_percent=10)
+
+    assert peaks(conn, "run-0001") == (None, None)
+
+
+def cleanup(conn, run_key):
+    return conn.execute(
+        "SELECT cleanup_status, cleanup_error FROM ocmer.scenario_executions WHERE run_key = %s", (run_key,)
+    ).fetchone()
+
+
+def test_a_cleanup_result_can_be_recorded_and_replaced(conn, plan_id):
+    create_run(conn, plan_id, run_key="run-0001")
+
+    record_cleanup(conn, "run-0001", "failed", "Network ocmer-run-0001-network was still present")
+    assert cleanup(conn, "run-0001") == ("failed", "Network ocmer-run-0001-network was still present")
+
+    record_cleanup(conn, "run-0001", "verified")  # a retried teardown worked
+    assert cleanup(conn, "run-0001") == ("verified", None)
+
+
+def test_only_real_cleanup_results_are_allowed(conn, plan_id):
+    create_run(conn, plan_id, run_key="run-0001")
+    with pytest.raises(ValueError):
+        record_cleanup(conn, "run-0001", "ok")
+    with pytest.raises(ValueError):
+        record_cleanup(conn, "run-0001", "verified", "something was left behind")
+    with pytest.raises(RunNotFound):
+        record_cleanup(conn, "run-unknown", "verified")
+
+    assert cleanup(conn, "run-0001") == (None, None)

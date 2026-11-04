@@ -155,3 +155,43 @@ def test_database_rejects_duplicate_test_case_key_in_one_plan(conn, example_data
         (plan_id, extra_case),
         errors.UniqueViolation,
     )
+
+
+def test_cli_load_scenario_saves_valid_file_and_rejects_invalid_file(
+    conn, example_data, tmp_path, capsys
+):
+    import json
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from scripts.load_scenario import main as load_main
+
+    valid_path = tmp_path / "valid.scenario.json"
+    valid_path.write_text(json.dumps(example_data), encoding="utf-8")
+
+    assert load_main([str(valid_path)], conn=conn) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["loaded"] is True
+    assert out["saved"] is True
+    assert out["plan_id"]
+    assert load_scenario(conn, example_data["scenario_id"]) == Scenario.model_validate(example_data)
+
+    # Loading the same valid scenario file a second time still confirms it is loaded.
+    assert load_main([str(valid_path)], conn=conn) == 0
+    repeat_out = json.loads(capsys.readouterr().out)
+    assert repeat_out["loaded"] is True
+    assert repeat_out["plan_id"] == out["plan_id"]
+
+    # Loading an invalid scenario file shows the validation error, exits non-zero, and writes nothing new.
+    invalid_path = tmp_path / "invalid.scenario.json"
+    bad = copy.deepcopy(example_data)
+    bad["scenario_id"] = "scn-invalid-cli"
+    del bad["vulnerability"]
+    invalid_path.write_text(json.dumps(bad), encoding="utf-8")
+
+    assert load_main([str(invalid_path)], conn=conn) == 1
+    err = capsys.readouterr().err
+    assert "vulnerability" in err
+    assert load_scenario(conn, "scn-invalid-cli") is None
+
