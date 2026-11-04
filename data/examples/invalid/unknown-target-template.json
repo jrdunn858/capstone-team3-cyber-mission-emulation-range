@@ -1,0 +1,19 @@
+{
+  "scenario_format_version": "1.0",
+  "scenario_id": "scn-unknown-template",
+  "scenario_name": "Scenario naming a target template not in the Epic 1 catalog",
+  "target_template": "windows-unlisted-target",
+  "vulnerability": {
+    "name": "Unknown target template check",
+    "version": "1.0"
+  },
+  "environment_config": {},
+  "test_cases": [
+    {
+      "test_case_id": "tc-01",
+      "action": "Check target configuration.",
+      "expected_outcome": "Configuration matches."
+    }
+  ]
+}
+

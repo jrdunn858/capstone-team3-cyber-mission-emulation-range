@@ -1,0 +1,70 @@
+"""Example requests and responses for the scenario endpoints (5.5.1), shown in /docs."""
+
+SCENARIO = {
+    "scenario_format_version": "1.0",
+    "scenario_id": "scn-ssh-password-auth-check",
+    "scenario_name": "SSH password authentication configuration check",
+    "target_template": "linux-basic",
+    "vulnerability": {"id": "OCMER-SSH-001", "name": "SSH password authentication enabled", "version": "1.0"},
+    "environment_config": {"os_version": "ubuntu-22.04", "ssh_password_auth": "yes"},
+    "test_cases": [
+        {
+            "test_case_id": "tc-01",
+            "action": "Read the SSH password-authentication setting from the target configuration.",
+            "expected_outcome": "The setting is enabled.",
+        }
+    ],
+}
+
+SAVED_SCENARIO = {
+    "scenario_id": "scn-ssh-password-auth-check",
+    "scenario_name": "SSH password authentication configuration check",
+    "approval_status": "approved",
+}
+
+SCENARIO_INVALID = {
+    "detail": (
+        "Scenario validation failed (2 error(s)): target_template: Field required; "
+        "test_cases[0].action: String should have at least 1 character"
+    ),
+    "errors": [
+        {"path": "target_template", "message": "Field required", "type": "missing"},
+        {
+            "path": "test_cases[0].action",
+            "message": "String should have at least 1 character",
+            "type": "string_too_short",
+        },
+    ],
+}
+
+SCENARIO_EXISTS = {"detail": "Scenario 'scn-ssh-password-auth-check' is already saved"}
+
+SCENARIO_NOT_FOUND = {"detail": "Scenario scn-unknown not found"}
+
+APPROVE_REQUEST = {"decided_by": "operator", "reason": "Test cases reviewed"}
+
+REJECT_REQUEST = {"decided_by": "operator", "reason": "Test case tc-02 is out of scope"}
+
+PLAN_APPROVED = {
+    "scenario_id": "scn-ai-draft-0001",
+    "approval_status": "approved",
+    "decided_by": "operator",
+    "decided_at": "2026-11-01T15:04:05Z",
+    "reason": "Test cases reviewed",
+}
+
+PLAN_REJECTED = {
+    "scenario_id": "scn-ai-draft-0001",
+    "approval_status": "rejected",
+    "decided_by": "operator",
+    "decided_at": "2026-11-01T15:04:05Z",
+    "reason": "Test case tc-02 is out of scope",
+}
+
+ALREADY_REJECTED = {
+    "detail": "Scenario scn-ai-draft-0001 is rejected; only a scenario waiting for approval can be approved"
+}
+
+ALREADY_APPROVED = {
+    "detail": "Scenario scn-ai-draft-0001 is approved; only a scenario waiting for approval can be rejected"
+}

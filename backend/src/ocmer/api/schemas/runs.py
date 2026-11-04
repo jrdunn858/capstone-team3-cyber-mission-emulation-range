@@ -34,7 +34,7 @@ how the same test behaved in different environments or at different times.
 from datetime import datetime
 from enum import StrEnum
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class RunStatus(StrEnum):
@@ -130,7 +130,9 @@ class RunDetail(RunSummary):
     cleanup_error: str | None = Field(
         description="When cleanup failed, what was left behind or why verification failed."
     )
-    killed_by: str | None = Field(description="Who used the kill switch; null unless the run was killed.")
+    killed_by: str | None = Field(
+        description="Who used the kill switch; null unless the run was killed or a kill is in progress."
+    )
     killed_at: datetime | None
     kill_reason: str | None
     test_cases: list[TestCaseResult] = Field(
@@ -149,15 +151,23 @@ class AttackerEvent(BaseModel):
 
 
 class KillRequest(BaseModel):
+    # Spaces at either end are removed first, so a reason of only spaces is rejected.
+    model_config = ConfigDict(str_strip_whitespace=True)
+
     reason: str = Field(min_length=1, max_length=500)
     requested_by: str = Field(default="operator", min_length=1, max_length=100)
 
 
 class KillResponse(BaseModel):
-    """Kill accepted. The run's status changes to killed once the Testing Center has stopped it."""
+    """The run's kill record, once its environment has been torn down."""
 
     run_id: str
-    status: RunStatus = Field(description="Status when the request was accepted, usually running.")
+    status: RunStatus = Field(
+        description=(
+            "killed, or still pending or running when another kill request for the run is stopping it. "
+            "The kill record is that request's."
+        )
+    )
     killed_by: str
     killed_at: datetime
     kill_reason: str

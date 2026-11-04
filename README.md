@@ -177,8 +177,21 @@ docker exec ocmer-backend docker-entrypoint.sh python /repo/backend/scripts/seed
 ```
 
 Running it again replaces the sample runs (their IDs start with `run-demo-`) and leaves other runs
-alone. They have no measurements or events yet. In Git Bash, start the command with
-`MSYS_NO_PATHCONV=1`, or Git Bash turns `/repo/...` into a Windows path and the script isn't found.
+alone. They have test case results, measurements, cleanup results and attacker events.
+The script also saves `scn-demo-draft`, a scenario waiting for approval as an AI draft would be.
+Approve or reject it at <http://127.0.0.1:8000/docs> with `POST /api/scenarios/{scenario_id}/approve`
+or `/reject`; running the script again puts it back to waiting.
+In Git Bash, start the command with `MSYS_NO_PATHCONV=1`, or Git Bash turns `/repo/...` into a
+Windows path and the script isn't found.
+
+The sample runs have no environments, so killing one has nothing to tear down. To try the kill
+switch on a real one, create and start an environment for the running sample run, then kill
+`run-demo-0005` from its page in the dashboard:
+
+```powershell
+docker exec ocmer-backend docker-entrypoint.sh python /repo/backend/scripts/create_range.py run-demo-0005
+docker exec ocmer-backend docker-entrypoint.sh python /repo/backend/scripts/start_range.py run-demo-0005
+```
 
 #### Without the script
 
