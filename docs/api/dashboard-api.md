@@ -109,11 +109,14 @@ its status is `killed` with `killed_by`, `killed_at` (when the kill was requeste
 `kill_reason`, test cases that hadn't run are `not_run`, and the cleanup fields hold the teardown
 result. That normally takes a few seconds, within 5.4.1's 10. A second request while the first
 is still tearing the run down gets 202 with the first request's record and the run's current
-status (`pending` or `running`), and doesn't tear it down again. A finished run gets 409. If the
-environment can't be reached (for example, Docker isn't running), nothing is recorded, the run
-stays active and the answer is **502**, so the operator can try again. `requested_by` defaults to
-`operator` until the system has user accounts, and spaces at either end of `reason` and
-`requested_by` are removed. The teardown is `tear_down_run` in
+status (`pending` or `running`), and doesn't tear it down again. A kill claimed more than a minute
+ago is from a request that never finished, so a new request takes it over. If both then finish,
+both get 202 with the saved record (the newer request's), and the run keeps the cleanup result of
+whichever finished last. A finished run gets 409. If the environment can't be reached (for
+example, Docker isn't running or has stopped responding), nothing is recorded, the run stays
+active and the answer is **502**, within a minute, so the operator can try again. `requested_by`
+defaults to `operator` until the system has user accounts, and spaces at either end of `reason`
+and `requested_by` are removed. The teardown is `tear_down_run` in
 `backend/src/ocmer/services/kill_switch.py`, which for now only calls `destroy`; the kill switch
 (1.5) replaces it with the full stop.
 
@@ -144,7 +147,7 @@ up. `record_cleanup` takes `verified`, or `failed` with a required `error` sayin
 behind.
 
 **When an operator kills a run**, the kill endpoint records it with `claim_kill` before tearing the
-environment down, and with `finish_run(..., "killed")` afterwards. While the kill is in progress,
+environment down, and with `finish_kill` afterwards. While the kill is in progress,
 `mark_run_started` and `finish_run` with any other status raise `InvalidRunTransition`, and once
 the run is killed, so do `record_test_result` and `finish_run`. The Testing Center should take
 that error to mean the run was killed: stop executing test cases, and if it was still creating

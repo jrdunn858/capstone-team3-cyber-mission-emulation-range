@@ -22,7 +22,7 @@ from ocmer.api.schemas.runs import (
     RunSummary,
 )
 from ocmer.db.run_queries import get_run_detail, list_run_summaries, run_exists
-from ocmer.db.runs import InvalidRunTransition, RunNotFound, claim_kill, finish_run, record_cleanup, release_kill
+from ocmer.db.runs import InvalidRunTransition, KillClaim, RunNotFound, claim_kill, finish_kill, release_kill
 from ocmer.services.event_log import read_events
 from ocmer.services.kill_switch import Cleanup, TeardownUnavailable
 
@@ -93,6 +93,21 @@ def list_run_events(run_id: str, conn: Annotated[psycopg.Connection, Depends(get
     return read_events(run_id)
 
 
+def _tear_down(
+    conn: psycopg.Connection, run_id: str, claim: KillClaim, tear_down: Callable[[str], Cleanup]
+) -> Cleanup:
+    """Stop the run's environment. If that fails, the run isn't recorded as killed, so it can be killed again."""
+    try:
+        return tear_down(run_id)
+    except Exception as error:
+        release_kill(conn, run_id, claim)
+        if not isinstance(error, TeardownUnavailable):
+            raise
+        logger.error("Kill of run %s failed, the run is still active: %s", run_id, error)
+        detail = run_examples.KILL_UNAVAILABLE["detail"]
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, detail=detail) from None
+
+
 @router.post(
     "/{run_id}/kill",
     response_model=KillResponse,
@@ -119,40 +134,26 @@ def kill_run(
 
     Answers once the run is killed, normally within a few seconds. A second request while the first is
     still stopping the run gets the first one's kill record and doesn't tear down again. If the
-    environment can't be reached, the run stays active and the answer is 502.
+    environment can't be reached, the run stays active and the answer is 502, within a minute.
     """
     try:
-        claim = claim_kill(conn, run_id, request.requested_by, request.reason)
+        record = claim_kill(conn, run_id, request.requested_by, request.reason)
+        if record.claimed:
+            cleanup = _tear_down(conn, run_id, record, tear_down)
+            record = finish_kill(conn, run_id, record, cleanup.status, cleanup.error)
+            logger.info(
+                "Run %s killed by %s (%s); cleanup %s %s",
+                run_id, record.killed_by, record.kill_reason, cleanup.status, cleanup.error or "",
+            )
     except RunNotFound:
         raise _run_not_found(run_id) from None
     except InvalidRunTransition as error:
         raise HTTPException(status.HTTP_409_CONFLICT, detail=str(error)) from None
 
-    run_status = claim.status
-    if claim.claimed:
-        try:
-            cleanup = tear_down(run_id)
-        except Exception as error:
-            # The run isn't recorded as killed, so it stays active and can be killed again.
-            release_kill(conn, run_id, claim)
-            if not isinstance(error, TeardownUnavailable):
-                raise
-            logger.error("Kill of run %s failed, the run is still active: %s", run_id, error)
-            detail = run_examples.KILL_UNAVAILABLE["detail"]
-            raise HTTPException(status.HTTP_502_BAD_GATEWAY, detail=detail) from None
-        with conn.transaction():
-            finish_run(conn, run_id, "killed", killed_by=claim.killed_by, kill_reason=claim.kill_reason)
-            record_cleanup(conn, run_id, cleanup.status, cleanup.error)
-        run_status = "killed"
-        logger.info(
-            "Run %s killed by %s (%s); cleanup %s %s",
-            run_id, claim.killed_by, claim.kill_reason, cleanup.status, cleanup.error or "",
-        )
-
     return KillResponse(
         run_id=run_id,
-        status=run_status,
-        killed_by=claim.killed_by,
-        killed_at=claim.killed_at.astimezone(UTC),
-        kill_reason=claim.kill_reason,
+        status=record.status,
+        killed_by=record.killed_by,
+        killed_at=record.killed_at.astimezone(UTC),
+        kill_reason=record.kill_reason,
     )
