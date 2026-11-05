@@ -123,12 +123,12 @@ export const STEPS: LifecycleStep[] = [
         {
           title: 'Run pipeline: start the environment, finish the run and clean up',
           jira: 'SCRUM-245',
-          detail: '1.9.1, Epic 1, not scheduled',
+          detail: '5.14.1, Epic 5, Sprint 4',
         },
         {
           title: "Targets worth testing: real services and the scenario's settings",
           jira: 'SCRUM-254 to SCRUM-257',
-          detail: '1.10.1 to 1.10.4, Epic 1, not scheduled',
+          detail: '1.10.1 to 1.10.4, Epic 1, Sprints 4 and 5',
         },
         { title: 'Kata container isolation', jira: 'SCRUM-64', detail: '1.7, Epic 1, Sprint 4' },
         { title: 'Other kinds of environment', jira: 'SCRUM-65', detail: '1.8, Epic 1, Sprint 5' },
@@ -147,9 +147,9 @@ export const STEPS: LifecycleStep[] = [
         {
           title: 'Run the test cases and record attacker events',
           jira: 'SCRUM-246',
-          detail: '1.9.2, Epic 1, not scheduled',
+          detail: '2.6.3, Epic 2, Sprint 4',
         },
-        { title: "Save the run's measurements", jira: 'SCRUM-247', detail: '1.9.3, Epic 1, not scheduled' },
+        { title: "Save the run's measurements", jira: 'SCRUM-247', detail: '5.14.2, Epic 5, Sprint 4' },
         { title: 'Refresh an active run every 2 seconds', jira: 'SCRUM-52', detail: '5.7.1, Epic 5, not scheduled' },
         { title: 'Centralized telemetry', jira: 'SCRUM-150', detail: '4.6, Epic 4, Sprint 4' },
       ],
@@ -166,7 +166,7 @@ export const STEPS: LifecycleStep[] = [
         "Available now: the Runs list, and each run's page with its results, measurements, " +
         'cleanup check, events and kill record.',
       remaining: [
-        { title: 'Save each test case result to the run', jira: 'SCRUM-246', detail: '1.9.2, Epic 1, not scheduled' },
+        { title: 'Save each test case result to the run', jira: 'SCRUM-246', detail: '2.6.3, Epic 2, Sprint 4' },
         {
           title: 'Trace a failure to its environment settings',
           jira: 'SCRUM-146 to SCRUM-149',
@@ -176,7 +176,7 @@ export const STEPS: LifecycleStep[] = [
         {
           title: 'AI summary and evaluation of results',
           jira: 'SCRUM-169, SCRUM-170',
-          detail: '3.5, 3.6, Epic 3, not scheduled',
+          detail: '3.5 in Sprints 4.5 and 5, 3.6 not scheduled, Epic 3',
         },
       ],
     },
