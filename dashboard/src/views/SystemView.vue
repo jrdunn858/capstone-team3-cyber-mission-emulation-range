@@ -10,9 +10,8 @@
 // opens or the operator clicks Refresh, because listing ranges runs several Docker commands for each.
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { storeToRefs } from 'pinia'
-import Button from 'primevue/button'
 import Column from 'primevue/column'
-import DataTable, { type DataTableRowSelectEvent } from 'primevue/datatable'
+import DataTable, { type DataTableRowSelectEvent, type DataTableRowUnselectEvent } from 'primevue/datatable'
 import ProgressSpinner from 'primevue/progressspinner'
 
 import type { RangeSummary } from '@/api/types'
@@ -20,10 +19,12 @@ import AiPlannerPanel from '@/components/AiPlannerPanel.vue'
 import ErrorMessage from '@/components/ErrorMessage.vue'
 import RangeDetailPanel from '@/components/RangeDetailPanel.vue'
 import RangeStatusBadge from '@/components/RangeStatusBadge.vue'
+import RefreshControl from '@/components/RefreshControl.vue'
 import ScenarioCountsPanel from '@/components/ScenarioCountsPanel.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import { useSystemStore } from '@/stores/system'
-import { EMPTY, formatTime, formatUtc } from '@/utils/format'
+import { EMPTY } from '@/utils/format'
+import { isTextSelected } from '@/utils/selection'
 
 const store = useSystemStore()
 // storeToRefs keeps the state reactive when it is pulled out of the store.
@@ -54,32 +55,30 @@ const selectedRow = computed(() => ranges.value.find((entry) => entry.range_id =
 // Load everything each time the page opens.
 onMounted(() => store.refresh())
 
+/** Whether this click was the end of dragging across text. Enter and Space select a row too. */
+function isDragAcrossText(event: DataTableRowSelectEvent<RangeSummary> | DataTableRowUnselectEvent) {
+  return event.originalEvent.type === 'click' && isTextSelected()
+}
+
 /** Show the clicked range's details. */
 function selectRange(event: DataTableRowSelectEvent<RangeSummary>) {
+  if (isDragAcrossText(event)) return
   store.selectRange(event.data.range_id)
   // The panel is under the table, so in a narrow window or a long list it can start off screen,
   // and the click would seem to do nothing.
   nextTick(() => detailPanel.value?.$el.scrollIntoView({ block: 'nearest' }))
+}
+
+/** Close the details of the row that was clicked again. */
+function unselectRange(event: DataTableRowUnselectEvent) {
+  if (!isDragAcrossText(event)) store.clearSelection()
 }
 </script>
 
 <template>
   <div class="title-row">
     <h1>System</h1>
-    <div class="refresh">
-      <!-- Local time, with the exact UTC time on hover. -->
-      <span v-if="checkedAt" class="checked" :title="formatUtc(checkedAt)">
-        Checked at {{ formatTime(checkedAt) }}
-      </span>
-      <Button
-        label="Refresh"
-        icon="pi pi-refresh"
-        size="small"
-        severity="secondary"
-        :loading="loading"
-        @click="store.refresh()"
-      />
-    </div>
+    <RefreshControl :checked-at="checkedAt" :loading="loading" @refresh="store.refresh()" />
   </div>
 
   <!-- Each loads on its own, so a slow or failed one doesn't hold up the rest of the page. -->
@@ -126,7 +125,7 @@ function selectRange(event: DataTableRowSelectEvent<RangeSummary>) {
       selection-mode="single"
       :selection="selectedRow"
       @row-select="selectRange"
-      @row-unselect="store.clearSelection()"
+      @row-unselect="unselectRange"
     >
       <Column field="range_id" header="Range" sortable>
         <template #body="{ data }: { data: RangeSummary }">
@@ -187,18 +186,6 @@ function selectRange(event: DataTableRowSelectEvent<RangeSummary>) {
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem 1rem;
-}
-
-.refresh {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem 0.75rem;
-}
-
-.checked {
-  font-size: 0.875rem;
-  color: var(--p-text-muted-color);
 }
 
 /* Side by side, stacking in narrow windows. */

@@ -52,6 +52,11 @@ with its field (see [Saving scenarios and approving plans](#saving-scenarios-and
 with `{"detail": "The database is not reachable."}` when PostgreSQL can't be reached; the text
 never names the database host or user.
 
+The API has no sign-in, so another website must not be able to change anything through the
+operator's browser. A request that changes something gets **403** when its `Sec-Fetch-Site` header
+says anything but `same-origin` or `none`. The dashboard (through its proxy) and `/docs` are
+same-origin, and scripts and the CLI don't send that header. Reading is left to CORS.
+
 ## Decisions for review
 
 **Run status** (`RunStatus`): `pending`, `running`, `passed`, `failed`, `killed`, `error`.
@@ -78,12 +83,13 @@ example, because the run was killed) is `not_run`, and one that did not complete
 `expected_outcome` from the scenario file (2.1.2).
 *Sean (4.1.1): please confirm these match the evaluation result schema.*
 
-**Environment settings.** `RunDetail.environment_config` holds the configuration values the target
-template was started with for that run (1.1.6), as a flat string-to-string map. Two runs of the
-same template can differ here, which is what failure traceability (4.5) and run comparison (5.8)
-need to show which environment change broke a test. For now it holds the scenario's requested
-`environment_config`, copied onto the run when the run is created; once 4.5.1 captures the values
-the environment actually started with, it should write them to the same place (the run's
+**Environment settings.** `RunDetail.environment_config` is meant to hold the configuration values
+the target template was started with for that run (1.1.6), as a flat string-to-string map. Two runs
+of the same template can differ here, which is what failure traceability (4.5) and run comparison
+(5.8) need to show which environment change broke a test. For now it holds the scenario's requested
+`environment_config`, copied onto the run when the run is created. Nothing applies those values to
+the target yet, so the run page labels them as requested. Once 4.5.1 captures the values the
+environment actually started with, it should write them to the same place (the run's
 `environment_settings_snapshot`), as text.
 *Josh (1.1.6): please confirm target configuration can be expressed as key-value pairs.*
 
@@ -254,11 +260,13 @@ the run's ID as its `range_id`, so `run_id` and `run_status` are null when no ru
 
 | Range | Its run | `flag` |
 |---|---|---|
-| Any | `pending` or `running` | null |
+| `status` is `running` | `running` | null |
+| Any other `status` | `running` | Its run is running, but this environment's status is `stopped`. |
+| Any | `pending` | null: it hasn't started, so its environment may not be up yet |
 | Any | Finished | Its run has finished (`failed`), but this environment still exists. |
 | ID starts with `run-` | No run record | Named like a run's environment, but no run has this ID. |
 | Any other ID | No run record | null: it was made by hand, for example with `create_range.py` |
-| `status` is `missing` | Any | null: nothing is left to clean up |
+| `status` is `missing` | Finished or no record | null: nothing is left to clean up |
 
 For now every range made with `create_run_environment.py` is flagged, because the Testing Center
 hasn't started creating run records for them. A `missing` range stays listed until its registry

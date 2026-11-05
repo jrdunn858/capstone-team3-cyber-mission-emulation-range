@@ -16,6 +16,12 @@ from ocmer.services.scenario_validation import ScenarioValidationError
 
 logger = logging.getLogger("uvicorn.error")
 
+READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+# What a browser's Sec-Fetch-Site header can say on a request that changes something. Scripts and the
+# CLI send no header, and the dashboard (through its proxy) and /docs are same-origin.
+WRITE_ALLOWED_SITES = frozenset({None, "same-origin", "none"})
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -36,6 +42,20 @@ app = FastAPI(
     version="0.1.0",
     lifespan=lifespan,
 )
+
+
+@app.middleware("http")
+async def refuse_cross_site_writes(request: Request, call_next):
+    # The API has no sign-in, so without this any website the operator visits could approve a scenario
+    # through their browser. A POST with no body needs no CORS check, and the page not being able to
+    # read the answer wouldn't stop the change. Reading is left alone, since CORS already stops that.
+    site = request.headers.get("sec-fetch-site")
+    if request.method not in READ_METHODS and site not in WRITE_ALLOWED_SITES:
+        logger.warning("Refused %s %s: Sec-Fetch-Site is %s", request.method, request.url.path, site)
+        return JSONResponse(
+            status_code=403, content={"detail": "Requests from another website can't change anything here."}
+        )
+    return await call_next(request)
 
 
 @app.exception_handler(psycopg.OperationalError)

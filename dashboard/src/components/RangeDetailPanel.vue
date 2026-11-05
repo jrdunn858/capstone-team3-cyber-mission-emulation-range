@@ -1,8 +1,8 @@
 <script setup lang="ts">
 // Range details panel (task 5.11.2), under the ranges table on the System page: the selected range's
 // containers, network and times, with its current CPU and memory while it's running. A flagged range
-// also shows the command that removes it. The page only shows that command: nothing here can change
-// a range.
+// also says what to do: kill its run if the run is still active, or otherwise the command that removes
+// it. The page only shows that command: nothing here can change a range.
 //
 // Usage:
 //   <RangeDetailPanel :range-id="selectedId" :range="selected" :loading="selectedLoading"
@@ -75,8 +75,19 @@ const times = computed(() => [
     </div>
 
     <template v-else>
-      <!-- The table already says why it's flagged. This adds what to do about it. -->
-      <Message v-if="range.flag" severity="warn" icon="pi pi-exclamation-triangle" class="notice">
+      <!-- The table already says why it's flagged. This adds what to do about it. A run that's still
+           active should be killed, which also tears this down and records why. -->
+      <Message
+        v-if="range.flag && range.run_id && range.run_status === 'running'"
+        severity="warn"
+        icon="pi pi-exclamation-triangle"
+        class="notice"
+      >
+        {{ range.flag }} To stop the run and remove what's left of this environment, kill the run from
+        <RouterLink :to="{ name: 'run-detail', params: { runId: range.run_id } }">its page</RouterLink>.
+      </Message>
+
+      <Message v-else-if="range.flag" severity="warn" icon="pi pi-exclamation-triangle" class="notice">
         {{ range.flag }} If you no longer need it, this command removes its containers and network,
         which can't be undone:
         <code class="command">{{ destroyCommand }}</code>
@@ -163,8 +174,17 @@ const times = computed(() => [
   overflow-wrap: anywhere;
 }
 
+/* The theme's warning text is too pale to read on its pale background in light mode, and this notice
+   has instructions and a command to copy. */
 .notice {
+  --p-message-warn-color: var(--p-yellow-800);
   margin-bottom: 0.75rem;
+}
+
+@media (prefers-color-scheme: dark) {
+  .notice {
+    --p-message-warn-color: var(--p-yellow-400);
+  }
 }
 
 /* On its own line, wrapping anywhere so it never makes a narrow page scroll sideways. */

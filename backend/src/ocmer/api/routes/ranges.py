@@ -40,9 +40,13 @@ router = APIRouter(
 def _flag(range_id: str, range_status: str, run_status: str | None) -> str | None:
     """Why a range needs attention, or None.
 
-    A missing range has nothing left to clean up, so its status says enough. A range with no run is
-    only flagged if it's named like a run's, since any other range was made by hand.
+    A running run needs its environment running, so anything else means it failed under the run. A
+    pending run hasn't started, so its environment may not be up yet. Otherwise, a missing range has
+    nothing left to clean up, so its status says enough, and a range with no run is only flagged if
+    it's named like a run's, since any other range was made by hand.
     """
+    if run_status == "running" and range_status != "running":
+        return f"Its run is running, but this environment's status is {range_status}."
     if range_status == "missing":
         return None
     if run_status is None:
