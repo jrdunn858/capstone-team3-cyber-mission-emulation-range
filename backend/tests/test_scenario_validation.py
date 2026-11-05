@@ -268,6 +268,128 @@ def test_cli_load_scenario_command_confirms_valid_and_rejects_invalid(
     assert "Could not read scenario file" in missing_err
 
 
+def test_cli_list_scenarios_command_shows_name_template_and_approval_status(capsys, monkeypatch):
+    import sys
+    import psycopg
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    import scripts.list_scenarios as list_scenarios_script
+    from ocmer.api.schemas.saved_scenarios import ScenarioSummary
+    from ocmer.db.scenarios import list_saved_scenarios
+
+    class FakeDictCursor:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def execute(self, sql, params=()):
+            assert "FROM ocmer.test_plans" in sql
+            return list(self._rows)
+
+    class FakeListConn:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def cursor(self, *, row_factory=None):
+            assert row_factory is not None
+            return FakeDictCursor(self.rows)
+
+    empty_conn = FakeListConn([])
+    assert list_saved_scenarios(empty_conn) == []  # type: ignore[arg-type]
+    assert list_scenarios_script.main([], conn=empty_conn) == 0  # type: ignore[arg-type]
+    assert json.loads(capsys.readouterr().out) == {
+        "scenarios": [],
+        "count": 0,
+        "message": "No saved scenarios found.",
+    }
+
+    populated_conn = FakeListConn(
+        [
+            {
+                "scenario_id": "scn-01",
+                "scenario_name": "SSH Password Authentication Check",
+                "target_template": "linux-basic",
+                "approval_status": "approved",
+            },
+            {
+                "scenario_id": "scn-02",
+                "scenario_name": "Draft Target Check",
+                "target_template": "linux-basic",
+                "approval_status": "pending_approval",
+            },
+            {
+                "scenario_id": "scn-03",
+                "scenario_name": "Rejected Target Check",
+                "target_template": "linux-basic",
+                "approval_status": "rejected",
+            },
+        ]
+    )
+    summaries = list_saved_scenarios(populated_conn)  # type: ignore[arg-type]
+    assert summaries == [
+        ScenarioSummary(
+            scenario_id="scn-01",
+            scenario_name="SSH Password Authentication Check",
+            target_template="linux-basic",
+            approval_status="approved",
+        ),
+        ScenarioSummary(
+            scenario_id="scn-02",
+            scenario_name="Draft Target Check",
+            target_template="linux-basic",
+            approval_status="pending_approval",
+        ),
+        ScenarioSummary(
+            scenario_id="scn-03",
+            scenario_name="Rejected Target Check",
+            target_template="linux-basic",
+            approval_status="rejected",
+        ),
+    ]
+
+    assert list_scenarios_script.main([], conn=populated_conn) == 0  # type: ignore[arg-type]
+    out = json.loads(capsys.readouterr().out)
+    assert out == {
+        "scenarios": [
+            {
+                "scenario_id": "scn-01",
+                "scenario_name": "SSH Password Authentication Check",
+                "target_template": "linux-basic",
+                "approval_status": "approved",
+            },
+            {
+                "scenario_id": "scn-02",
+                "scenario_name": "Draft Target Check",
+                "target_template": "linux-basic",
+                "approval_status": "pending_approval",
+            },
+            {
+                "scenario_id": "scn-03",
+                "scenario_name": "Rejected Target Check",
+                "target_template": "linux-basic",
+                "approval_status": "rejected",
+            },
+        ],
+        "count": 3,
+        "message": "3 saved scenario(s) found.",
+    }
+
+    def unreachable_db(_url):
+        raise psycopg.OperationalError("connection refused")
+
+    monkeypatch.setattr(list_scenarios_script, "prepare_database", unreachable_db)
+    assert list_scenarios_script.main([]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "error: could not reach PostgreSQL: connection refused" in captured.err
+
+
+
 def test_invalid_scenario_does_not_start_a_run(example_data):
     from ocmer.db.runs import create_run_for_scenario
     from ocmer.db.scenarios import save_scenario
