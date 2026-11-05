@@ -46,6 +46,9 @@ export const isMockMode = import.meta.env.DEV && import.meta.env.VITE_API_MOCK =
  */
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? ''
 
+/** What to do when no answer came from the backend, added to those error messages. */
+const START_BACKEND = 'Check that the backend is running (./run-backend.ps1 starts it).'
+
 /**
  * The error every client function rejects with when a request fails.
  *
@@ -188,7 +191,7 @@ async function request<T>(method: 'GET' | 'POST', path: string, body?: unknown):
     })
   } catch {
     // fetch only throws when no response arrived at all, e.g. the server is unreachable.
-    throw new ApiError(0, 'Could not reach the API server.')
+    throw new ApiError(0, `Could not reach the API server. ${START_BACKEND}`)
   }
 
   const data: unknown = await response.json().catch(() => undefined)
@@ -196,7 +199,7 @@ async function request<T>(method: 'GET' | 'POST', path: string, body?: unknown):
     // 502-504 without a FastAPI error body come from a proxy (Vite in development, nginx in
     // the container) when the backend is down. The backend's own 502 and 503 have a message.
     const fallback = [502, 503, 504].includes(response.status)
-      ? `Could not reach the API server (${response.status}).`
+      ? `Could not reach the API server (${response.status}). ${START_BACKEND}`
       : `Request failed (${response.status}).`
     throw new ApiError(response.status, errorDetail(data) ?? fallback)
   }

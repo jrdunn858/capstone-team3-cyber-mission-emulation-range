@@ -160,6 +160,28 @@ def test_the_range_of_an_active_run_shows_the_run_and_has_no_flag(api_client, li
     assert (entry["run_id"], entry["run_status"], entry["flag"]) == ("run-0001", run_status, None)
 
 
+@pytest.mark.parametrize("range_status", ["created", "stopped", "partial", "missing"])
+def test_a_running_run_whose_environment_is_not_running_is_flagged(
+    api_client, lifecycle, conn, plan_id, range_status
+):
+    add_run(conn, plan_id, "run-0001", "running")
+    lifecycle.add("run-0001", range_status, containers=0 if range_status == "missing" else 1)
+
+    flag = f"Its run is running, but this environment's status is {range_status}."
+    assert only_range(api_client)["flag"] == flag
+    assert api_client.get("/api/ranges/run-0001").json()["flag"] == flag
+
+
+@pytest.mark.parametrize("range_status", ["created", "stopped", "partial", "missing"])
+def test_a_pending_run_has_not_started_so_its_environment_is_not_flagged(
+    api_client, lifecycle, conn, plan_id, range_status
+):
+    add_run(conn, plan_id, "run-0001", "pending")
+    lifecycle.add("run-0001", range_status, containers=0 if range_status == "missing" else 1)
+
+    assert only_range(api_client)["flag"] is None
+
+
 @pytest.mark.parametrize("run_status", FINISHED_STATUSES)
 @pytest.mark.parametrize("range_status", ["running", "created", "stopped", "partial"])
 def test_the_range_of_a_finished_run_is_flagged_with_the_reason(
@@ -204,8 +226,9 @@ def test_a_missing_range_is_not_flagged_since_nothing_is_left(api_client, lifecy
 def test_ranges_that_need_attention_come_first_then_by_id(api_client, lifecycle, conn, plan_id):
     add_run(conn, plan_id, "run-0003", "running")
     add_run(conn, plan_id, "run-0004", "failed")
-    for range_id in ("range-001", "run-0002", "run-0003", "run-0004", "zzz-range"):
+    for range_id in ("range-001", "run-0002", "run-0004", "zzz-range"):
         lifecycle.add(range_id)
+    lifecycle.add("run-0003", "running")
 
     assert [entry["range_id"] for entry in api_client.get("/api/ranges").json()] == [
         "run-0002",

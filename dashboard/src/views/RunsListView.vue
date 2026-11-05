@@ -14,16 +14,19 @@ import ProgressSpinner from 'primevue/progressspinner'
 
 import type { RunSummary } from '@/api/types'
 import ErrorMessage from '@/components/ErrorMessage.vue'
+import RefreshControl from '@/components/RefreshControl.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import { useRunsStore } from '@/stores/runs'
 import { formatDateTime, formatDuration, formatUtc } from '@/utils/format'
+import { isTextSelected } from '@/utils/selection'
 
 const store = useRunsStore()
 // storeToRefs keeps the state reactive when it is pulled out of the store.
-const { runs, loading, error } = storeToRefs(store)
+const { runs, loading, error, checkedAt } = storeToRefs(store)
 const router = useRouter()
 
-// Load the runs each time the page opens. Durations of running runs are as of this load.
+// Load the runs each time the page opens, and when the operator clicks Refresh. Durations of running
+// runs are as of the last load.
 onMounted(() => store.fetchRuns())
 
 /** Open the clicked run's detail page. */
@@ -31,12 +34,16 @@ function openRun(event: DataTableRowClickEvent<RunSummary>) {
   // A click on the run ID link is handled by the link itself, which also lets Ctrl+click open
   // the run in a new tab, so don't navigate a second time here.
   if ((event.originalEvent.target as HTMLElement).closest('a')) return
+  if (isTextSelected()) return
   router.push({ name: 'run-detail', params: { runId: event.data.run_id } })
 }
 </script>
 
 <template>
-  <h1>Runs</h1>
+  <div class="title-row">
+    <h1>Runs</h1>
+    <RefreshControl :checked-at="checkedAt" :loading="loading" @refresh="store.fetchRuns()" />
+  </div>
 
   <!-- Error: the last load failed, and the store has cleared the runs, so there is no table.
        Try again reloads; the message stays until the new request finishes. -->
@@ -86,11 +93,24 @@ function openRun(event: DataTableRowClickEvent<RunSummary>) {
     </Column>
 
     <!-- Empty: loaded without error, but there are no runs. -->
-    <template #empty>No runs yet. Runs appear here once a scenario is run.</template>
+    <template #empty>
+      No runs yet. Runs appear here once a scenario is run. For now,
+      <RouterLink :to="{ name: 'help' }">How OCMER works</RouterLink> shows how to load sample runs.
+    </template>
   </DataTable>
 </template>
 
 <style scoped>
+/* Title on the left, the check time and Refresh on the right (wrapping below in narrow windows). */
+.title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  margin-bottom: 0.5rem;
+}
+
 /* The whole row opens the run, so show it as clickable. */
 :deep(.run-row) {
   cursor: pointer;
