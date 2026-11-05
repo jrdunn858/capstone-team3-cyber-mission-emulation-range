@@ -1,8 +1,9 @@
 // Display formatting shared by the dashboard pages: the runs list (5.2.3) and the run detail
-// header (5.3.4) show the same times and durations, so they format them the same way here.
+// header (5.3.4) show the same times and durations, and the run measurements panel (5.3.6) and the
+// System page (5.11.2) show the same CPU and memory, so they format them the same way here.
 //
 // The API sends timestamps as UTC ISO 8601 strings and durations in seconds (see api/types.ts).
-// A null value means not started or not recorded, and is shown as EMPTY.
+// A null timestamp or duration means not started or not recorded, and is shown as EMPTY.
 
 /** Shown in place of a value that doesn't exist yet, e.g. the start time of a pending run. */
 export const EMPTY = '—'
@@ -64,4 +65,25 @@ export function formatDuration(seconds: number | null): string {
   if (h > 0) return `${h}h ${m}m`
   if (m > 0) return `${m}m ${s}s`
   return `${s}s`
+}
+
+/** Up to one decimal place, without a trailing ".0": 41, 22.5. */
+function oneDecimal(value: number): string {
+  return String(Math.round(value * 10) / 10)
+}
+
+/**
+ * CPU use as a percentage, e.g. "41%" or "122.5%". The API reports percent of one CPU core, added up
+ * across containers, so it can go above 100%. The page decides what a null measurement says.
+ */
+export function formatCpu(percent: number): string {
+  return `${oneDecimal(percent)}%`
+}
+
+/**
+ * Memory use in MB below 1 GB and GB above it, e.g. "410 MB" or "1.5 GB". The page decides what a
+ * null measurement says.
+ */
+export function formatMemory(mb: number): string {
+  return mb < 1024 ? `${oneDecimal(mb)} MB` : `${oneDecimal(mb / 1024)} GB`
 }

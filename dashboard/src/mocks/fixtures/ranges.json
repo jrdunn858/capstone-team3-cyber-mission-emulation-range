@@ -1,0 +1,56 @@
+[
+  {
+    "range_id": "run-0002",
+    "status": "stopped",
+    "container_count": 1,
+    "profile": "baseline",
+    "run_id": "run-0002",
+    "run_status": "failed",
+    "flag": "Its run has finished (failed), but this environment still exists."
+  },
+  {
+    "range_id": "run-0099",
+    "status": "partial",
+    "container_count": 2,
+    "profile": "baseline",
+    "run_id": null,
+    "run_status": null,
+    "flag": "Named like a run's environment, but no run has this ID."
+  },
+  {
+    "range_id": "range-001",
+    "status": "stopped",
+    "container_count": 2,
+    "profile": "baseline",
+    "run_id": null,
+    "run_status": null,
+    "flag": null
+  },
+  {
+    "range_id": "range-002",
+    "status": "missing",
+    "container_count": 0,
+    "profile": "lab",
+    "run_id": null,
+    "run_status": null,
+    "flag": null
+  },
+  {
+    "range_id": "run-0005",
+    "status": "running",
+    "container_count": 2,
+    "profile": "baseline",
+    "run_id": "run-0005",
+    "run_status": "running",
+    "flag": null
+  },
+  {
+    "range_id": "run-0006",
+    "status": "created",
+    "container_count": 1,
+    "profile": "baseline",
+    "run_id": "run-0006",
+    "run_status": "pending",
+    "flag": null
+  }
+]

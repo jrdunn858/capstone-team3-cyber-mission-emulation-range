@@ -27,6 +27,14 @@ class SavedScenario(BaseModel):
     approval_status: ApprovalStatus = Field(description="approved, since a person wrote the scenario.")
 
 
+class ApprovalCounts(BaseModel):
+    """How many saved scenarios have each approval status. A status no scenario has counts 0."""
+
+    approved: int = Field(ge=0)
+    pending_approval: int = Field(ge=0)
+    rejected: int = Field(ge=0)
+
+
 class FieldError(BaseModel):
     """One problem with a scenario, and the field it's in."""
 

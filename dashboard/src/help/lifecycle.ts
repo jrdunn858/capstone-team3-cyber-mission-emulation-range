@@ -194,7 +194,9 @@ export const STOP: LifecycleBar = {
   status: 'available',
   link: RUNS,
   details: {
-    dashboard: "Available now: the Kill run button on an active run's page, and the kill record on a killed run's.",
+    dashboard:
+      "Available now: the Kill run button on an active run's page, and the kill record on a killed run's. " +
+      'The System page shows any environment left behind afterwards.',
     remaining: [
       {
         title: "Full stop: end the scenario's processes and check cleanup automatically",
@@ -206,7 +208,7 @@ export const STOP: LifecycleBar = {
 }
 
 /** When the statuses and Jira details above were last checked. */
-export const CHECKED_ON = 'November 3, 2026'
+export const CHECKED_ON = 'November 4, 2026'
 
 /** The backend's interactive API page, where steps 1 and 2 can be done for now. */
 export const API_DOCS_URL = import.meta.env.VITE_API_DOCS_URL ?? 'http://127.0.0.1:8000/docs'

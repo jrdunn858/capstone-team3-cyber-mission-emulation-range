@@ -9,10 +9,16 @@ and the file layout mirrors the API paths so mock mode (5.1.4) can map a request
 | `runs.json` | `GET /api/runs` (newest first) |
 | `runs/<run_id>.json` | `GET /api/runs/{run_id}` |
 | `runs/<run_id>/events.json` | `GET /api/runs/{run_id}/events` (oldest first) |
+| `ranges.json` | `GET /api/ranges` (flagged first, then by ID) |
+| `ranges/<range_id>.json` | `GET /api/ranges/{range_id}` |
+| `scenarios/approval-counts.json` | `GET /api/scenarios/approval-counts` |
+| `ollama/status.json` | `GET /api/ollama/status` |
 
 A run ID with no file should return 404, which covers the "Run not found" page (5.3.4). Kill
 responses are built by the mock client, not stored here, and `run-0006`'s kill fails (see
-`KILL_UNAVAILABLE_RUNS` in `src/api/mock.ts`).
+`KILL_UNAVAILABLE_RUNS` in `src/api/mock.ts`). A range ID with no file also returns 404, except
+`run-0006`, whose details fail with 502 (see `UNREACHABLE_RANGES` in the same file). A successful
+kill removes the run's range until the page is reloaded.
 
 All text values are placeholders ("Placeholder action 1", `event_a`, `setting_1`). Replace them
 with realistic scenario wording when it is available; keep the structure and edge cases.
@@ -30,10 +36,29 @@ with realistic scenario wording when it is available; keep the structure and edg
 
 Together the six runs cover every run status the StatusBadge shows (5.2.4).
 
+## Ranges and what each one covers
+
+| Range | Status | Covers |
+|---|---|---|
+| `run-0002` | stopped | Flagged: its run has failed. Its container and network are the ones in that run's cleanup error. |
+| `run-0099` | partial | Flagged: named like a run's environment, but no run has this ID. One container running, one stopped. |
+| `range-001` | stopped | Made by hand, so no run and no flag. |
+| `range-002` | missing | Made by hand. In the registry, but its containers and network are gone: not flagged, with a warning badge and an explanation (5.11.2). |
+| `run-0005` | running | Its run is running, so no flag. Has current CPU and memory. |
+| `run-0006` | created | Its run is pending, so no flag. Its details fail with 502, so there is no details file (5.11.2). |
+
+Together the six ranges cover every range status. The "no ranges" and "Docker can't be reached"
+states of the whole page can't be shown from fixtures; check them with `npm run dev:api`.
+
+`ollama/status.json` shows the AI planner as available. To see "Model missing", set its
+`model_available` to false. "Not available" comes from an error, so check it with `npm run dev:api`
+while Ollama isn't running.
+
 ## Changing the fixtures
 
 Keep them consistent with the contract: field names and enum values from
-`backend/src/ocmer/api/schemas/runs.py`, each `runs.json` entry matching its detail file,
+`backend/src/ocmer/api/schemas/runs.py` and `ranges.py`, each `runs.json` and `ranges.json` entry
+matching its detail file, a range's `run_status` matching its run's `status`,
 `duration_seconds` equal to `ended_at` minus `started_at`, and no `pending` test cases on a
 finished run. A scenario names one target template (scenario schema, 2.1.1), so every run of
 the same `scenario_id` uses the same `target_template`.
