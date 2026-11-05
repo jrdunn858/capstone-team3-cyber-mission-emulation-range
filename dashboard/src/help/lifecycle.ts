@@ -120,6 +120,16 @@ export const STEPS: LifecycleStep[] = [
           jira: 'SCRUM-218',
           detail: '2.3.3, Epic 2, Sprint 3',
         },
+        {
+          title: 'Run pipeline: start the environment, finish the run and clean up',
+          jira: 'SCRUM-245',
+          detail: '1.9.1, Epic 1, not scheduled',
+        },
+        {
+          title: "Targets worth testing: real services and the scenario's settings",
+          jira: 'SCRUM-254 to SCRUM-257',
+          detail: '1.10.1 to 1.10.4, Epic 1, not scheduled',
+        },
         { title: 'Kata container isolation', jira: 'SCRUM-64', detail: '1.7, Epic 1, Sprint 4' },
         { title: 'Other kinds of environment', jira: 'SCRUM-65', detail: '1.8, Epic 1, Sprint 5' },
       ],
@@ -134,8 +144,12 @@ export const STEPS: LifecycleStep[] = [
       dashboard:
         'While a run is active, its page refreshes every 2 seconds and its event log fills as the attacker acts.',
       remaining: [
-        { title: 'Run the test cases and record attacker events', jira: null },
-        { title: "Save the run's measurements", jira: null },
+        {
+          title: 'Run the test cases and record attacker events',
+          jira: 'SCRUM-246',
+          detail: '1.9.2, Epic 1, not scheduled',
+        },
+        { title: "Save the run's measurements", jira: 'SCRUM-247', detail: '1.9.3, Epic 1, not scheduled' },
         { title: 'Refresh an active run every 2 seconds', jira: 'SCRUM-52', detail: '5.7.1, Epic 5, not scheduled' },
         { title: 'Centralized telemetry', jira: 'SCRUM-150', detail: '4.6, Epic 4, Sprint 4' },
       ],
@@ -152,7 +166,7 @@ export const STEPS: LifecycleStep[] = [
         "Available now: the Runs list, and each run's page with its results, measurements, " +
         'cleanup check, events and kill record.',
       remaining: [
-        { title: 'Save each test case result to the run', jira: null },
+        { title: 'Save each test case result to the run', jira: 'SCRUM-246', detail: '1.9.2, Epic 1, not scheduled' },
         {
           title: 'Trace a failure to its environment settings',
           jira: 'SCRUM-146 to SCRUM-149',
