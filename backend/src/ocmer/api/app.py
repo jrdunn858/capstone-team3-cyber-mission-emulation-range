@@ -6,10 +6,12 @@ from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
-from ocmer.api.routes import ollama, runs, scenarios
+from ocmer.api.routes import ollama, ranges, runs, scenarios
+from ocmer.api.schemas import range_examples
 from ocmer.api.schemas.saved_scenarios import FieldError, ScenarioInvalid
 from ocmer.config import settings
 from ocmer.db.setup import prepare_database
+from ocmer.services.range_lifecycle import RangeOperationError
 from ocmer.services.scenario_validation import ScenarioValidationError
 
 logger = logging.getLogger("uvicorn.error")
@@ -43,6 +45,13 @@ async def database_unavailable(request: Request, exc: psycopg.OperationalError) 
     return JSONResponse(status_code=503, content={"detail": "The database is not reachable."})
 
 
+@app.exception_handler(RangeOperationError)
+async def docker_unavailable(request: Request, exc: RangeOperationError) -> JSONResponse:
+    # The error text has the Docker commands that failed, so it goes to the log, not to the caller.
+    logger.error("Docker unavailable for %s %s: %s", request.method, request.url.path, exc)
+    return JSONResponse(status_code=502, content=range_examples.RANGES_UNAVAILABLE)
+
+
 @app.exception_handler(ScenarioValidationError)
 async def scenario_invalid(request: Request, exc: ScenarioValidationError) -> JSONResponse:
     # Every endpoint answers an invalid scenario the same way (5.5.1): every problem on one line in
@@ -55,3 +64,4 @@ async def scenario_invalid(request: Request, exc: ScenarioValidationError) -> JS
 app.include_router(runs.router)
 app.include_router(scenarios.router)
 app.include_router(ollama.router)
+app.include_router(ranges.router)

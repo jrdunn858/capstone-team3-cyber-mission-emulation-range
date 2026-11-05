@@ -7,6 +7,7 @@ import psycopg
 from ocmer.config import settings
 from ocmer.db.setup import with_timeout
 from ocmer.services.kill_switch import Cleanup, tear_down_run
+from ocmer.services.range_lifecycle import DockerComposeRangeLifecycle
 
 
 def get_conn() -> Iterator[psycopg.Connection]:
@@ -25,3 +26,12 @@ def get_tear_down() -> Callable[[str], Cleanup]:
     Tests replace it, so they never touch Docker.
     """
     return tear_down_run
+
+
+def get_lifecycle() -> DockerComposeRangeLifecycle:
+    """The range lifecycle (1.2), for the endpoints that read ranges.
+
+    If the backend was started without the repository's files, RangeOperationError is raised and the
+    app answers 502 (see ocmer.api.app). Tests replace this dependency, so they never touch Docker.
+    """
+    return DockerComposeRangeLifecycle()

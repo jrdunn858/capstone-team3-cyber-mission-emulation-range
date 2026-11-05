@@ -96,6 +96,14 @@ def get_run_detail(conn: psycopg.Connection, run_id: str) -> RunDetail | None:
     return RunDetail.model_validate({**_in_utc(row), "environment_config": _as_text(row["environment_config"])})
 
 
+def get_run_statuses(conn: psycopg.Connection, run_ids: list[str]) -> dict[str, str]:
+    """The status of each of these run IDs that has a run record, in one query."""
+    rows = conn.execute(
+        "SELECT run_key, status FROM ocmer.scenario_executions WHERE run_key = ANY(%s)", (run_ids,)
+    ).fetchall()
+    return dict(rows)
+
+
 def run_exists(conn: psycopg.Connection, run_id: str) -> bool:
     """Whether a run has this ID."""
     row = conn.execute("SELECT 1 FROM ocmer.scenario_executions WHERE run_key = %s", (run_id,)).fetchone()
