@@ -120,6 +120,16 @@ export const STEPS: LifecycleStep[] = [
           jira: 'SCRUM-218',
           detail: '2.3.3, Epic 2, Sprint 3',
         },
+        {
+          title: 'Run pipeline: start the environment, finish the run and clean up',
+          jira: 'SCRUM-245',
+          detail: '5.14.1, Epic 5, Sprint 4',
+        },
+        {
+          title: "Targets worth testing: real services and the scenario's settings",
+          jira: 'SCRUM-254 to SCRUM-257',
+          detail: '1.10.1 to 1.10.4, Epic 1, Sprints 4 and 5',
+        },
         { title: 'Kata container isolation', jira: 'SCRUM-64', detail: '1.7, Epic 1, Sprint 4' },
         { title: 'Other kinds of environment', jira: 'SCRUM-65', detail: '1.8, Epic 1, Sprint 5' },
       ],
@@ -134,8 +144,12 @@ export const STEPS: LifecycleStep[] = [
       dashboard:
         'While a run is active, its page refreshes every 2 seconds and its event log fills as the attacker acts.',
       remaining: [
-        { title: 'Run the test cases and record attacker events', jira: null },
-        { title: "Save the run's measurements", jira: null },
+        {
+          title: 'Run the test cases and record attacker events',
+          jira: 'SCRUM-246',
+          detail: '2.6.3, Epic 2, Sprint 4',
+        },
+        { title: "Save the run's measurements", jira: 'SCRUM-247', detail: '5.14.2, Epic 5, Sprint 4' },
         { title: 'Refresh an active run every 2 seconds', jira: 'SCRUM-52', detail: '5.7.1, Epic 5, not scheduled' },
         { title: 'Centralized telemetry', jira: 'SCRUM-150', detail: '4.6, Epic 4, Sprint 4' },
       ],
@@ -152,7 +166,7 @@ export const STEPS: LifecycleStep[] = [
         "Available now: the Runs list, and each run's page with its results, measurements, " +
         'cleanup check, events and kill record.',
       remaining: [
-        { title: 'Save each test case result to the run', jira: null },
+        { title: 'Save each test case result to the run', jira: 'SCRUM-246', detail: '2.6.3, Epic 2, Sprint 4' },
         {
           title: 'Trace a failure to its environment settings',
           jira: 'SCRUM-146 to SCRUM-149',
@@ -162,7 +176,7 @@ export const STEPS: LifecycleStep[] = [
         {
           title: 'AI summary and evaluation of results',
           jira: 'SCRUM-169, SCRUM-170',
-          detail: '3.5, 3.6, Epic 3, not scheduled',
+          detail: '3.5 in Sprints 4.5 and 5, 3.6 not scheduled, Epic 3',
         },
       ],
     },
@@ -194,7 +208,9 @@ export const STOP: LifecycleBar = {
   status: 'available',
   link: RUNS,
   details: {
-    dashboard: "Available now: the Kill run button on an active run's page, and the kill record on a killed run's.",
+    dashboard:
+      "Available now: the Kill run button on an active run's page, and the kill record on a killed run's. " +
+      'The System page shows any environment left behind afterwards.',
     remaining: [
       {
         title: "Full stop: end the scenario's processes and check cleanup automatically",
@@ -206,7 +222,7 @@ export const STOP: LifecycleBar = {
 }
 
 /** When the statuses and Jira details above were last checked. */
-export const CHECKED_ON = 'November 3, 2026'
+export const CHECKED_ON = 'November 4, 2026'
 
 /** The backend's interactive API page, where steps 1 and 2 can be done for now. */
 export const API_DOCS_URL = import.meta.env.VITE_API_DOCS_URL ?? 'http://127.0.0.1:8000/docs'

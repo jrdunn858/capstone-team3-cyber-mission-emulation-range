@@ -1,8 +1,9 @@
 # Dashboard API contract (task 5.1.1)
 
 Draft contract between the FastAPI backend and the Vue dashboard. The source of truth is
-`backend/src/ocmer/api/schemas/runs.py` for runs and `saved_scenarios.py` next to it for saving
-and approving scenarios (the scenario file itself is `scenarios.py`, from 2.1.1);
+`backend/src/ocmer/api/schemas/runs.py` for runs, `ranges.py` next to it for ranges, and
+`saved_scenarios.py` for saving and approving scenarios (the scenario file itself is `scenarios.py`,
+from 2.1.1);
 [`openapi.json`](openapi.json) is generated from them and covers only the dashboard endpoints below. Run the API and open <http://127.0.0.1:8000/docs> to
 see every endpoint in the backend, including these, with example requests and responses.
 
@@ -37,10 +38,14 @@ environment was created), or `failed` with `cleanup_error` listing what remains.
 | GET | `/api/runs/{run_id}` | 200 `RunDetail` | 404, 503 | 5.3.1 |
 | GET | `/api/runs/{run_id}/events` | 200 array of `AttackerEvent`, oldest first | 404, 503 | 5.3.2 |
 | POST | `/api/runs/{run_id}/kill` | 202 `KillResponse` | 404, 409 if not pending or running, 422, 502, 503 | 5.4.1 |
+| GET | `/api/ranges` | 200 array of `RangeSummary`, the ones that need attention first, then by ID | 502, 503 | 5.11.1 |
+| GET | `/api/ranges/{range_id}` | 200 `RangeDetail` | 404, 502, 503 | 5.11.1 |
 | POST | `/api/scenarios` | 201 `SavedScenario` | 409 if the ID is already saved or the name is in use, 422 `ScenarioInvalid`, 503 | 5.5.1 |
 | POST | `/api/scenarios/{scenario_id}/approve` | 200 `PlanDecision` | 404, 409 if rejected, 422, 503 | 5.5.1 |
 | POST | `/api/scenarios/{scenario_id}/reject` | 200 `PlanDecision` | 404, 409 if approved, 422, 503 | 5.5.1 |
 | POST | `/api/scenarios/validate` | 200 `Scenario` | 422 `ScenarioInvalid` | 2.2.1 |
+| GET | `/api/scenarios/approval-counts` | 200 `ApprovalCounts` | 503 | 5.11.3 |
+| GET | `/api/ollama/status` | 200 `OllamaStatus` | 502, 503, 504 | 3.1 |
 
 Errors use FastAPI's `{"detail": "..."}` shape. An invalid scenario's 422 also lists each problem
 with its field (see [Saving scenarios and approving plans](#saving-scenarios-and-approving-plans)). An endpoint that uses the database answers **503**
@@ -73,12 +78,13 @@ example, because the run was killed) is `not_run`, and one that did not complete
 `expected_outcome` from the scenario file (2.1.2).
 *Sean (4.1.1): please confirm these match the evaluation result schema.*
 
-**Environment settings.** `RunDetail.environment_config` holds the configuration values the target
-template was started with for that run (1.1.6), as a flat string-to-string map. Two runs of the
-same template can differ here, which is what failure traceability (4.5) and run comparison (5.8)
-need to show which environment change broke a test. For now it holds the scenario's requested
-`environment_config`, copied onto the run when the run is created; once 4.5.1 captures the values
-the environment actually started with, it should write them to the same place (the run's
+**Environment settings.** `RunDetail.environment_config` is meant to hold the configuration values
+the target template was started with for that run (1.1.6), as a flat string-to-string map. Two runs
+of the same template can differ here, which is what failure traceability (4.5) and run comparison
+(5.8) need to show which environment change broke a test. For now it holds the scenario's requested
+`environment_config`, copied onto the run when the run is created. Nothing applies those values to
+the target yet, so the run page labels them as requested. Once 4.5.1 captures the values the
+environment actually started with, it should write them to the same place (the run's
 `environment_settings_snapshot`), as text.
 *Josh (1.1.6): please confirm target configuration can be expressed as key-value pairs.*
 
@@ -233,6 +239,60 @@ way. A body that isn't JSON at all gets FastAPI's own 422, whose `detail` is a l
 dashboard's client also shows. A scenario whose `scenario_id` is already saved, or whose
 `scenario_name` another scenario uses, gets **409**.
 
+## Ranges
+
+The System page (5.11) shows every range, so an operator can spot environments that were left
+behind. The ranges come from the lifecycle (1.2): every entry in the range registry
+(`data/ranges.json`) and every container whose Compose project starts with `ocmer-`. These
+endpoints only read, and never change a range.
+
+A range's `status` (`RangeStatus`) is `running`, `created`, `stopped`, `partial` when container
+states are mixed or the network is there without containers, or `missing` when it's in the registry
+but its containers and network are gone. A range is matched to a run by ID, as a run's range has
+the run's ID as its `range_id`, so `run_id` and `run_status` are null when no run has that ID.
+
+`flag` says why a range needs attention, and is null when it doesn't:
+
+| Range | Its run | `flag` |
+|---|---|---|
+| `status` is `running` | `running` | null |
+| Any other `status` | `running` | Its run is running, but this environment's status is `stopped`. |
+| Any | `pending` | null: it hasn't started, so its environment may not be up yet |
+| Any | Finished | Its run has finished (`failed`), but this environment still exists. |
+| ID starts with `run-` | No run record | Named like a run's environment, but no run has this ID. |
+| Any other ID | No run record | null: it was made by hand, for example with `create_range.py` |
+| `status` is `missing` | Finished or no record | null: nothing is left to clean up |
+
+For now every range made with `create_run_environment.py` is flagged, because the Testing Center
+hasn't started creating run records for them. A `missing` range stays listed until its registry
+entry is removed by hand, because `destroy` answers "not found" without removing it.
+
+`GET /api/ranges/{range_id}` adds the range's containers and network, and its times from the registry.
+For a running range it also has `cpu_percent` and `memory_mb`, its current use from
+`collect_resource_sample` (4.2). They're added up across the containers, so CPU can exceed 100 (100
+is one core), as with a run's peaks. They're null when the range isn't running or couldn't be measured.
+`docker stats` takes over a second, which is why the list doesn't have them. A malformed ID gets the
+same 404 as an unknown one.
+
+If Docker can't be reached, or stops responding (each lookup has a 10-second limit), or the backend
+was started without Docker access (`run-backend.ps1 -ApiOnly`), the answer is **502** with a fixed
+message, and the real error goes to the log.
+
+## Scenario counts and AI planner status
+
+The System page (5.11.3) also shows how many saved scenarios have each approval status, and whether
+the AI planner can be used.
+
+`GET /api/scenarios/approval-counts` answers with `approved`, `pending_approval` and `rejected`,
+including 0 for a status no scenario has. It only reads.
+
+`GET /api/ollama/status` is Epic 3's, and the dashboard uses it as it is. A 200 means Ollama answered,
+so `connected` is true, and `model_available` says whether the configured `model` is installed. If
+Ollama can't be reached the answer is **503**, if it takes longer than
+`OCMER_OLLAMA_TIMEOUT_SECONDS` (10 by default) it's **504**, and if its model list isn't valid it's
+**502**, each with a message in `detail`. It isn't in `openapi.json`, as its router's other endpoints
+aren't the dashboard's.
+
 ## Questions settled by the scenario schema
 
 This contract left two questions open. The scenario schema (2.1.1, `data/scenario.schema.json`)
@@ -250,6 +310,6 @@ answered both, without changing this contract.
 
 ## Changing the contract
 
-1. Edit `backend/src/ocmer/api/schemas/runs.py` or `saved_scenarios.py` (and `run_examples.py` or
-   `scenario_examples.py` next to them if an example changes).
+1. Edit `backend/src/ocmer/api/schemas/runs.py`, `ranges.py` or `saved_scenarios.py` (and
+   `run_examples.py`, `range_examples.py` or `scenario_examples.py` next to them if an example changes).
 2. Regenerate the schema and commit it: `cd backend && uv run python -m ocmer.api.openapi_export`

@@ -15,14 +15,18 @@
 //   GET  /api/runs/{run_id}           -> runs/{run_id}.json
 //   GET  /api/runs/{run_id}/events    -> runs/{run_id}/events.json
 //   POST /api/runs/{run_id}/kill      -> built from the run's fixture (see mockKill)
+//   GET  /api/ranges                  -> ranges.json
+//   GET  /api/ranges/{range_id}       -> ranges/{range_id}.json
+//   GET  /api/scenarios/approval-counts -> scenarios/approval-counts.json
+//   GET  /api/ollama/status           -> ollama/status.json
 //
-// The only state the mock keeps is kills: a successful kill marks the run killed in memory (see
-// markKilled), so the kill switch can be demonstrated. Reloading the page restores the fixture
-// files' data. To change the sample data, edit the fixture files and follow the rules in
+// The only state the mock keeps is kills: a successful kill marks the run killed and removes its
+// range in memory (see markKilled), so the kill switch can be demonstrated. Reloading the page
+// restores the fixture files' data. To change the sample data, edit the fixture files and follow the rules in
 // src/mocks/fixtures/README.md.
 
 import { ApiError } from './client'
-import type { KillRequest, KillResponse, RunDetail, RunSummary } from './types'
+import type { KillRequest, KillResponse, RangeSummary, RunDetail, RunSummary } from './types'
 
 /**
  * Every fixture file, loaded when this module loads. Vite's import.meta.glob finds the files at
@@ -55,12 +59,27 @@ const KILL_UNAVAILABLE =
   'Check that Docker is running, then try again.'
 
 /**
+ * Ranges whose details fail with 502, as when Docker stops responding after the list has loaded, so
+ * mock mode can show the details panel's error (5.11.2) with the table still in place.
+ */
+const UNREACHABLE_RANGES = new Set(['run-0006'])
+
+/**
+ * The backend's message for that 502: RANGES_UNAVAILABLE in
+ * backend/src/ocmer/api/schemas/range_examples.py.
+ */
+const RANGES_UNAVAILABLE =
+  "Docker couldn't be reached, so the ranges can't be shown. " +
+  'Check that Docker is running and that the backend has access to it, then try again.'
+
+/**
  * Answer one API request from the fixtures. Called by request() in client.ts in place of fetch,
  * with the same method, path and body it would have sent to the backend.
  *
  * Resolves with a copy of the matching fixture, or for a kill request with a built kill
  * response. Rejects with ApiError 404 when no fixture matches the path, as the backend does
- * for an unknown run, and with the kill errors described in mockKill.
+ * for an unknown run or range, with the kill errors described in mockKill, and with 502 for a
+ * range in UNREACHABLE_RANGES.
  */
 export async function mockRequest(method: string, path: string, body?: unknown): Promise<unknown> {
   await new Promise((resolve) => setTimeout(resolve, DELAY_MS))
@@ -71,13 +90,20 @@ export async function mockRequest(method: string, path: string, body?: unknown):
     return mockKill(decodeURIComponent(killMatch[1]), body)
   }
 
+  const rangeId = path.match(/^\/api\/ranges\/([^/]+)$/)?.[1]
+  if (rangeId && UNREACHABLE_RANGES.has(decodeURIComponent(rangeId))) {
+    throw new ApiError(502, RANGES_UNAVAILABLE)
+  }
+
   // Map the API path to its fixture file: drop the "/api/" prefix and add ".json", so
   // "/api/runs/run-0001/events" becomes "../mocks/fixtures/runs/run-0001/events.json".
   const fixture = fixtures[`../mocks/fixtures/${path.replace(/^\/api\//, '')}.json`]
   if (method !== 'GET' || fixture === undefined) {
-    // No fixture for this run ID (or path): answer like the backend's "run not found".
+    // No fixture for this run or range ID (or path): answer like the backend's "not found".
     const runId = path.match(/^\/api\/runs\/([^/]+)/)?.[1]
-    throw new ApiError(404, runId ? `Run ${decodeURIComponent(runId)} not found` : 'Not Found')
+    if (runId) throw new ApiError(404, `Run ${decodeURIComponent(runId)} not found`)
+    if (rangeId) throw new ApiError(404, `Range ${decodeURIComponent(rangeId)} not found`)
+    throw new ApiError(404, 'Not Found')
   }
   // Return a copy so a caller that changes the data can't change the shared fixture for the
   // next request.
@@ -145,8 +171,9 @@ function killTime(run: RunDetail): string {
 /**
  * Change a run's fixture, in memory, to how the backend shows a killed run once the Testing
  * Center has stopped it: status killed with the kill record, an end time, test cases that hadn't
- * run marked not_run, and the cleanup check passed. The runs list entry is updated to match.
- * Reloading the page reloads the fixture files and undoes this.
+ * run marked not_run, and the cleanup check passed. The runs list entry is updated to match, and
+ * the run's range is gone, since the kill tore it down. Reloading the page reloads the fixture
+ * files and undoes this.
  */
 function markKilled(run: RunDetail, kill: KillResponse): void {
   run.status = 'killed'
@@ -168,6 +195,11 @@ function markKilled(run: RunDetail, kill: KillResponse): void {
     summary.ended_at = run.ended_at
     summary.duration_seconds = run.duration_seconds
   }
+
+  const ranges = fixtures['../mocks/fixtures/ranges.json'] as RangeSummary[]
+  const rangeIndex = ranges.findIndex((entry) => entry.range_id === run.run_id)
+  if (rangeIndex !== -1) ranges.splice(rangeIndex, 1)
+  delete fixtures[`../mocks/fixtures/ranges/${run.run_id}.json`]
 }
 
 /**

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useRoute } from 'vue-router'
 import Menubar from 'primevue/menubar'
 import Tag from 'primevue/tag'
 
@@ -7,8 +8,16 @@ import { isMockMode } from '@/api/client'
 const items = [
   { label: 'Runs', icon: 'pi pi-list', route: '/runs' },
   { label: 'New scenario', icon: 'pi pi-plus', route: '/scenarios/new' },
+  { label: 'System', icon: 'pi pi-server', route: '/system' },
   { label: 'Help', icon: 'pi pi-question-circle', route: '/help' },
 ]
+
+const route = useRoute()
+
+/** True on a menu item's page and the pages under it, so Runs stays marked on a run's page. */
+function isCurrent(itemRoute: string): boolean {
+  return route.path === itemRoute || route.path.startsWith(`${itemRoute}/`)
+}
 </script>
 
 <template>
@@ -19,7 +28,13 @@ const items = [
     <!-- Render menu items as router links so navigation stays in the app. -->
     <template #item="{ item, props }">
       <RouterLink v-slot="{ href, navigate }" :to="item.route" custom>
-        <a :href="href" v-bind="props.action" @click="navigate">
+        <a
+          :href="href"
+          v-bind="props.action"
+          :class="{ 'menu-current': isCurrent(item.route) }"
+          :aria-current="isCurrent(item.route) ? 'page' : undefined"
+          @click="navigate"
+        >
           <span :class="item.icon" />
           <span>{{ item.label }}</span>
         </a>
@@ -43,6 +58,13 @@ body {
 .app-title {
   font-weight: 700;
   margin-right: 1rem;
+}
+
+/* The page you're on: bolder as well as shaded, so it doesn't rely on color alone. */
+.menu-current {
+  font-weight: 700;
+  background: var(--p-menubar-item-active-background);
+  border-radius: var(--p-menubar-item-border-radius);
 }
 
 .page {

@@ -36,7 +36,7 @@ const killing = computed(() => {
     <!-- A kill that is still in progress after a minute has most likely stopped (for example, the
          server restarted mid-kill), and the API lets a new kill request take it over. -->
     <Message v-if="killing" severity="info" icon="pi pi-power-off" class="in-progress">
-      This run is being stopped. Reload the page to see the result. If it's still active after a
+      This run is being stopped. Click Refresh to see the result. If it's still active after a
       minute, kill it again.
     </Message>
 

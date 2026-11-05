@@ -1,0 +1,19 @@
+{
+  "range_id": "range-002",
+  "status": "missing",
+  "container_count": 0,
+  "profile": "lab",
+  "run_id": null,
+  "run_status": null,
+  "flag": null,
+  "created_at": "2026-10-03T10:00:00Z",
+  "last_started_at": null,
+  "last_stopped_at": null,
+  "containers": [],
+  "network": {
+    "name": "ocmer-range-002-network",
+    "exists": false
+  },
+  "cpu_percent": null,
+  "memory_mb": null
+}

@@ -187,6 +187,17 @@ def test_listing_ranges_still_leaves_out_a_bad_registry_entry(docker, lifecycle,
     assert lifecycle.list()["ranges"] == []
 
 
+def test_reading_ranges_only_looks(docker, lifecycle, tmp_path):
+    docker.containers[CONTAINER] = "running"
+    docker.networks.add(NETWORK)
+
+    lifecycle.list()
+    lifecycle.status(RANGE)
+
+    assert {name for name, _ in docker.calls} == {"ps", "network ls"}
+    assert not (tmp_path / "ranges.json").exists()
+
+
 # ---- What a kill's teardown (ocmer.services.kill_switch) does with these.
 
 

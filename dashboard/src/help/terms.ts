@@ -65,13 +65,6 @@ export const TERM_GROUPS: TermGroup[] = [
           'which passes if "The setting is enabled" (the expected outcome).',
       },
       {
-        term: 'AI Test Architect',
-        definition: "OCMER's AI, which runs locally and drafts a scenario from a short goal.",
-        example:
-          'The goal "Verify that the target runs Ubuntu 24.04" becomes the draft scenario ' +
-          'scn-linux-basic-os-check, whose test case reads /etc/os-release.',
-      },
-      {
         term: 'Test plan',
         definition:
           'A scenario once OCMER has checked it for errors and saved it, with its approval status. Only an ' +
@@ -83,25 +76,18 @@ export const TERM_GROUPS: TermGroup[] = [
           'scn-linux-basic-os-check is saved as a plan waiting for approval; if it\'s rejected ("Out of ' +
           'scope"), it never runs.',
       },
+      {
+        term: 'AI Test Architect',
+        definition: "OCMER's AI, which runs locally and drafts a scenario from a short goal.",
+        example:
+          'The goal "Verify that the target runs Ubuntu 24.04" becomes the draft scenario ' +
+          'scn-linux-basic-os-check, whose test case reads /etc/os-release.',
+      },
     ],
   },
   {
     title: 'Running a test',
     terms: [
-      {
-        term: 'Target template',
-        definition: 'A reusable recipe for a target machine. Every range is built from one.',
-        example: 'linux-basic (an Ubuntu 24.04 container), the only template so far.',
-      },
-      {
-        term: 'Range',
-        definition:
-          'The isolated targets and private network built for one run, and torn down when it ends. Nothing ' +
-          'is shared between runs.',
-        example:
-          "run-demo-0005's range: the containers ocmer-run-demo-0005-linux-target-1 (and so on) on the " +
-          'private network ocmer-run-demo-0005-network.',
-      },
       {
         term: 'Run',
         definition:
@@ -112,16 +98,45 @@ export const TERM_GROUPS: TermGroup[] = [
           'a new run with a new ID.',
       },
       {
+        term: 'Range',
+        definition:
+          'The isolated targets and private network built for one run, and torn down when it ends. Nothing ' +
+          'is shared between runs. The System page lists every range and points out any left behind.',
+        example:
+          "run-demo-0005's range: the containers ocmer-run-demo-0005-linux-target-1 (and so on) on the " +
+          'private network ocmer-run-demo-0005-network.',
+      },
+      {
+        term: 'Target template',
+        definition: 'A reusable recipe for a target machine. Every range is built from one.',
+        example: 'linux-basic (an Ubuntu 24.04 container), the only template so far.',
+      },
+      {
         term: 'Attacker event',
         definition:
           'One timed action the attacker took during a run, such as connecting to the target or reading a ' +
           "file. The run's event log lists them in order.",
         example: '14:02:17, test case tc-01, file_read: "Read /etc/ssh/sshd_config."',
       },
+      {
+        term: 'Scenario Janitor',
+        definition: 'Restores a target to its clean starting state in place, without rebuilding the range.',
+        example:
+          'After a test case changes files in /target-data, the Janitor restores them, so the next one starts clean.',
+      },
+      {
+        term: 'Kill switch',
+        definition:
+          'Stops a pending or running run at once. The range is torn down, and the results so far are kept ' +
+          'with who stopped the run, when and why.',
+        example:
+          'Killed by operator because "Target CPU pinned at 100%": the range is removed, tc-01\'s pass is ' +
+          'kept and tc-02 becomes not run.',
+      },
     ],
   },
   {
-    title: 'Results and safety',
+    title: 'Reviewing results',
     terms: [
       {
         term: 'Test case result',
@@ -137,21 +152,6 @@ export const TERM_GROUPS: TermGroup[] = [
         term: 'Cleanup check',
         definition: 'After teardown, OCMER checks that nothing was left behind (verified) or lists what was (failed).',
         example: 'Failed: "Still present after teardown: container ocmer-run-demo-0005-linux-target-1."',
-      },
-      {
-        term: 'Kill switch',
-        definition:
-          'Stops a pending or running run at once. The range is torn down, and the results so far are kept ' +
-          'with who stopped the run, when and why.',
-        example:
-          'Killed by operator because "Target CPU pinned at 100%": the range is removed, tc-01\'s pass is ' +
-          'kept and tc-02 becomes not run.',
-      },
-      {
-        term: 'Scenario Janitor',
-        definition: 'Restores a target to its clean starting state in place, without rebuilding the range.',
-        example:
-          'After a test case changes files in /target-data, the Janitor restores them, so the next one starts clean.',
       },
     ],
   },

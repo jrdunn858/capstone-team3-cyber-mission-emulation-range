@@ -33,6 +33,9 @@ export const useRunsStore = defineStore('runs', () => {
    */
   const error = ref<string | null>(null)
 
+  /** When the list last loaded, as an ISO timestamp; null before that and after a failed load. */
+  const checkedAt = ref<string | null>(null)
+
   /** Increases with each fetchRuns call, so only the latest request updates the store. */
   let latestRequest = 0
 
@@ -56,11 +59,13 @@ export const useRunsStore = defineStore('runs', () => {
       if (request !== latestRequest) return
       runs.value = result
       error.value = null
+      checkedAt.value = new Date().toISOString()
     } catch (caught) {
       // The request failed. Unless a newer request has taken over, clear the list and keep a
       // message for the page: the API's own message, or a general one for unexpected errors.
       if (request !== latestRequest) return
       runs.value = []
+      checkedAt.value = null
       error.value = caught instanceof ApiError ? caught.detail : 'Something went wrong loading the runs.'
     } finally {
       // Runs after success or failure. Only the latest request turns loading off, so a slow
@@ -69,5 +74,5 @@ export const useRunsStore = defineStore('runs', () => {
     }
   }
 
-  return { runs, loading, error, fetchRuns }
+  return { runs, loading, error, checkedAt, fetchRuns }
 })

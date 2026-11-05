@@ -14,7 +14,17 @@
 // Every function returns a Promise. It resolves with the response data, or rejects with an
 // ApiError that has a message the UI can show.
 
-import type { AttackerEvent, KillRequest, KillResponse, RunDetail, RunSummary } from './types'
+import type {
+  ApprovalCounts,
+  AttackerEvent,
+  KillRequest,
+  KillResponse,
+  OllamaStatus,
+  RangeDetail,
+  RangeSummary,
+  RunDetail,
+  RunSummary,
+} from './types'
 
 /**
  * True when requests are answered from the fixtures in src/mocks/fixtures instead of the backend.
@@ -35,6 +45,9 @@ export const isMockMode = import.meta.env.DEV && import.meta.env.VITE_API_MOCK =
  * to allow cross-origin (CORS) requests.
  */
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? ''
+
+/** What to do when no answer came from the backend, added to those error messages. */
+const START_BACKEND = 'Check that the backend is running (./run-backend.ps1 starts it).'
 
 /**
  * The error every client function rejects with when a request fails.
@@ -109,6 +122,51 @@ export function killRun(runId: string, body: KillRequest): Promise<KillResponse>
 }
 
 /**
+ * Get every range and the run it belongs to, the ones that need attention first (GET /api/ranges).
+ *
+ * Used by the system store's fetchRanges action (task 5.11.2) for the System page. Listing runs
+ * several Docker commands for each range, so call it when the page opens or the operator asks, not
+ * on a timer. Resolves with an empty array when there are no ranges. Rejects with ApiError status
+ * 502 when Docker can't be reached.
+ */
+export function listRanges(): Promise<RangeSummary[]> {
+  return request('GET', '/api/ranges')
+}
+
+/**
+ * Get one range with its containers, network and times, and its current CPU and memory while it's
+ * running (GET /api/ranges/{rangeId}). Measuring takes a few seconds.
+ *
+ * Used by the system store when the operator selects a range (task 5.11.2). Rejects with ApiError
+ * status 404 when no range has this ID, and 502 when Docker can't be reached.
+ */
+export function getRange(rangeId: string): Promise<RangeDetail> {
+  return request('GET', `/api/ranges/${encodeURIComponent(rangeId)}`)
+}
+
+/**
+ * Get how many saved scenarios are approved, waiting for approval and rejected
+ * (GET /api/scenarios/approval-counts).
+ *
+ * Used by the system store for the System page's scenario panel (task 5.11.3).
+ */
+export function getApprovalCounts(): Promise<ApprovalCounts> {
+  return request('GET', '/api/scenarios/approval-counts')
+}
+
+/**
+ * Get whether the AI planner's Ollama service is available and its model installed
+ * (GET /api/ollama/status).
+ *
+ * Used by the system store for the System page's AI planner panel (task 5.11.3). Rejects with
+ * ApiError status 503 when Ollama can't be reached, 504 when it takes too long, and 502 when its
+ * answer isn't valid.
+ */
+export function getOllamaStatus(): Promise<OllamaStatus> {
+  return request('GET', '/api/ollama/status')
+}
+
+/**
  * Send one API request and return the parsed JSON response. Every public function above goes
  * through here, so the data source, URL building, JSON handling and error handling live in one
  * place.
@@ -133,7 +191,7 @@ async function request<T>(method: 'GET' | 'POST', path: string, body?: unknown):
     })
   } catch {
     // fetch only throws when no response arrived at all, e.g. the server is unreachable.
-    throw new ApiError(0, 'Could not reach the API server.')
+    throw new ApiError(0, `Could not reach the API server. ${START_BACKEND}`)
   }
 
   const data: unknown = await response.json().catch(() => undefined)
@@ -141,7 +199,7 @@ async function request<T>(method: 'GET' | 'POST', path: string, body?: unknown):
     // 502-504 without a FastAPI error body come from a proxy (Vite in development, nginx in
     // the container) when the backend is down. The backend's own 502 and 503 have a message.
     const fallback = [502, 503, 504].includes(response.status)
-      ? `Could not reach the API server (${response.status}).`
+      ? `Could not reach the API server (${response.status}). ${START_BACKEND}`
       : `Request failed (${response.status}).`
     throw new ApiError(response.status, errorDetail(data) ?? fallback)
   }

@@ -1,4 +1,4 @@
-"""POST /api/scenarios, and approving or rejecting a saved scenario's plan (5.5.1).
+"""POST /api/scenarios, approving or rejecting a saved scenario's plan (5.5.1), and counting them (5.11.3).
 
 Needs a running PostgreSQL (see README). Skipped if it can't connect.
 """
@@ -12,7 +12,7 @@ import pytest
 
 from ocmer.api.app import app
 from ocmer.api.deps import get_conn
-from ocmer.api.schemas.saved_scenarios import PlanDecision, SavedScenario, ScenarioInvalid
+from ocmer.api.schemas.saved_scenarios import ApprovalCounts, PlanDecision, SavedScenario, ScenarioInvalid
 from ocmer.api.schemas.scenarios import Scenario
 from ocmer.db.runs import PlanNotApproved, create_run
 from ocmer.db.scenarios import save_scenario
@@ -259,6 +259,72 @@ def test_an_unreachable_database_is_a_503(api_client, example_data):
     app.dependency_overrides[get_conn] = unreachable  # the api_client fixture removes it afterwards
 
     response = api_client.post("/api/scenarios", json=example_data)
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "The database is not reachable."}
+
+
+def save_as(conn, example_data, scenario_id, approval_status="approved"):
+    fields = {"scenario_id": scenario_id, "scenario_name": f"Scenario {scenario_id}"}
+    save_scenario(conn, Scenario.model_validate({**example_data, **fields}), approval_status=approval_status)
+
+
+def test_approval_counts_are_all_zero_with_no_saved_scenarios(api_client):
+    response = api_client.get("/api/scenarios/approval-counts")
+
+    assert response.status_code == 200
+    ApprovalCounts.model_validate(response.json())
+    assert response.json() == {"approved": 0, "pending_approval": 0, "rejected": 0}
+
+
+def test_approval_counts_include_a_status_no_scenario_has(api_client, conn, example_data):
+    save_as(conn, example_data, "scn-a", "pending_approval")
+
+    assert api_client.get("/api/scenarios/approval-counts").json() == {
+        "approved": 0,
+        "pending_approval": 1,
+        "rejected": 0,
+    }
+
+
+def test_approval_counts_follow_each_scenarios_decision(api_client, conn, example_data):
+    for scenario_id in ("scn-a", "scn-b"):
+        save_as(conn, example_data, scenario_id)
+    for scenario_id in ("scn-c", "scn-d", "scn-e"):
+        save_as(conn, example_data, scenario_id, "pending_approval")
+    assert api_client.get("/api/scenarios/approval-counts").json() == {
+        "approved": 2,
+        "pending_approval": 3,
+        "rejected": 0,
+    }
+
+    api_client.post("/api/scenarios/scn-c/approve")
+    reject(api_client, "scn-d")
+
+    assert api_client.get("/api/scenarios/approval-counts").json() == {
+        "approved": 3,
+        "pending_approval": 1,
+        "rejected": 1,
+    }
+
+
+def test_approval_counts_only_read(api_client, conn, example_data):
+    save_as(conn, example_data, "scn-a", "pending_approval")
+
+    for method in ("post", "put", "patch", "delete"):
+        assert getattr(api_client, method)("/api/scenarios/approval-counts").status_code == 405
+    api_client.get("/api/scenarios/approval-counts")
+
+    assert api_client.post("/api/scenarios/scn-a/approve").json()["approval_status"] == "approved"
+
+
+def test_approval_counts_answer_503_when_the_database_is_unreachable(api_client):
+    def unreachable():
+        raise psycopg.OperationalError("connection failed")
+
+    app.dependency_overrides[get_conn] = unreachable  # the api_client fixture removes it afterwards
+
+    response = api_client.get("/api/scenarios/approval-counts")
 
     assert response.status_code == 503
     assert response.json() == {"detail": "The database is not reachable."}

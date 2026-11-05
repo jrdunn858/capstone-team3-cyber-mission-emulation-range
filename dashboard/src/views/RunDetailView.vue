@@ -7,8 +7,9 @@
 // The run and its events come from the run detail store (5.3.3), which loads them from the API,
 // or from the mock fixtures in mock mode. While the run loads, if loading fails, or if no run has
 // this ID, the page shows a loading, error or "not found" state instead. The events load
-// separately, so the event log has its own loading and error states.
-import { watch } from 'vue'
+// separately, so the event log has its own loading and error states. Nothing updates by itself yet,
+// so the title row has a Refresh button.
+import { computed, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import ProgressSpinner from 'primevue/progressspinner'
 
@@ -16,6 +17,7 @@ import ErrorMessage from '@/components/ErrorMessage.vue'
 import EventLogPanel from '@/components/EventLogPanel.vue'
 import KillRecordPanel from '@/components/KillRecordPanel.vue'
 import KillSwitchButton from '@/components/KillSwitchButton.vue'
+import RefreshControl from '@/components/RefreshControl.vue'
 import RunMetricsPanel from '@/components/RunMetricsPanel.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import TestCaseResultsTable from '@/components/TestCaseResultsTable.vue'
@@ -27,7 +29,10 @@ const props = defineProps<{ runId: string }>()
 
 const store = useRunDetailStore()
 // storeToRefs keeps the state reactive when it is pulled out of the store.
-const { run, loading, error, notFound, events, eventsLoading, eventsError } = storeToRefs(store)
+const { run, loading, error, notFound, checkedAt, events, eventsLoading, eventsError } = storeToRefs(store)
+
+// The run's environment settings as [name, value] pairs, in the order the API sends them.
+const settings = computed(() => Object.entries(run.value?.environment_config ?? {}))
 
 /**
  * Load the run and its events at the same time. fetchRun goes first because, when the run ID
@@ -68,12 +73,15 @@ watch(() => props.runId, load, { immediate: true })
   </div>
 
   <template v-else>
-    <!-- Title row: run ID and status, with the kill switch at the right end while the run is
-         active. -->
+    <!-- Title row: run ID and status, with Refresh at the right end, and the kill switch beside it
+         while the run is active. -->
     <div class="title-row">
       <h1>Run {{ run.run_id }}</h1>
       <StatusBadge :status="run.status" />
-      <KillSwitchButton :run="run" class="kill-switch" />
+      <div class="actions">
+        <RefreshControl :checked-at="checkedAt" :loading="loading || eventsLoading" @refresh="load(runId)" />
+        <KillSwitchButton :run="run" />
+      </div>
     </div>
 
     <!-- A run that hasn't started or ended yet shows "—" for those times. Times are in the
@@ -81,7 +89,10 @@ watch(() => props.runId, load, { immediate: true })
     <dl class="run-fields">
       <div>
         <dt>Scenario</dt>
-        <dd :title="run.scenario_id">{{ run.scenario_name }}</dd>
+        <dd>
+          {{ run.scenario_name }}
+          <span class="scenario-id">{{ run.scenario_id }}</span>
+        </dd>
       </div>
       <div>
         <dt>Target template</dt>
@@ -98,6 +109,17 @@ watch(() => props.runId, load, { immediate: true })
       <div>
         <dt>Duration</dt>
         <dd>{{ formatDuration(run.duration_seconds) }}</dd>
+      </div>
+      <!-- Requested, not confirmed: nothing applies a scenario's settings to its target yet, so a run's
+           results can't be put down to them. Remove the note when something does. -->
+      <div class="settings-field">
+        <dt>Environment settings <span class="note">(requested by the scenario, not applied to the target yet)</span></dt>
+        <dd>
+          <ul v-if="settings.length > 0" class="settings">
+            <li v-for="[name, value] in settings" :key="name">{{ name }} = {{ value }}</li>
+          </ul>
+          <template v-else>None</template>
+        </dd>
       </div>
     </dl>
 
@@ -129,8 +151,12 @@ watch(() => props.runId, load, { immediate: true })
   gap: 0.75rem;
 }
 
-/* Push the kill switch to the right end of the title row. */
-.kill-switch {
+/* Push Refresh and the kill switch to the right end of the title row. */
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
   margin-left: auto;
 }
 
@@ -139,7 +165,7 @@ watch(() => props.runId, load, { immediate: true })
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
   gap: 1rem 2rem;
-  margin: 0;
+  margin: 0.5rem 0 0;
   padding: 1rem 1.25rem;
   background: var(--p-content-background);
   border: 1px solid var(--p-content-border-color);
@@ -154,6 +180,29 @@ watch(() => props.runId, load, { immediate: true })
 
 .run-fields dd {
   margin: 0;
+}
+
+.scenario-id {
+  display: block;
+  font-size: 0.875rem;
+  color: var(--p-text-muted-color);
+  overflow-wrap: anywhere;
+}
+
+/* Settings can be long, so they get a row of their own. */
+.settings-field {
+  grid-column: 1 / -1;
+}
+
+.note {
+  font-size: 0.8125rem;
+}
+
+.settings {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-wrap: anywhere;
 }
 
 .loading {

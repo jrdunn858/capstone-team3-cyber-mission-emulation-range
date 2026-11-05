@@ -1,0 +1,28 @@
+{
+  "range_id": "range-001",
+  "status": "stopped",
+  "container_count": 2,
+  "profile": "baseline",
+  "run_id": null,
+  "run_status": null,
+  "flag": null,
+  "created_at": "2026-10-04T09:00:00Z",
+  "last_started_at": "2026-10-04T09:01:00Z",
+  "last_stopped_at": "2026-10-04T17:30:00Z",
+  "containers": [
+    {
+      "name": "ocmer-range-001-linux-target-1",
+      "status": "stopped"
+    },
+    {
+      "name": "ocmer-range-001-linux-target-2",
+      "status": "stopped"
+    }
+  ],
+  "network": {
+    "name": "ocmer-range-001-network",
+    "exists": true
+  },
+  "cpu_percent": null,
+  "memory_mb": null
+}
