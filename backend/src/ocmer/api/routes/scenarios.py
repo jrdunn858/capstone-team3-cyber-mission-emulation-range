@@ -1,4 +1,4 @@
-"""Scenario endpoints (tickets 2.2.1 and 5.5.1).
+"""Scenario endpoints (tickets 2.2.1, 5.5.1 and 5.11.3).
 
 Exposes the shared scenario validator (``ocmer.services.scenario_validation``)
 to the API (Epic 5) and AI planner (Epic 3) so scenarios and candidate
@@ -6,7 +6,8 @@ scenarios are checked against the shared schema before a run can start.
 
 Saving a scenario and approving or rejecting its plan (5.5.1) use the same
 validator. An invalid scenario gets a 422 that lists each problem and its field
-(ScenarioInvalid; the handler is in ocmer.api.app).
+(ScenarioInvalid; the handler is in ocmer.api.app). The System page counts saved
+scenarios by approval status (5.11.3).
 """
 
 import logging
@@ -20,6 +21,7 @@ from ocmer.api.deps import get_conn
 from ocmer.api.schemas import run_examples, scenario_examples
 from ocmer.api.schemas.common import ErrorResponse, example_response
 from ocmer.api.schemas.saved_scenarios import (
+    ApprovalCounts,
     ApproveRequest,
     PlanDecision,
     RejectRequest,
@@ -27,7 +29,7 @@ from ocmer.api.schemas.saved_scenarios import (
     ScenarioInvalid,
 )
 from ocmer.api.schemas.scenarios import Scenario
-from ocmer.db.approvals import PlanAlreadyDecided, PlanNotFound, decide_plan
+from ocmer.db.approvals import PlanAlreadyDecided, PlanNotFound, count_plans_by_approval, decide_plan
 from ocmer.db.scenarios import ScenarioAlreadyExists, UnknownTargetTemplate, save_scenario
 from ocmer.services.scenario_validation import (
     ScenarioValidationError,
@@ -62,6 +64,24 @@ def _invalid(path: str, message: str, error_type: str) -> ScenarioValidationErro
     """A single problem, answered the same way as the shared validator's (422 ScenarioInvalid)."""
     issue = ValidationIssue(path=path, message=message, error_type=error_type)
     return ScenarioValidationError(f"Scenario validation failed (1 error(s)): {path}: {message}", errors=[issue])
+
+
+# Keep this above any future GET /{scenario_id}, or this path would be read as a scenario ID.
+@router.get(
+    "/approval-counts",
+    response_model=ApprovalCounts,
+    summary="Count saved scenarios by approval status",
+    responses={
+        200: example_response("How many saved scenarios have each status.", scenario_examples.APPROVAL_COUNTS),
+        503: DATABASE_UNAVAILABLE,
+    },
+)
+def get_approval_counts(conn: Annotated[psycopg.Connection, Depends(get_conn)]) -> ApprovalCounts:
+    """How many saved scenarios are approved, waiting for approval and rejected, for the System page (5.11.3).
+
+    A status no scenario has counts 0.
+    """
+    return ApprovalCounts(**count_plans_by_approval(conn))
 
 
 @router.post(

@@ -6,7 +6,8 @@
 // doesn't have or forgets that a value can be null.
 //
 // They are written by hand to match the backend's schemas in
-// backend/src/ocmer/api/schemas/runs.py, which are the source of truth; the contract and its
+// backend/src/ocmer/api/schemas (runs.py, ranges.py and saved_scenarios.py) and, for OllamaStatus,
+// backend/src/ocmer/api/routes/ollama.py, which are the source of truth; the contract and its
 // decisions are described in docs/api/dashboard-api.md. When the backend schemas change, update
 // these types and the mock fixtures (src/mocks/fixtures) to match.
 //
@@ -173,4 +174,91 @@ export interface KillResponse {
   /** When the kill was requested. */
   killed_at: string
   kill_reason: string
+}
+
+/**
+ * A range's overall state, as the environment lifecycle (Epic 1) reports it.
+ *
+ * - running: every container is running.
+ * - created: every container is created and has never started.
+ * - stopped: every container is stopped, or created.
+ * - partial: container states are mixed, or the network is there without containers.
+ * - missing: in the range registry, but its containers and network are gone.
+ */
+export type RangeStatus = 'running' | 'created' | 'stopped' | 'partial' | 'missing'
+
+/**
+ * One range as shown in the System page's table. Returned as an array, the ones that need attention
+ * first, by GET /api/ranges (client listRanges). RangeDetail extends it.
+ *
+ * A range is a target environment. A run's range has the run's ID as its range ID; any other range
+ * was made by hand.
+ */
+export interface RangeSummary {
+  range_id: string
+  status: RangeStatus
+  container_count: number
+  /** Target profile from the range registry, e.g. "baseline"; "unknown" for a range not in it. */
+  profile: string
+  /** The run this range belongs to; null if no run has this ID. */
+  run_id: string | null
+  /** That run's status; null if no run has this ID. */
+  run_status: RunStatus | null
+  /** Why this range needs attention, e.g. its run has finished; null if it doesn't. */
+  flag: string | null
+}
+
+/** One container of a range. */
+export interface RangeContainer {
+  name: string
+  /** running, stopped, or Docker's own word for any other state, e.g. created. */
+  status: string
+}
+
+/** A range's private network. */
+export interface RangeNetwork {
+  name: string
+  exists: boolean
+}
+
+/**
+ * One range with its resources. Returned by GET /api/ranges/{range_id} (client getRange). Includes
+ * every RangeSummary field.
+ */
+export interface RangeDetail extends RangeSummary {
+  /** The times come from the range registry, so they're null for a range not in it. */
+  created_at: string | null
+  last_started_at: string | null
+  last_stopped_at: string | null
+  containers: RangeContainer[]
+  network: RangeNetwork
+  /**
+   * Current CPU use, as Docker reports it: percent of one CPU core, added up across the range's
+   * containers, so it can exceed 100. Null if the range isn't running or couldn't be measured.
+   */
+  cpu_percent: number | null
+  /** Current memory use in MB, added up across the containers; null as for cpu_percent. */
+  memory_mb: number | null
+}
+
+/**
+ * How many saved scenarios have each approval status, including 0. Returned by
+ * GET /api/scenarios/approval-counts (client getApprovalCounts).
+ */
+export interface ApprovalCounts {
+  approved: number
+  pending_approval: number
+  rejected: number
+}
+
+/**
+ * Whether the AI planner's Ollama service answered. Returned by GET /api/ollama/status (client
+ * getOllamaStatus). When Ollama can't be reached, the API answers with an error instead.
+ */
+export interface OllamaStatus {
+  connected: boolean
+  /** The model the backend is configured to use, e.g. "llama3.2:3b". */
+  model: string
+  /** Whether that model is installed in Ollama. */
+  model_available: boolean
 }

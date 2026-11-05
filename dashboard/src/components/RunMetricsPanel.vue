@@ -8,29 +8,20 @@ import { computed } from 'vue'
 import Tag from 'primevue/tag'
 
 import type { RunDetail } from '@/api/types'
+import { formatCpu, formatMemory } from '@/utils/format'
 
 const props = defineProps<{ run: RunDetail }>()
 
 /** Shown for a measurement the API reports as null. */
 const NOT_RECORDED = 'Not recorded'
 
-/** Up to one decimal place, without a trailing ".0": 41, 22.5. */
-function oneDecimal(value: number): string {
-  return String(Math.round(value * 10) / 10)
-}
-
-// Peak CPU is percent of one CPU core, added up across the run's containers, so it can go above
-// 100% (see peak_cpu_percent in api/types.ts).
 const cpu = computed(() =>
-  props.run.peak_cpu_percent === null ? NOT_RECORDED : `${oneDecimal(props.run.peak_cpu_percent)}%`,
+  props.run.peak_cpu_percent === null ? NOT_RECORDED : formatCpu(props.run.peak_cpu_percent),
 )
 
-// MB below 1 GB, GB above it: "410 MB", "1.5 GB".
-const memory = computed(() => {
-  const mb = props.run.peak_memory_mb
-  if (mb === null) return NOT_RECORDED
-  return mb < 1024 ? `${oneDecimal(mb)} MB` : `${oneDecimal(mb / 1024)} GB`
-})
+const memory = computed(() =>
+  props.run.peak_memory_mb === null ? NOT_RECORDED : formatMemory(props.run.peak_memory_mb),
+)
 
 // The cleanup check runs after teardown, so a pending or running run hasn't been checked yet.
 const isActive = computed(() => props.run.status === 'pending' || props.run.status === 'running')

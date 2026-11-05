@@ -14,7 +14,17 @@
 // Every function returns a Promise. It resolves with the response data, or rejects with an
 // ApiError that has a message the UI can show.
 
-import type { AttackerEvent, KillRequest, KillResponse, RunDetail, RunSummary } from './types'
+import type {
+  ApprovalCounts,
+  AttackerEvent,
+  KillRequest,
+  KillResponse,
+  OllamaStatus,
+  RangeDetail,
+  RangeSummary,
+  RunDetail,
+  RunSummary,
+} from './types'
 
 /**
  * True when requests are answered from the fixtures in src/mocks/fixtures instead of the backend.
@@ -106,6 +116,51 @@ export function listRunEvents(runId: string): Promise<AttackerEvent[]> {
  */
 export function killRun(runId: string, body: KillRequest): Promise<KillResponse> {
   return request('POST', `/api/runs/${encodeURIComponent(runId)}/kill`, body)
+}
+
+/**
+ * Get every range and the run it belongs to, the ones that need attention first (GET /api/ranges).
+ *
+ * Used by the system store's fetchRanges action (task 5.11.2) for the System page. Listing runs
+ * several Docker commands for each range, so call it when the page opens or the operator asks, not
+ * on a timer. Resolves with an empty array when there are no ranges. Rejects with ApiError status
+ * 502 when Docker can't be reached.
+ */
+export function listRanges(): Promise<RangeSummary[]> {
+  return request('GET', '/api/ranges')
+}
+
+/**
+ * Get one range with its containers, network and times, and its current CPU and memory while it's
+ * running (GET /api/ranges/{rangeId}). Measuring takes a few seconds.
+ *
+ * Used by the system store when the operator selects a range (task 5.11.2). Rejects with ApiError
+ * status 404 when no range has this ID, and 502 when Docker can't be reached.
+ */
+export function getRange(rangeId: string): Promise<RangeDetail> {
+  return request('GET', `/api/ranges/${encodeURIComponent(rangeId)}`)
+}
+
+/**
+ * Get how many saved scenarios are approved, waiting for approval and rejected
+ * (GET /api/scenarios/approval-counts).
+ *
+ * Used by the system store for the System page's scenario panel (task 5.11.3).
+ */
+export function getApprovalCounts(): Promise<ApprovalCounts> {
+  return request('GET', '/api/scenarios/approval-counts')
+}
+
+/**
+ * Get whether the AI planner's Ollama service is available and its model installed
+ * (GET /api/ollama/status).
+ *
+ * Used by the system store for the System page's AI planner panel (task 5.11.3). Rejects with
+ * ApiError status 503 when Ollama can't be reached, 504 when it takes too long, and 502 when its
+ * answer isn't valid.
+ */
+export function getOllamaStatus(): Promise<OllamaStatus> {
+  return request('GET', '/api/ollama/status')
 }
 
 /**

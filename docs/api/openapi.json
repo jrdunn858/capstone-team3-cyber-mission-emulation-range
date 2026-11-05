@@ -565,6 +565,46 @@
         }
       }
     },
+    "/api/scenarios/approval-counts": {
+      "get": {
+        "tags": [
+          "scenarios"
+        ],
+        "summary": "Count saved scenarios by approval status",
+        "description": "How many saved scenarios are approved, waiting for approval and rejected, for the System page (5.11.3).\n\nA status no scenario has counts 0.",
+        "operationId": "get_approval_counts_api_scenarios_approval_counts_get",
+        "responses": {
+          "200": {
+            "description": "How many saved scenarios have each status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalCounts"
+                },
+                "example": {
+                  "approved": 3,
+                  "pending_approval": 1,
+                  "rejected": 0
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The database can't be reached.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "detail": "The database is not reachable."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/scenarios/validate": {
       "post": {
         "tags": [
@@ -962,6 +1002,33 @@
   },
   "components": {
     "schemas": {
+      "ApprovalCounts": {
+        "properties": {
+          "approved": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Approved"
+          },
+          "pending_approval": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Pending Approval"
+          },
+          "rejected": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Rejected"
+          }
+        },
+        "type": "object",
+        "required": [
+          "approved",
+          "pending_approval",
+          "rejected"
+        ],
+        "title": "ApprovalCounts",
+        "description": "How many saved scenarios have each approval status. A status no scenario has counts 0."
+      },
       "ApprovalStatus": {
         "type": "string",
         "enum": [

@@ -22,6 +22,8 @@ SAVED_SCENARIO = {
     "approval_status": "approved",
 }
 
+APPROVAL_COUNTS = {"approved": 3, "pending_approval": 1, "rejected": 0}
+
 SCENARIO_INVALID = {
     "detail": (
         "Scenario validation failed (2 error(s)): target_template: Field required; "

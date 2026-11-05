@@ -44,6 +44,8 @@ environment was created), or `failed` with `cleanup_error` listing what remains.
 | POST | `/api/scenarios/{scenario_id}/approve` | 200 `PlanDecision` | 404, 409 if rejected, 422, 503 | 5.5.1 |
 | POST | `/api/scenarios/{scenario_id}/reject` | 200 `PlanDecision` | 404, 409 if approved, 422, 503 | 5.5.1 |
 | POST | `/api/scenarios/validate` | 200 `Scenario` | 422 `ScenarioInvalid` | 2.2.1 |
+| GET | `/api/scenarios/approval-counts` | 200 `ApprovalCounts` | 503 | 5.11.3 |
+| GET | `/api/ollama/status` | 200 `OllamaStatus` | 502, 503, 504 | 3.1 |
 
 Errors use FastAPI's `{"detail": "..."}` shape. An invalid scenario's 422 also lists each problem
 with its field (see [Saving scenarios and approving plans](#saving-scenarios-and-approving-plans)). An endpoint that uses the database answers **503**
@@ -272,6 +274,21 @@ same 404 as an unknown one.
 If Docker can't be reached, or stops responding (each lookup has a 10-second limit), or the backend
 was started without Docker access (`run-backend.ps1 -ApiOnly`), the answer is **502** with a fixed
 message, and the real error goes to the log.
+
+## Scenario counts and AI planner status
+
+The System page (5.11.3) also shows how many saved scenarios have each approval status, and whether
+the AI planner can be used.
+
+`GET /api/scenarios/approval-counts` answers with `approved`, `pending_approval` and `rejected`,
+including 0 for a status no scenario has. It only reads.
+
+`GET /api/ollama/status` is Epic 3's, and the dashboard uses it as it is. A 200 means Ollama answered,
+so `connected` is true, and `model_available` says whether the configured `model` is installed. If
+Ollama can't be reached the answer is **503**, if it takes longer than
+`OCMER_OLLAMA_TIMEOUT_SECONDS` (10 by default) it's **504**, and if its model list isn't valid it's
+**502**, each with a message in `detail`. It isn't in `openapi.json`, as its router's other endpoints
+aren't the dashboard's.
 
 ## Questions settled by the scenario schema
 

@@ -97,7 +97,7 @@ export const TERM_GROUPS: TermGroup[] = [
         term: 'Range',
         definition:
           'The isolated targets and private network built for one run, and torn down when it ends. Nothing ' +
-          'is shared between runs.',
+          'is shared between runs. The System page lists every range and points out any left behind.',
         example:
           "run-demo-0005's range: the containers ocmer-run-demo-0005-linux-target-1 (and so on) on the " +
           'private network ocmer-run-demo-0005-network.',

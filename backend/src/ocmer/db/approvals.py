@@ -93,3 +93,9 @@ def decide_plan(
             f"Scenario {scenario_id} is {row[0]}; only a scenario waiting for approval can be {decision}"
         )
     return PlanDecision(scenario_id, *row, decided=False)
+
+
+def count_plans_by_approval(conn: psycopg.Connection) -> dict[str, int]:
+    """How many saved scenarios have each approval status, with 0 for a status none has (5.11.3)."""
+    rows = conn.execute("SELECT approval_status, count(*) FROM ocmer.test_plans GROUP BY approval_status").fetchall()
+    return {**dict.fromkeys(APPROVAL_STATUSES, 0), **dict(rows)}

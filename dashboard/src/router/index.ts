@@ -28,6 +28,8 @@ const router = createRouter({
       component: () => import('@/views/ScenarioReviewView.vue'),
       props: true,
     },
+    // System status: every range and what needs attention (5.11.2)
+    { path: '/system', name: 'system', component: () => import('@/views/SystemView.vue') },
     // Help: how OCMER works (5.10.1)
     { path: '/help', name: 'help', component: () => import('@/views/HelpView.vue') },
     {
