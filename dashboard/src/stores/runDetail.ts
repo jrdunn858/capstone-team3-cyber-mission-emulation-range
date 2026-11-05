@@ -37,6 +37,9 @@ export const useRunDetailStore = defineStore('runDetail', () => {
    */
   const notFound = ref(false)
 
+  /** When the run last loaded, as an ISO timestamp; null before that and after a failed load. */
+  const checkedAt = ref<string | null>(null)
+
   /** The run's attacker events, oldest first. Empty when the run has no events. */
   const events = ref<AttackerEvent[]>([])
 
@@ -91,6 +94,7 @@ export const useRunDetailStore = defineStore('runDetail', () => {
     if (runId !== currentRunId) {
       currentRunId = runId
       run.value = null
+      checkedAt.value = null
       error.value = null
       notFound.value = false
       events.value = []
@@ -104,11 +108,13 @@ export const useRunDetailStore = defineStore('runDetail', () => {
       const result = await getRun(runId)
       if (request !== latestRunRequest) return
       run.value = result
+      checkedAt.value = new Date().toISOString()
       error.value = null
       notFound.value = false
     } catch (caught) {
       if (request !== latestRunRequest) return
       run.value = null
+      checkedAt.value = null
       // A 404 means the ID doesn't exist, which the page shows as "Run not found" rather than
       // as an error. Any other failure (server down, 5xx) goes into error instead.
       notFound.value = caught instanceof ApiError && caught.status === 404
@@ -187,6 +193,7 @@ export const useRunDetailStore = defineStore('runDetail', () => {
     loading,
     error,
     notFound,
+    checkedAt,
     events,
     eventsLoading,
     eventsError,

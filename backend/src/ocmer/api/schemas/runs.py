@@ -109,8 +109,9 @@ class RunDetail(RunSummary):
 
     environment_config: dict[str, str] = Field(
         description=(
-            "Configuration values the target template was started with for this run. Two runs of the same "
-            "template can differ here, which is how the dashboard shows which environment change broke a test."
+            "The settings the scenario asks for, copied onto the run when it's created. Nothing applies them "
+            "to the target yet. Two runs of the same template can differ here, which is how run comparison "
+            "and failure tracing will show which environment change broke a test."
         )
     )
     peak_cpu_percent: float | None = Field(
