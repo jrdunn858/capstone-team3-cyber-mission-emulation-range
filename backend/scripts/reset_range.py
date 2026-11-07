@@ -4,12 +4,21 @@ Tears down and recreates a range from code, reusing its recorded
 configuration (profile and replica count). Choose the end state with
 ``--create`` (default): targets are recreated but not started, or
 ``--start``: the recreated targets are also started, leaving the range
-running (tasks 1.3.1 and 1.3.5).
+running (tasks 1.3.1 and 1.3.5). After resetting with ``--start``, a
+network health check pings every pair of running containers to verify
+they can communicate over the range network (skipped when fewer than
+two run) and is reported as a ``network_health`` lifecycle event in
+``data/lifecycle.log``.
 
 Usage, from the ``backend/`` directory:
 
     uv run python scripts/reset_range.py range-001 --create
     uv run python scripts/reset_range.py range-001 --start
+
+Exit codes: 0 when the reset succeeds and (with ``--start``) its
+containers can communicate or the check was skipped; 1 when the reset
+fails, the containers cannot communicate, or the check itself fails
+to run.
 
 After resetting with ``--start``, verify the recreated targets are
 running (new container IDs) with:
@@ -62,6 +71,16 @@ def main() -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
+    # The reset itself succeeded; a network health failure does not undo it,
+    # but it is reported (and fails the script) so it cannot pass unnoticed.
+    # Only meaningful with --start: without it nothing is running to test.
+    if args.start:
+        try:
+            result["network_health"] = lifecycle.check_network_health(args.range_id)
+        except RangeError as exc:
+            result["network_health"] = {"status": "error", "message": str(exc)}
+
+    exit_code = 0
     print(json.dumps(result, indent=2))
     if args.start:
         print(
@@ -69,6 +88,8 @@ def main() -> int:
             f"  docker ps --filter label=com.docker.compose.project=ocmer-{args.range_id}",
             sep="\n",
         )
+        if result["network_health"]["status"] == "failed":
+            exit_code = 1
     else:
         print(
             "\nVerify with:",
@@ -76,7 +97,7 @@ def main() -> int:
             ' --format "{{.ID}} {{.Names}} {{.Status}}"',
             sep="\n",
         )
-    return 0
+    return exit_code
 
 
 if __name__ == "__main__":

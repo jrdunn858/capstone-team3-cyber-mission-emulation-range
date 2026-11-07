@@ -58,6 +58,12 @@ created or stopped environment with:
 uv run python scripts/start_range.py range-001
 ```
 
+After a successful start, the script runs a network health check — every
+pair of running containers is pinged over the range network to verify they
+can communicate (skipped when fewer than two containers run) — and reports
+it as a `network_health` event in `data/lifecycle.log`. A failed check
+names each pair that could not communicate and exits nonzero.
+
 Stop a running environment while preserving its containers for restart with:
 
 ```bash
@@ -83,6 +89,12 @@ the recreated targets — with:
 uv run python scripts/reset_range.py range-001 --create
 uv run python scripts/reset_range.py range-001 --start
 ```
+
+With `--start`, the script then runs the same network health check as
+`start_range.py` (every pair of running containers pinged over the range
+network, skipped when fewer than two run) and reports it as a
+`network_health` event in `data/lifecycle.log`; a failed check names
+each pair that could not communicate and exits nonzero.
 
 Create a *run's* environment, keyed by run ID (task 1.4.2) — every
 resource is named and labeled with the run key
