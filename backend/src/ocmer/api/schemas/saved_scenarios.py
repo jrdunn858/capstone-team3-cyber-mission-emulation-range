@@ -27,6 +27,14 @@ class SavedScenario(BaseModel):
     approval_status: ApprovalStatus = Field(description="approved, since a person wrote the scenario.")
 
 
+class ApprovalCounts(BaseModel):
+    """How many saved scenarios have each approval status. A status no scenario has counts 0."""
+
+    approved: int = Field(ge=0)
+    pending_approval: int = Field(ge=0)
+    rejected: int = Field(ge=0)
+
+
 class ScenarioSummary(BaseModel):
     """One saved scenario as shown when listing scenarios (2.3.2)."""
 
@@ -34,7 +42,6 @@ class ScenarioSummary(BaseModel):
     scenario_name: str
     target_template: str = Field(description="Target template from the Epic 1 catalog, e.g. linux-basic.")
     approval_status: ApprovalStatus
-
 
 
 class FieldError(BaseModel):
