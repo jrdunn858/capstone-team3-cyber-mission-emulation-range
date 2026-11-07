@@ -133,8 +133,10 @@ def kill_run(
     """Stop a pending or running run, tear its environment down and record who stopped it and why (5.4.1).
 
     Answers once the run is killed, normally within a few seconds. A second request while the first is
-    still stopping the run gets the first one's kill record and doesn't tear down again. If the
-    environment can't be reached, the run stays active and the answer is 502, within a minute.
+    still stopping the run gets the first one's kill record and doesn't tear down again, and a request
+    for a run that's already killed is answered 409 without touching its environment, so repeated
+    kills never clean up twice (1.5.6). If the environment can't be reached, the run stays active and
+    the answer is 502, within a minute.
     """
     try:
         record = claim_kill(conn, run_id, request.requested_by, request.reason)

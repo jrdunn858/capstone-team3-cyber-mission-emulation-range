@@ -77,6 +77,23 @@ with:
 uv run python scripts/destroy_range.py range-001
 ```
 
+Kill an environment instantly instead — the kill switch's environment half
+(story 1.5): force-removes containers and network with no stop step, reports
+any residue instead of failing on it, exit 0 even when leftovers were found
+— where `destroy_range.py` is the graceful shutdown, this is the instant
+delete button. Residue it leaves behind is then removed by the normal
+teardown (`destroy`) automatically (task 1.5.4); only when that can't remove
+it either does the output say so and name the `destroy_range.py` command. Repeated
+kills are safe (1.5.6): killing an already-killed environment is a no-op (`"killed"`,
+nothing to remove, exit 0), and a second `POST /api/runs/{run_id}/kill` answers
+409 without tearing down again:
+
+```bash
+uv run python scripts/kill_run.py run-20261030-141530-123456 --reason "operator halted the test"
+```
+
+See [1.5-Killswitch.md](Documentation/1.5-Killswitch.md).
+
 Reset an environment to its starting state — running targets are stopped
 gracefully, then the environment is torn down and recreated with its
 original configuration (profile, replica count). The recreated
@@ -111,7 +128,7 @@ uv run python scripts/create_run_environment.py --run-key run-20261030-141530-12
 
 All other environment scripts accept the run key in place of a range ID
 (`range_status.py`, `stop_range.py`, `reset_range.py`,
-`destroy_range.py`), since a run's environment is a range whose ID is
+`destroy_range.py`, `kill_run.py`), since a run's environment is a range whose ID is
 the run key.
 
 After a teardown, check that no containers or networks were left

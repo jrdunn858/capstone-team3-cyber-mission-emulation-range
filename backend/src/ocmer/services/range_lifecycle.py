@@ -54,6 +54,13 @@ the range's network by its exact name (1.4.4), so failed cleanup cannot
 pass unnoticed. It only reports — removing residue stays with
 ``destroy`` or the operator. Also an implementation extension.
 
+Story 1.5 adds ``kill``: the kill switch's environment half, an instant
+best-effort teardown. Unlike ``destroy`` it has no stop step, tries each
+Docker call once at the quick time limit, never requires the environment
+to exist, and tolerates leftovers — reporting them through the teardown
+check instead of failing. ``ocmer.services.kill_switch`` and
+``scripts/kill_run.py`` use it; also an implementation extension.
+
 ``check_network_health`` verifies container-to-container communication on
 a range's internal network by pinging every pair of running containers
 (skipped when fewer than two run). ``scripts/start_range.py`` runs it
@@ -880,6 +887,105 @@ class DockerComposeRangeLifecycle:
             "status": "leftovers_found" if found else "clean",
             "leftover_containers": leftovers,
             "leftover_network": leftover_network,
+            "message": message,
+        }
+
+    def kill(self, range_id: str) -> dict:
+        """Kill an environment as fast as possible, best-effort (story 1.5).
+
+        The kill switch's environment half. Unlike ``destroy`` — the
+        graceful shutdown, which verifies removal and fails when
+        anything remains — ``kill`` is the instant delete button:
+        running containers are force-removed with no stop step, every
+        Docker call is tried once at the quick time limit, and a call
+        that fails or times out is skipped, not retried and never
+        fatal. Resources left behind are acceptable: they are reported
+        in ``leftovers`` (the teardown check's 1.4.3/1.4.4 residue
+        report) instead of failing the kill. An environment that
+        doesn't exist — a pending run whose environment was never
+        created, or one already killed — has nothing to remove and is
+        killed successfully; ``RangeNotFoundError`` is never raised.
+
+        Returns ``status`` ``killed`` with ``removed_containers`` /
+        ``removed_network`` naming what was removed and ``leftovers``
+        reporting what (if anything) remains. Only a malformed
+        ``range_id`` (``InvalidRangeError``) or a Docker that can't say
+        what is left (``RangeOperationError``) raise — an unanswerable
+        leftover check is an error, never a silent ``clean``.
+
+        An extension of the implementation class, not part of the
+        ``RangeLifecycle`` protocol.
+        """
+        self._log(logging.INFO, range_id, "kill", "begin")
+        try:
+            result = self._kill(range_id)
+        except RangeError as exc:
+            self._log(logging.ERROR, range_id, "kill", "failed", error=str(exc).splitlines()[0])
+            raise
+        leftovers = result["leftovers"]
+        count = len(leftovers["leftover_containers"]) + (1 if leftovers["leftover_network"] else 0)
+        self._log(logging.INFO, range_id, "kill", "success", status=result["status"], leftovers=count)
+        return result
+
+    def _kill(self, range_id: str) -> dict:
+        """Implementation of kill(); logging is handled by the public method."""
+        project = self._project_for_existing_range(range_id)
+        network = f"{project}-network"
+
+        # Discovery and removal are best-effort: one try per call at the quick
+        # time limit, and a failure is skipped, not retried. When Docker can't
+        # even be asked what exists, nothing is removed — the leftover check
+        # then asks strictly and raises, so the kill is reported as failed
+        # rather than silently doing nothing.
+        listing = self._run(
+            ["docker", "ps", "-a", "--filter", f"label=com.docker.compose.project={project}",
+             "--format", "{{.Names}}"],
+            check=False,
+        )
+        removed_containers: list[str] = []
+        removed_network: str | None = None
+        if listing.returncode != 0:
+            # An unanswerable leftover check is an error, never a "clean" report.
+            leftover_containers = self._list_containers(project)
+        else:
+            containers = listing.stdout.split()
+            network_exists = self._tolerant_network_exists(network)
+            if containers:
+                if self._run(["docker", "rm", "-f", *containers], check=False).returncode == 0:
+                    removed_containers = sorted(containers)
+            if network_exists:
+                if self._run(["docker", "network", "rm", network], check=False).returncode == 0:
+                    removed_network = network
+            # Leftover check (tasks 1.4.3/1.4.4): report what remains instead
+            # of failing the kill. The tolerant listing can't distinguish
+            # "nothing left" from "couldn't be asked", so an empty answer is
+            # confirmed strictly.
+            leftover_containers = self._tolerant_list_containers(project)
+            if not leftover_containers:
+                leftover_containers = self._list_containers(project)
+        leftover_network = network if self._network_exists(network) else None
+
+        leftovers = {
+            "status": "leftovers_found" if leftover_containers or leftover_network else "clean",
+            "leftover_containers": sorted(leftover_containers),
+            "leftover_network": leftover_network,
+        }
+        # With leftovers the registry entry is kept, so status() still reports
+        # the range and its residue can be cleaned up with destroy.
+        if leftovers["status"] == "clean":
+            self._remove_range_record(range_id)
+
+        left = len(leftover_containers) + (1 if leftover_network else 0)
+        if left:
+            message = f"Run environment killed. {left} resource(s) left behind, see leftovers."
+        else:
+            message = "Run environment killed. No resources left behind."
+        return {
+            "range_id": range_id,
+            "status": "killed",
+            "removed_containers": removed_containers,
+            "removed_network": removed_network,
+            "leftovers": leftovers,
             "message": message,
         }
 
