@@ -198,6 +198,66 @@ def test_reading_ranges_only_looks(docker, lifecycle, tmp_path):
     assert not (tmp_path / "ranges.json").exists()
 
 
+# ---- The kill switch itself (1.5).
+
+
+def test_kill_removes_containers_and_network_without_stopping_them(docker, lifecycle):
+    docker.containers[CONTAINER] = "running"
+    docker.networks.add(NETWORK)
+
+    report = lifecycle.kill(RANGE)
+
+    assert report["status"] == "killed"
+    assert report["removed_containers"] == [CONTAINER]
+    assert report["removed_network"] == NETWORK
+    assert report["leftovers"] == {
+        "status": "clean",
+        "leftover_containers": [],
+        "leftover_network": None,
+    }
+    # The instant delete button: no stop step before the removal.
+    assert "stop" not in {name for name, _ in docker.calls}
+
+
+def test_kill_without_an_environment_succeeds(docker, lifecycle):
+    report = lifecycle.kill(RANGE)
+
+    assert report["status"] == "killed"
+    assert report["removed_containers"] == []
+    assert report["removed_network"] is None
+    assert report["leftovers"]["status"] == "clean"
+
+
+def test_kill_tolerates_leftovers(docker, lifecycle):
+    docker.containers[CONTAINER] = "running"
+    docker.networks.add(NETWORK)
+    docker.fail.add("rm")  # the removal fails; the kill carries on
+
+    report = lifecycle.kill(RANGE)
+
+    assert report["status"] == "killed"  # leftovers don't fail the kill
+    assert report["removed_containers"] == []
+    assert report["removed_network"] == NETWORK
+    assert report["leftovers"]["status"] == "leftovers_found"
+    assert report["leftovers"]["leftover_containers"] == [CONTAINER]
+    assert report["leftovers"]["leftover_network"] is None
+
+
+def test_kill_removes_a_range_registry_entry_only_when_clean(docker, lifecycle, tmp_path):
+    docker.containers[CONTAINER] = "running"
+    docker.networks.add(NETWORK)
+    registry = tmp_path / "ranges.json"
+    registry.write_text(json.dumps({"ranges": {RANGE: {"profile": "baseline"}}}), encoding="utf-8")
+
+    docker.fail.add("rm")
+    lifecycle.kill(RANGE)
+    assert RANGE in json.loads(registry.read_text(encoding="utf-8"))["ranges"]
+
+    docker.fail.clear()
+    lifecycle.kill(RANGE)
+    assert RANGE not in json.loads(registry.read_text(encoding="utf-8"))["ranges"]
+
+
 # ---- What a kill's teardown (ocmer.services.kill_switch) does with these.
 
 
@@ -238,3 +298,97 @@ def test_a_network_lookup_failing_after_the_removal_is_not_recorded_as_verified(
 
     with pytest.raises(TeardownUnavailable):
         tear_down_run(RANGE, lifecycle)
+
+
+def test_a_clean_kill_does_not_run_the_normal_teardown(docker, lifecycle):
+    docker.containers[CONTAINER] = "running"
+    docker.networks.add(NETWORK)
+
+    assert tear_down_run(RANGE, lifecycle) == Cleanup("verified")
+
+    commands = [name for name, _ in docker.calls]
+    assert commands.count("rm") == 1  # the kill's removal only
+    assert commands.count("network rm") == 1
+
+
+def test_leftovers_are_routed_through_the_normal_teardown(docker, lifecycle):
+    docker.containers[CONTAINER] = "running"
+    docker.networks.add(NETWORK)
+    docker.fail.add("rm")  # the kill's removal fails
+    docker.after["network rm"] = lambda: docker.fail.discard("rm")  # the teardown's succeeds
+
+    assert tear_down_run(RANGE, lifecycle) == Cleanup("verified")
+
+    commands = [name for name, _ in docker.calls]
+    assert commands.count("rm") == 2  # the kill's failed try, then the normal teardown's
+    assert docker.containers == {}  # the normal teardown removed the residue
+
+
+def test_leftovers_the_normal_teardown_cant_remove_are_reported(docker, lifecycle):
+    docker.containers[CONTAINER] = "running"
+    docker.networks.add(NETWORK)
+    docker.fail.add("rm")  # both the kill's and the teardown's removal fail
+
+    assert tear_down_run(RANGE, lifecycle) == Cleanup(
+        "failed", f"Still present after teardown: container {CONTAINER}."
+    )
+
+
+def test_residue_that_vanished_before_the_teardown_leaves_no_registry_entry(docker, lifecycle, tmp_path):
+    registry = tmp_path / "ranges.json"
+    registry.write_text(json.dumps({"ranges": {RANGE: {"profile": "baseline"}}}), encoding="utf-8")
+    docker.networks.add(NETWORK)
+    docker.fail.add("network rm")  # the kill can't remove the network, so it keeps the registry entry
+    lookups = []
+
+    def network_lookup():
+        lookups.append(True)
+        if len(lookups) == 3:  # the teardown's first lookup: the network has gone by itself
+            docker.networks.discard(NETWORK)
+
+    docker.after["network ls"] = network_lookup
+
+    assert tear_down_run(RANGE, lifecycle) == Cleanup("verified")
+    assert RANGE not in json.loads(registry.read_text(encoding="utf-8"))["ranges"]
+    assert RANGE not in [item["range_id"] for item in lifecycle.list()["ranges"]]  # not left "missing"
+
+
+def test_only_what_remains_after_a_partial_teardown_is_named(docker, lifecycle):
+    docker.containers[CONTAINER] = "running"
+    docker.networks.add(NETWORK)
+    docker.fail.update({"rm", "network rm"})  # the kill's removals both fail
+    docker.after["network rm"] = lambda: docker.fail.discard("rm")  # the teardown's container removal works
+
+    assert tear_down_run(RANGE, lifecycle) == Cleanup(
+        "failed", f"Still present after teardown: network {NETWORK}."
+    )
+    assert docker.containers == {}  # the teardown did remove the container
+
+
+# ---- Repeated kills (1.5.6): no error, no second cleanup.
+
+
+def test_a_second_kill_of_an_already_killed_environment_runs_no_second_cleanup(docker, lifecycle):
+    docker.containers[CONTAINER] = "running"
+    docker.networks.add(NETWORK)
+
+    assert tear_down_run(RANGE, lifecycle) == Cleanup("verified")
+    assert tear_down_run(RANGE, lifecycle) == Cleanup("verified")  # no error, nothing left to do
+
+    commands = [name for name, _ in docker.calls]
+    assert commands.count("rm") == 1  # only the first kill removed anything
+    assert commands.count("network rm") == 1
+
+
+def test_a_repeated_kill_retries_leftover_residue_and_converges(docker, lifecycle):
+    docker.containers[CONTAINER] = "running"
+    docker.networks.add(NETWORK)
+    docker.fail.add("rm")  # the removal fails during the first kill and its teardown
+
+    assert tear_down_run(RANGE, lifecycle) == Cleanup(
+        "failed", f"Still present after teardown: container {CONTAINER}."
+    )
+
+    docker.fail.clear()  # whatever blocked the removal is gone
+    assert tear_down_run(RANGE, lifecycle) == Cleanup("verified")
+    assert docker.containers == {}
