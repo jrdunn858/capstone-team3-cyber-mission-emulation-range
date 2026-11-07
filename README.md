@@ -77,7 +77,10 @@ any residue instead of failing on it, exit 0 even when leftovers were found
 — where `destroy_range.py` is the graceful shutdown, this is the instant
 delete button. Residue it leaves behind is then removed by the normal
 teardown (`destroy`) automatically (task 1.5.4); only when that can't remove
-it either does the output say so and name the `destroy_range.py` command:
+it either does the output say so and name the `destroy_range.py` command. Repeated
+kills are safe (1.5.6): killing an already-killed environment is a no-op (`"killed"`,
+nothing to remove, exit 0), and a second `POST /api/runs/{run_id}/kill` answers
+409 without tearing down again:
 
 ```bash
 uv run python scripts/kill_run.py run-20261030-141530-123456 --reason "operator halted the test"

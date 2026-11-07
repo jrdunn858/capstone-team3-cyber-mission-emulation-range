@@ -332,3 +332,32 @@ def test_leftovers_the_normal_teardown_cant_remove_are_reported(docker, lifecycl
     assert tear_down_run(RANGE, lifecycle) == Cleanup(
         "failed", f"Still present after teardown: container {CONTAINER}."
     )
+
+
+# ---- Repeated kills (1.5.6): no error, no second cleanup.
+
+
+def test_a_second_kill_of_an_already_killed_environment_runs_no_second_cleanup(docker, lifecycle):
+    docker.containers[CONTAINER] = "running"
+    docker.networks.add(NETWORK)
+
+    assert tear_down_run(RANGE, lifecycle) == Cleanup("verified")
+    assert tear_down_run(RANGE, lifecycle) == Cleanup("verified")  # no error, nothing left to do
+
+    commands = [name for name, _ in docker.calls]
+    assert commands.count("rm") == 1  # only the first kill removed anything
+    assert commands.count("network rm") == 1
+
+
+def test_a_repeated_kill_retries_leftover_residue_and_converges(docker, lifecycle):
+    docker.containers[CONTAINER] = "running"
+    docker.networks.add(NETWORK)
+    docker.fail.add("rm")  # the removal fails during the first kill and its teardown
+
+    assert tear_down_run(RANGE, lifecycle) == Cleanup(
+        "failed", f"Still present after teardown: container {CONTAINER}."
+    )
+
+    docker.fail.clear()  # whatever blocked the removal is gone
+    assert tear_down_run(RANGE, lifecycle) == Cleanup("verified")
+    assert docker.containers == {}
