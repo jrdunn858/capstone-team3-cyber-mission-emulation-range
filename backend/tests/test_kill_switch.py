@@ -1,94 +1,87 @@
-"""Tearing down a killed run's environment (5.4.1), with a fake lifecycle instead of Docker."""
+"""Killing a run's environment (5.4.1, 1.5), with a fake lifecycle instead of Docker."""
 
 import pytest
 
 from ocmer.services import kill_switch
 from ocmer.services.kill_switch import Cleanup, TeardownUnavailable, tear_down_run
-from ocmer.services.range_lifecycle import RangeNotFoundError, RangeOperationError
+from ocmer.services.range_lifecycle import RangeOperationError
 
-
-class FakeLifecycle:
-    """Answers destroy and status the way the test sets up, and records the calls."""
-
-    def __init__(self, destroy=None, status=None):
-        self.destroy_error = destroy
-        self.status_answer = status
-        self.calls = []
-
-    def destroy(self, range_id):
-        self.calls.append(("destroy", range_id))
-        if self.destroy_error:
-            raise self.destroy_error
-        return {"range_id": range_id, "status": "destroyed"}
-
-    def status(self, range_id):
-        self.calls.append(("status", range_id))
-        if isinstance(self.status_answer, Exception):
-            raise self.status_answer
-        return self.status_answer
-
-
-def report(containers=(), network_exists=False):
-    """A lifecycle status report with these containers left."""
-    return {
-        "containers": [{"name": name, "status": "running"} for name in containers],
-        "network": {"name": "ocmer-run-0001-network", "exists": network_exists},
-    }
-
-
-INCOMPLETE = RangeOperationError("destruction of range 'run-0001' was incomplete. ...")
 DOCKER_DOWN = RangeOperationError("command failed: docker ps -a\nCannot connect to the Docker daemon")
 
 
-def test_the_runs_environment_is_destroyed():
-    lifecycle = FakeLifecycle()
+class FakeLifecycle:
+    """Answers kill the way the test sets up, and records the calls."""
+
+    def __init__(self, kill=None):
+        self.kill_answer = kill
+        self.calls = []
+
+    def kill(self, range_id):
+        self.calls.append(("kill", range_id))
+        if isinstance(self.kill_answer, Exception):
+            raise self.kill_answer
+        return self.kill_answer
+
+
+def kill_report(containers=(), network=None):
+    """A kill report with these resources left behind."""
+    return {
+        "range_id": "run-0001",
+        "status": "killed",
+        "removed_containers": [],
+        "removed_network": None,
+        "leftovers": {
+            "status": "leftovers_found" if containers or network else "clean",
+            "leftover_containers": list(containers),
+            "leftover_network": network,
+        },
+        "message": "Run environment killed.",
+    }
+
+
+def test_the_runs_environment_is_killed():
+    lifecycle = FakeLifecycle(kill=kill_report())
 
     assert tear_down_run("run-0001", lifecycle) == Cleanup("verified")
-    assert lifecycle.calls == [("destroy", "run-0001")]
+    assert lifecycle.calls == [("kill", "run-0001")]
 
 
 def test_a_run_without_an_environment_has_nothing_to_remove():
-    lifecycle = FakeLifecycle(destroy=RangeNotFoundError("no range with range_id 'run-0001' exists"))
+    # kill never raises RangeNotFoundError: an environment that doesn't exist
+    # is killed successfully with nothing to remove.
+    lifecycle = FakeLifecycle(kill=kill_report())
 
     assert tear_down_run("run-0001", lifecycle) == Cleanup("verified")
 
 
 def test_what_was_left_behind_is_listed():
     lifecycle = FakeLifecycle(
-        destroy=INCOMPLETE, status=report(["ocmer-run-0001-linux-target-1"], network_exists=True)
+        kill=kill_report(
+            containers=["ocmer-run-0001-linux-target-1"], network="ocmer-run-0001-network"
+        )
     )
 
     assert tear_down_run("run-0001", lifecycle) == Cleanup(
         "failed",
         "Still present after teardown: container ocmer-run-0001-linux-target-1, network ocmer-run-0001-network.",
     )
-    assert lifecycle.calls == [("destroy", "run-0001"), ("status", "run-0001")]
-
-
-@pytest.mark.parametrize(
-    "status", [RangeNotFoundError("no range"), report()], ids=["range gone", "nothing left"]
-)
-def test_a_failed_destroy_that_left_nothing_is_verified(status):
-    lifecycle = FakeLifecycle(destroy=INCOMPLETE, status=status)
-
-    assert tear_down_run("run-0001", lifecycle) == Cleanup("verified")
 
 
 def test_docker_being_unreachable_means_nothing_was_stopped():
-    lifecycle = FakeLifecycle(destroy=DOCKER_DOWN, status=DOCKER_DOWN)
+    lifecycle = FakeLifecycle(kill=DOCKER_DOWN)
 
     with pytest.raises(TeardownUnavailable, match="command failed: docker ps -a$"):
         tear_down_run("run-0001", lifecycle)
 
 
 def test_the_real_lifecycle_is_used_by_default_and_logged(monkeypatch):
-    lifecycle = FakeLifecycle()
+    lifecycle = FakeLifecycle(kill=kill_report())
     logging_set_up = []
     monkeypatch.setattr(kill_switch, "DockerComposeRangeLifecycle", lambda: lifecycle)
     monkeypatch.setattr(kill_switch, "setup_lifecycle_logging", lambda: logging_set_up.append(True))
 
     assert tear_down_run("run-0001") == Cleanup("verified")
-    assert lifecycle.calls == [("destroy", "run-0001")]
+    assert lifecycle.calls == [("kill", "run-0001")]
     assert logging_set_up == [True]
 
 

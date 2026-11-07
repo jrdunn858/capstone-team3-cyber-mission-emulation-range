@@ -198,6 +198,66 @@ def test_reading_ranges_only_looks(docker, lifecycle, tmp_path):
     assert not (tmp_path / "ranges.json").exists()
 
 
+# ---- The kill switch itself (1.5).
+
+
+def test_kill_removes_containers_and_network_without_stopping_them(docker, lifecycle):
+    docker.containers[CONTAINER] = "running"
+    docker.networks.add(NETWORK)
+
+    report = lifecycle.kill(RANGE)
+
+    assert report["status"] == "killed"
+    assert report["removed_containers"] == [CONTAINER]
+    assert report["removed_network"] == NETWORK
+    assert report["leftovers"] == {
+        "status": "clean",
+        "leftover_containers": [],
+        "leftover_network": None,
+    }
+    # The instant delete button: no stop step before the removal.
+    assert "stop" not in {name for name, _ in docker.calls}
+
+
+def test_kill_without_an_environment_succeeds(docker, lifecycle):
+    report = lifecycle.kill(RANGE)
+
+    assert report["status"] == "killed"
+    assert report["removed_containers"] == []
+    assert report["removed_network"] is None
+    assert report["leftovers"]["status"] == "clean"
+
+
+def test_kill_tolerates_leftovers(docker, lifecycle):
+    docker.containers[CONTAINER] = "running"
+    docker.networks.add(NETWORK)
+    docker.fail.add("rm")  # the removal fails; the kill carries on
+
+    report = lifecycle.kill(RANGE)
+
+    assert report["status"] == "killed"  # leftovers don't fail the kill
+    assert report["removed_containers"] == []
+    assert report["removed_network"] == NETWORK
+    assert report["leftovers"]["status"] == "leftovers_found"
+    assert report["leftovers"]["leftover_containers"] == [CONTAINER]
+    assert report["leftovers"]["leftover_network"] is None
+
+
+def test_kill_removes_a_range_registry_entry_only_when_clean(docker, lifecycle, tmp_path):
+    docker.containers[CONTAINER] = "running"
+    docker.networks.add(NETWORK)
+    registry = tmp_path / "ranges.json"
+    registry.write_text(json.dumps({"ranges": {RANGE: {"profile": "baseline"}}}), encoding="utf-8")
+
+    docker.fail.add("rm")
+    lifecycle.kill(RANGE)
+    assert RANGE in json.loads(registry.read_text(encoding="utf-8"))["ranges"]
+
+    docker.fail.clear()
+    lifecycle.kill(RANGE)
+    assert RANGE not in json.loads(registry.read_text(encoding="utf-8"))["ranges"]
+
+
 # ---- What a kill's teardown (ocmer.services.kill_switch) does with these.
 
 

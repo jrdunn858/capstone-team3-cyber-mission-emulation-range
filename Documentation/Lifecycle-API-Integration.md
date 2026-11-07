@@ -34,6 +34,11 @@ Implementation extensions (same class, not on the Protocol):
 | `reset(range_id, start=False)` | `status` `"created"`/`"running"`, `profile`, `replicas`, `containers`, `network`, `stopped_containers`, `removed_containers`, `removed_network`, `started_containers`, `message` | `RangeNotFoundError`, `InvalidRangeError`, `RangeOperationError` |
 | `verify_teardown(range_id)` | `status` `"clean"`/`"leftovers_found"`, `leftover_containers` (`{name, status}`), `leftover_network`, `message` | `InvalidRangeError`, `RangeOperationError` |
 | `check_network_health(range_id)` | `status` `"passed"`/`"failed"`/`"skipped"`, `pairs_tested`, `failed_pairs` (`{source, destination}`), `message` | `InvalidRangeError`, `RangeOperationError` |
+| `kill(range_id)` | `status` `"killed"`, `removed_containers` (names), `removed_network`, `leftovers` (`{status`, `leftover_containers` (names)`, `leftover_network}`), `message` — instant, best-effort; never raises `RangeNotFoundError` | `InvalidRangeError`, `RangeOperationError` |
+
+`kill` is the kill switch's environment half (story 1.5): used by
+`POST /api/runs/{run_id}/kill` through `ocmer.services.kill_switch.tear_down_run`,
+not by the range routes.
 
 All return plain `dict` — shape with Pydantic response models. `start`/`stop` on an already-started/stopped range succeed with an "already ..." message (idempotent), not errors.
 
