@@ -298,3 +298,37 @@ def test_a_network_lookup_failing_after_the_removal_is_not_recorded_as_verified(
 
     with pytest.raises(TeardownUnavailable):
         tear_down_run(RANGE, lifecycle)
+
+
+def test_a_clean_kill_does_not_run_the_normal_teardown(docker, lifecycle):
+    docker.containers[CONTAINER] = "running"
+    docker.networks.add(NETWORK)
+
+    assert tear_down_run(RANGE, lifecycle) == Cleanup("verified")
+
+    commands = [name for name, _ in docker.calls]
+    assert commands.count("rm") == 1  # the kill's removal only
+    assert commands.count("network rm") == 1
+
+
+def test_leftovers_are_routed_through_the_normal_teardown(docker, lifecycle):
+    docker.containers[CONTAINER] = "running"
+    docker.networks.add(NETWORK)
+    docker.fail.add("rm")  # the kill's removal fails
+    docker.after["network rm"] = lambda: docker.fail.discard("rm")  # the teardown's succeeds
+
+    assert tear_down_run(RANGE, lifecycle) == Cleanup("verified")
+
+    commands = [name for name, _ in docker.calls]
+    assert commands.count("rm") == 2  # the kill's failed try, then the normal teardown's
+    assert docker.containers == {}  # the normal teardown removed the residue
+
+
+def test_leftovers_the_normal_teardown_cant_remove_are_reported(docker, lifecycle):
+    docker.containers[CONTAINER] = "running"
+    docker.networks.add(NETWORK)
+    docker.fail.add("rm")  # both the kill's and the teardown's removal fail
+
+    assert tear_down_run(RANGE, lifecycle) == Cleanup(
+        "failed", f"Still present after teardown: container {CONTAINER}."
+    )

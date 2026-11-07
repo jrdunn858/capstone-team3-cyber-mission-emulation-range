@@ -38,7 +38,10 @@ Implementation extensions (same class, not on the Protocol):
 
 `kill` is the kill switch's environment half (story 1.5): used by
 `POST /api/runs/{run_id}/kill` through `ocmer.services.kill_switch.tear_down_run`,
-not by the range routes.
+not by the range routes. Residue a kill leaves behind is routed through the
+normal teardown there (1.5.4): `clean_up_leftovers` runs `destroy` on it
+automatically; only what `destroy` can't remove reaches the run record as a
+failed cleanup.
 
 All return plain `dict` — shape with Pydantic response models. `start`/`stop` on an already-started/stopped range succeed with an "already ..." message (idempotent), not errors.
 

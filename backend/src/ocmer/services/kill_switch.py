@@ -3,9 +3,10 @@
 POST /api/runs/{run_id}/kill calls tear_down_run once it has claimed the kill. A run's environment is
 the range whose range_id is the run's run_id (docs/api/dashboard-api.md), and tear_down_run stops it
 with the lifecycle's kill switch (1.5): an instant, best-effort teardown that force-removes the run's
-containers and network with no stop step, tolerating leftovers, which are then reported through the
-teardown check (1.4) as the run's cleanup result. The endpoint only needs what this returns, so it
-won't change.
+containers and network with no stop step. Residue it leaves behind is routed through the normal
+cleanup process (1.5.4): the lifecycle's destroy removes it and verifies nothing remains, so an
+operator doesn't have to clean up after a kill by hand. Only what the normal teardown can't remove is
+recorded as a failed cleanup. The endpoint only needs what this returns, so it won't change.
 """
 
 import logging
@@ -13,6 +14,8 @@ from dataclasses import dataclass
 
 from ocmer.services.range_lifecycle import (
     DockerComposeRangeLifecycle,
+    RangeError,
+    RangeNotFoundError,
     RangeOperationError,
     setup_lifecycle_logging,
 )
@@ -33,14 +36,16 @@ class TeardownUnavailable(Exception):
 
 
 def tear_down_run(run_id: str, lifecycle=None) -> Cleanup:
-    """Kill the run's environment instantly and report whether anything was left behind.
+    """Kill the run's environment instantly, then clean up what's left behind through the normal
+    teardown (1.5.4).
 
     A run whose environment was never created (a pending run) or is already gone has nothing to
-    remove, so its cleanup is verified. Resources left behind don't fail the kill; they are listed,
-    so the run's cleanup is recorded as failed and the residue can be removed afterwards. Raises
-    TeardownUnavailable when Docker can't be reached, so nothing was stopped. lifecycle is for
-    tests; by default it's the Docker Compose lifecycle, with its operations logged to
-    lifecycle.log.
+    remove, so its cleanup is verified. Residue the instant removal leaves behind is routed through
+    the lifecycle's destroy, which removes it and verifies nothing remains; only what destroy can't
+    remove is reported, so the run's cleanup is recorded as failed and the residue can be removed
+    afterwards. Raises TeardownUnavailable when Docker can't be reached, so nothing was stopped.
+    lifecycle is for tests; by default it's the Docker Compose lifecycle, with its operations logged
+    to lifecycle.log.
     """
     if lifecycle is None:
         try:
@@ -54,10 +59,29 @@ def tear_down_run(run_id: str, lifecycle=None) -> Cleanup:
     except RangeOperationError as error:
         raise TeardownUnavailable(str(error).splitlines()[0]) from error
 
-    leftovers = report["leftovers"]
+    return clean_up_leftovers(run_id, report["leftovers"], lifecycle)
+
+
+def clean_up_leftovers(run_id: str, leftovers: dict, lifecycle) -> Cleanup:
+    """Route residue the kill left behind through the normal teardown (1.5.4).
+
+    Nothing left behind needs no cleanup — and the kill already removed the range's registry entry,
+    so there is nothing for destroy to find. Otherwise destroy (the graceful teardown) removes the
+    residue and verifies nothing remains: a successful destroy is a verified cleanup, and residue
+    that vanished on its own between the two (RangeNotFoundError) too. A destroy that can't finish
+    leaves the run killed with a failed cleanup naming what the kill left behind — the run was
+    already stopped, so this is a failed cleanup, never a TeardownUnavailable.
+    """
     left = [f"container {name}" for name in leftovers["leftover_containers"]]
     if leftovers["leftover_network"]:
         left.append(f"network {leftovers['leftover_network']}")
     if not left:
         return Cleanup("verified")
-    return Cleanup("failed", f"Still present after teardown: {', '.join(left)}.")
+
+    try:
+        lifecycle.destroy(run_id)
+    except RangeNotFoundError:
+        return Cleanup("verified")
+    except RangeError:  # residue unremovable, or Docker can't be asked anymore
+        return Cleanup("failed", f"Still present after teardown: {', '.join(left)}.")
+    return Cleanup("verified")
