@@ -15,7 +15,6 @@ from dataclasses import dataclass
 from ocmer.services.range_lifecycle import (
     DockerComposeRangeLifecycle,
     RangeError,
-    RangeNotFoundError,
     RangeOperationError,
     setup_lifecycle_logging,
 )
@@ -67,21 +66,44 @@ def clean_up_leftovers(run_id: str, leftovers: dict, lifecycle) -> Cleanup:
 
     Nothing left behind needs no cleanup — and the kill already removed the range's registry entry,
     so there is nothing for destroy to find. Otherwise destroy (the graceful teardown) removes the
-    residue and verifies nothing remains: a successful destroy is a verified cleanup, and residue
-    that vanished on its own between the two (RangeNotFoundError) too. A destroy that can't finish
-    leaves the run killed with a failed cleanup naming what the kill left behind — the run was
-    already stopped, so this is a failed cleanup, never a TeardownUnavailable.
+    residue and verifies nothing remains: a successful destroy is a verified cleanup.
+
+    When destroy doesn't finish, because the residue vanished on its own before it looked
+    (RangeNotFoundError) or because it couldn't remove all of it, the environment is killed once
+    more to see what's really left now. Nothing left is a verified cleanup, and that kill removes
+    the registry entry the first one kept for the residue. Otherwise the cleanup fails, naming only
+    what remains. The run was already stopped, so this is a failed cleanup, never a
+    TeardownUnavailable.
     """
-    left = [f"container {name}" for name in leftovers["leftover_containers"]]
-    if leftovers["leftover_network"]:
-        left.append(f"network {leftovers['leftover_network']}")
-    if not left:
+    if not _named(leftovers):
         return Cleanup("verified")
 
     try:
         lifecycle.destroy(run_id)
-    except RangeNotFoundError:
-        return Cleanup("verified")
-    except RangeError:  # residue unremovable, or Docker can't be asked anymore
-        return Cleanup("failed", f"Still present after teardown: {', '.join(left)}.")
+    except RangeError:  # the residue vanished on its own, or destroy couldn't remove all of it
+        return _what_remains(run_id, leftovers, lifecycle)
     return Cleanup("verified")
+
+
+def _what_remains(run_id: str, leftovers: dict, lifecycle) -> Cleanup:
+    """The cleanup after a destroy that didn't finish, from a second kill's view of what's left.
+
+    destroy may have removed some of the residue before failing, or found none left, so the first
+    kill's report is out of date. It's used only when Docker can't say what's left anymore.
+    """
+    try:
+        leftovers = lifecycle.kill(run_id)["leftovers"]
+    except RangeError:
+        pass
+    left = _named(leftovers)
+    if not left:
+        return Cleanup("verified")
+    return Cleanup("failed", f"Still present after teardown: {', '.join(left)}.")
+
+
+def _named(leftovers: dict) -> list[str]:
+    """The resources a leftover report names, the way a run's cleanup error lists them."""
+    left = [f"container {name}" for name in leftovers["leftover_containers"]]
+    if leftovers["leftover_network"]:
+        left.append(f"network {leftovers['leftover_network']}")
+    return left

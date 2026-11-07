@@ -334,6 +334,37 @@ def test_leftovers_the_normal_teardown_cant_remove_are_reported(docker, lifecycl
     )
 
 
+def test_residue_that_vanished_before_the_teardown_leaves_no_registry_entry(docker, lifecycle, tmp_path):
+    registry = tmp_path / "ranges.json"
+    registry.write_text(json.dumps({"ranges": {RANGE: {"profile": "baseline"}}}), encoding="utf-8")
+    docker.networks.add(NETWORK)
+    docker.fail.add("network rm")  # the kill can't remove the network, so it keeps the registry entry
+    lookups = []
+
+    def network_lookup():
+        lookups.append(True)
+        if len(lookups) == 3:  # the teardown's first lookup: the network has gone by itself
+            docker.networks.discard(NETWORK)
+
+    docker.after["network ls"] = network_lookup
+
+    assert tear_down_run(RANGE, lifecycle) == Cleanup("verified")
+    assert RANGE not in json.loads(registry.read_text(encoding="utf-8"))["ranges"]
+    assert RANGE not in [item["range_id"] for item in lifecycle.list()["ranges"]]  # not left "missing"
+
+
+def test_only_what_remains_after_a_partial_teardown_is_named(docker, lifecycle):
+    docker.containers[CONTAINER] = "running"
+    docker.networks.add(NETWORK)
+    docker.fail.update({"rm", "network rm"})  # the kill's removals both fail
+    docker.after["network rm"] = lambda: docker.fail.discard("rm")  # the teardown's container removal works
+
+    assert tear_down_run(RANGE, lifecycle) == Cleanup(
+        "failed", f"Still present after teardown: network {NETWORK}."
+    )
+    assert docker.containers == {}  # the teardown did remove the container
+
+
 # ---- Repeated kills (1.5.6): no error, no second cleanup.
 
 
