@@ -64,7 +64,9 @@ def main() -> int:
         f"  docker ps --filter label=com.docker.compose.project=ocmer-{args.range_id}",
         sep="\n",
     )
-    return 1 if result["network_health"]["status"] == "failed" else 0
+    # Only a passed or skipped check succeeds: "error" means the check couldn't run,
+    # so whether the containers can communicate is unknown.
+    return 0 if result["network_health"]["status"] in ("passed", "skipped") else 1
 
 
 if __name__ == "__main__":
