@@ -54,6 +54,12 @@ the range's network by its exact name (1.4.4), so failed cleanup cannot
 pass unnoticed. It only reports — removing residue stays with
 ``destroy`` or the operator. Also an implementation extension.
 
+``check_network_health`` verifies container-to-container communication on
+a range's internal network by pinging every pair of running containers
+(skipped when fewer than two run). ``scripts/start_range.py`` runs it
+after a successful start so the result is logged as a lifecycle event
+(``op=network_health``). Also an implementation extension.
+
 Every Docker call has a time limit (task 5.4.5), so a Docker that stops
 responding can't hang an operation: a call that times out counts as any
 other failed Docker call.
@@ -875,6 +881,86 @@ class DockerComposeRangeLifecycle:
             "leftover_containers": leftovers,
             "leftover_network": leftover_network,
             "message": message,
+        }
+
+    def check_network_health(self, range_id: str) -> dict:
+        """Check that a range's containers can communicate with each other.
+
+        Pings every pair of the range's running containers over its
+        internal network (the target image installs ``iputils-ping``, so
+        ICMP is a valid connectivity test for these targets). Skipped
+        when fewer than two containers are running — with a single
+        container there is no container-to-container path to verify.
+        Like ``verify_teardown`` this is a check, not a repair: it
+        reports what it finds.
+
+        Returns a report with ``status`` ``passed`` (every pair
+        communicated), ``failed`` (with ``failed_pairs`` naming each
+        pair that could not), or ``skipped``. Finding a failure is a
+        *successful check*, not an error: only a malformed ``range_id``
+        (``InvalidRangeError``) or an unreachable Docker daemon
+        (``RangeOperationError``) raise.
+
+        An extension of the implementation class, not part of the
+        ``RangeLifecycle`` protocol.
+        """
+        return self._run_logged(
+            "network_health",
+            range_id,
+            lambda: self._check_network_health(range_id),
+        )
+
+    def _check_network_health(self, range_id: str) -> dict:
+        """Implementation of check_network_health(); logging is handled by the public method."""
+        project = self._project_for_existing_range(range_id)
+        states = self._list_container_states(project)
+        running = sorted(name for name, state in states.items() if state == "running")
+        if len(running) < 2:
+            return {
+                "range_id": range_id,
+                "status": "skipped",
+                "pairs_tested": 0,
+                "failed_pairs": [],
+                "message": (
+                    "Network health check skipped: fewer than two running "
+                    f"containers ({len(running)}), so there is no "
+                    "container-to-container path to test."
+                ),
+            }
+        # Every unordered pair: with the small replica counts ranges use,
+        # this stays a short check while covering each container pair once.
+        pairs = [(running[i], running[j]) for i in range(len(running)) for j in range(i + 1, len(running))]
+        failed_pairs = []
+        for source, destination in pairs:
+            result = self._run(
+                ["docker", "exec", source, "ping", "-c", "1", "-W", "2", destination],
+                check=False,
+            )
+            if result.returncode != 0:
+                failed_pairs.append({"source": source, "destination": destination})
+        if failed_pairs:
+            listing = "; ".join(
+                f"{pair['source']} -> {pair['destination']}" for pair in failed_pairs
+            )
+            return {
+                "range_id": range_id,
+                "status": "failed",
+                "pairs_tested": len(pairs),
+                "failed_pairs": failed_pairs,
+                "message": (
+                    f"Network health check failed: {len(failed_pairs)} of "
+                    f"{len(pairs)} container pair(s) could not communicate: {listing}."
+                ),
+            }
+        return {
+            "range_id": range_id,
+            "status": "passed",
+            "pairs_tested": len(pairs),
+            "failed_pairs": [],
+            "message": (
+                f"Network health check passed: all {len(pairs)} container pair(s) "
+                "can communicate over the range network."
+            ),
         }
 
     # ------------------------------------------------------------------
