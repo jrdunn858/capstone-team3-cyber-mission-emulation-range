@@ -13,7 +13,7 @@ from conftest import rejects
 from ocmer.api.schemas.saved_scenarios import ScenarioSummary
 from ocmer.api.schemas.scenarios import Scenario
 from ocmer.db.approvals import PlanAlreadyDecided, decide_plan
-from ocmer.db.runs import PlanNotApproved, create_run
+from ocmer.db.runs import PlanNotApproved, create_run, run_scenario
 from ocmer.db.scenarios import (
     ScenarioAlreadyExists,
     UnknownTargetTemplate,
@@ -387,6 +387,183 @@ def test_cli_list_scenarios_shows_name_target_template_and_approval_status(conn,
         "message": "3 saved scenario(s) found.",
     }
 
+
+def test_cli_run_scenario_builds_test_plan_for_approved_and_refuses_unapproved(conn, example_data, capsys):
+    import json
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from scripts.run_scenario import main as run_main
+
+    class FakeLifecycle:
+        def __init__(self):
+            self.calls = []
+
+        def create(self, range_id: str, profile: str = "baseline", replicas: int = 1):
+            self.calls.append(("create", range_id, profile, replicas))
+            return {"range_id": range_id, "status": "created", "profile": profile, "replicas": replicas}
+
+        def start(self, range_id: str):
+            self.calls.append(("start", range_id))
+            return {"range_id": range_id, "status": "running"}
+
+    approved = {
+        **copy.deepcopy(example_data),
+        "scenario_id": "scn-approved-run",
+        "scenario_name": "Approved Run Scenario",
+        "environment_config": {**example_data["environment_config"], "profile": "lab"},
+    }
+    pending = {
+        **copy.deepcopy(example_data),
+        "scenario_id": "scn-pending-run",
+        "scenario_name": "Pending Run Scenario",
+    }
+    rejected = {
+        **copy.deepcopy(example_data),
+        "scenario_id": "scn-rejected-run",
+        "scenario_name": "Rejected Run Scenario",
+    }
+
+    approved_plan_id = save_scenario(conn, approved)
+    save_scenario(conn, pending, approval_status="pending_approval")
+    save_scenario(conn, rejected, approval_status="pending_approval")
+    decide_plan(conn, "scn-rejected-run", "rejected", "reviewer", "Not approved for range execution")
+
+    # 1. Unapproved scenarios (pending_approval and rejected) are refused with no run record or lifecycle call.
+    lifecycle = FakeLifecycle()
+    with pytest.raises(PlanNotApproved, match="waiting for approval"):
+        run_scenario(conn, "scn-pending-run", lifecycle=lifecycle)  # type: ignore[arg-type]
+    with pytest.raises(PlanNotApproved, match="rejected"):
+        run_scenario(conn, "scn-rejected-run", lifecycle=lifecycle)  # type: ignore[arg-type]
+
+    assert run_main(["scn-pending-run"], conn=conn, lifecycle=lifecycle) == 1  # type: ignore[arg-type]
+    assert "waiting for approval" in capsys.readouterr().err
+    assert run_main(["scn-rejected-run"], conn=conn, lifecycle=lifecycle) == 1  # type: ignore[arg-type]
+    assert "rejected" in capsys.readouterr().err
+    assert lifecycle.calls == []
+    assert conn.execute("SELECT count(*) FROM ocmer.scenario_executions").fetchone()[0] == 0
+
+    # 2. Approved scenario creates a pending run record and hands the test plan to the lifecycle interface.
+    assert (
+        run_main(
+            ["scn-approved-run", "--run-key", "run-20261107-150000-000001", "--replicas", "2"],
+            conn=conn,
+            lifecycle=lifecycle,  # type: ignore[arg-type]
+        )
+        == 0
+    )
+    out = json.loads(capsys.readouterr().out)
+    assert out["run_key"] == "run-20261107-150000-000001"
+    assert out["plan_id"] == approved_plan_id
+    assert out["status"] == "pending"
+    assert out["scenario_id"] == "scn-approved-run"
+    assert out["profile"] == "lab"
+    assert out["replicas"] == 2
+    assert [tc["test_case_id"] for tc in out["test_cases"]] == ["tc-01", "tc-02"]
+    assert out["environment"]["range_id"] == "run-20261107-150000-000001"
+    assert out["environment"]["status"] == "created"
+    assert lifecycle.calls == [("create", "run-20261107-150000-000001", "lab", 2)]
+
+    row = conn.execute(
+        "SELECT plan_id, status, scenario_title_snapshot, template_key_snapshot"
+        " FROM ocmer.scenario_executions WHERE run_key = 'run-20261107-150000-000001'"
+    ).fetchone()
+    assert str(row[0]) == approved_plan_id
+    assert row[1] == "pending"
+    assert row[2] == "Approved Run Scenario"
+    assert row[3] == "linux-basic"
+
+    results = conn.execute(
+        """
+        SELECT r.test_case_key, r.execution_order, r.result
+        FROM ocmer.execution_test_results r
+        JOIN ocmer.scenario_executions e ON e.execution_id = r.execution_id
+        WHERE e.run_key = 'run-20261107-150000-000001'
+        ORDER BY r.execution_order
+        """
+    ).fetchall()
+    assert results == [("tc-01", 1, "pending"), ("tc-02", 2, "pending")]
+
+    # 3. Approving the pending plan with decide_plan allows it to be run and started via --start.
+    decide_plan(conn, "scn-pending-run", "approved", "reviewer", "Reviewed and approved")
+    assert (
+        run_main(
+            ["scn-pending-run", "--run-key", "run-20261107-150000-000002", "--start"],
+            conn=conn,
+            lifecycle=lifecycle,  # type: ignore[arg-type]
+        )
+        == 0
+    )
+    started_out = json.loads(capsys.readouterr().out)
+    assert started_out["run_key"] == "run-20261107-150000-000002"
+    assert started_out["environment"]["status"] == "running"
+    assert lifecycle.calls[-2:] == [
+        ("create", "run-20261107-150000-000002", "baseline", 1),
+        ("start", "run-20261107-150000-000002"),
+    ]
+
+
+def test_cli_run_scenario_saves_the_run_before_provisioning(empty_database_url, example_data, capsys, monkeypatch):
+    """The run is saved before its environment is provisioned, and a failed provisioning leaves it as error.
+
+    The conn fixture keeps a whole test in one transaction, which hides when things are committed,
+    so this runs the CLI on its own database the way the CLI is really used.
+    """
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    import scripts.run_scenario as run_scenario_script
+    from ocmer.config import settings
+    from ocmer.db.setup import prepare_database
+    from ocmer.services.range_lifecycle import RangeOperationError
+
+    prepare_database(empty_database_url)
+    with psycopg.connect(empty_database_url) as setup:
+        save_scenario(setup, example_data)
+    monkeypatch.setattr(settings, "database_url", empty_database_url)
+    scenario_id = example_data["scenario_id"]
+    seen_during_create = []
+
+    class WatchingLifecycle:
+        """Checks, while the environment is created, what another connection such as the dashboard sees."""
+
+        def __init__(self, fail=False):
+            self.fail = fail
+
+        def create(self, range_id: str, profile: str = "baseline", replicas: int = 1):
+            with psycopg.connect(empty_database_url, autocommit=True) as other:
+                seen_during_create.append(
+                    other.execute(
+                        "SELECT status FROM ocmer.scenario_executions WHERE run_key = %s", (range_id,)
+                    ).fetchone()
+                )
+                # The plan isn't held locked meanwhile, so it can still be approved, rejected or updated.
+                other.execute("SET lock_timeout = '2s'")
+                other.execute(
+                    "UPDATE ocmer.test_plans SET description = description WHERE scenario_key = %s",
+                    (scenario_id,),
+                )
+            if self.fail:
+                raise RangeOperationError("docker is unavailable")
+            return {"range_id": range_id, "status": "created"}
+
+        def start(self, range_id: str):
+            return {"range_id": range_id, "status": "running"}
+
+    assert run_scenario_script.main(
+        [scenario_id, "--run-key", "run-20261108-010000-000001"], lifecycle=WatchingLifecycle()
+    ) == 0
+    assert run_scenario_script.main(
+        [scenario_id, "--run-key", "run-20261108-010000-000002"], lifecycle=WatchingLifecycle(fail=True)
+    ) == 1
+    assert "docker is unavailable" in capsys.readouterr().err
+
+    assert seen_during_create == [("pending",), ("pending",)]
+    with psycopg.connect(empty_database_url) as check:
+        runs = check.execute("SELECT run_key, status FROM ocmer.scenario_executions ORDER BY run_key").fetchall()
+    assert runs == [("run-20261108-010000-000001", "pending"), ("run-20261108-010000-000002", "error")]
 
 
 class _PausesAfterPlanRead:

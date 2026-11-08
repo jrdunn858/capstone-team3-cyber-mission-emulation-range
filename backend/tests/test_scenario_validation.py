@@ -414,3 +414,158 @@ def test_invalid_scenario_does_not_start_a_run(example_data):
         create_run_for_scenario(FakeConn(), invalid_data)  # type: ignore[arg-type]
 
     assert executed_queries == []
+
+
+def test_cli_run_scenario_creates_run_record_and_hands_test_plan_to_lifecycle(
+    example_data, capsys, monkeypatch
+):
+    import sys
+    from contextlib import nullcontext
+
+    import psycopg
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    import ocmer.db.runs as runs_module
+    import scripts.run_scenario as run_scenario_script
+    from ocmer.db.runs import NewRun, PlanNotApproved, build_test_plan, run_scenario
+    from ocmer.services.range_lifecycle import RangeError
+
+    scenario = Scenario.model_validate(
+        {
+            **example_data,
+            "environment_config": {**example_data["environment_config"], "profile": "lab"},
+        }
+    )
+
+    class FakeLookupResult:
+        def __init__(self, row):
+            self._row = row
+
+        def fetchone(self):
+            return self._row
+
+    class FakeConn:
+        def __init__(self, approval_status="approved"):
+            self.approval_status = approval_status
+            self.created_runs = []
+            self.finished_runs = []
+
+        def execute(self, _sql, params=()):
+            if params[0] in (scenario.scenario_id, scenario.scenario_name):
+                return FakeLookupResult(("plan-1", scenario.scenario_id))
+            return FakeLookupResult(None)
+
+        def transaction(self):
+            return nullcontext()
+
+    class FakeLifecycle:
+        def __init__(self, fail_on_create=False):
+            self.calls = []
+            self.fail_on_create = fail_on_create
+
+        def create(self, range_id: str, profile: str = "baseline", replicas: int = 1):
+            self.calls.append(("create", range_id, profile, replicas))
+            if self.fail_on_create:
+                raise RangeError("docker daemon unavailable")
+            return {
+                "range_id": range_id,
+                "status": "created",
+                "profile": profile,
+                "replicas": replicas,
+                "containers": [],
+            }
+
+        def start(self, range_id: str):
+            self.calls.append(("start", range_id))
+            return {
+                "range_id": range_id,
+                "status": "running",
+                "containers": [{"name": f"ocmer-{range_id}-linux-target-1", "state": "running"}],
+            }
+
+    def fake_create_run(conn, plan_id, *, run_key=None):
+        if conn.approval_status != "approved":
+            state = "waiting for approval" if conn.approval_status == "pending_approval" else conn.approval_status
+            raise PlanNotApproved(f"Scenario {scenario.scenario_id} is {state}; only approved scenarios can be run")
+        assigned_key = run_key or "run-20261107-120000-000001"
+        conn.created_runs.append((plan_id, assigned_key))
+        return NewRun(execution_id="exec-1", run_key=assigned_key, status="pending")
+
+    monkeypatch.setattr(runs_module, "create_run", fake_create_run)
+    monkeypatch.setattr(runs_module, "load_scenario", lambda _conn, _key: scenario)
+    monkeypatch.setattr(
+        runs_module,
+        "finish_run",
+        lambda conn, run_key, status: conn.finished_runs.append((run_key, status)),
+    )
+
+    # 1. Running an approved scenario creates a run record and hands the test plan to the lifecycle interface.
+    approved_conn = FakeConn(approval_status="approved")
+    lifecycle = FakeLifecycle()
+    exit_code = run_scenario_script.main(
+        [scenario.scenario_id, "--run-key", "run-20261107-120000-000001", "--replicas", "2", "--start"],
+        conn=approved_conn,  # type: ignore[arg-type]
+        lifecycle=lifecycle,  # type: ignore[arg-type]
+    )
+    assert exit_code == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["run_key"] == "run-20261107-120000-000001"
+    assert out["status"] == "pending"
+    assert out["scenario_id"] == scenario.scenario_id
+    assert out["profile"] == "lab"
+    assert out["replicas"] == 2
+    assert len(out["test_cases"]) == len(scenario.test_cases)
+    assert out["environment"]["status"] == "running"
+    assert approved_conn.created_runs == [("plan-1", "run-20261107-120000-000001")]
+    assert lifecycle.calls == [
+        ("create", "run-20261107-120000-000001", "lab", 2),
+        ("start", "run-20261107-120000-000001"),
+    ]
+
+    # 2. Running an unapproved scenario (pending_approval or rejected) is refused and never touches lifecycle.
+    for unapproved_status, expected_phrase in (
+        ("pending_approval", "waiting for approval"),
+        ("rejected", "rejected"),
+    ):
+        unapproved_conn = FakeConn(approval_status=unapproved_status)
+        unapproved_lifecycle = FakeLifecycle()
+        with pytest.raises(PlanNotApproved, match=expected_phrase):
+            build_test_plan(unapproved_conn, scenario.scenario_id)  # type: ignore[arg-type]
+
+        code = run_scenario_script.main(
+            [scenario.scenario_id],
+            conn=unapproved_conn,  # type: ignore[arg-type]
+            lifecycle=unapproved_lifecycle,  # type: ignore[arg-type]
+        )
+        captured = capsys.readouterr()
+        assert code == 1
+        assert captured.out == ""
+        assert expected_phrase in captured.err
+        assert unapproved_conn.created_runs == []
+        assert unapproved_lifecycle.calls == []
+
+    # 3. If lifecycle provisioning fails with RangeError, the run record is marked 'error'.
+    failing_conn = FakeConn(approval_status="approved")
+    with pytest.raises(RangeError):
+        run_scenario(
+            failing_conn,  # type: ignore[arg-type]
+            scenario.scenario_id,
+            lifecycle=FakeLifecycle(fail_on_create=True),  # type: ignore[arg-type]
+            run_key="run-20261107-120000-000002",
+        )
+    assert failing_conn.finished_runs == [("run-20261107-120000-000002", "error")]
+
+    # 4. Invalid run key, unknown scenario, or unreachable database exits with code 1.
+    assert run_scenario_script.main([scenario.scenario_id, "--run-key", "bad-key"], conn=approved_conn) == 1  # type: ignore[arg-type]
+    assert "must start with 'run-'" in capsys.readouterr().err
+
+    assert run_scenario_script.main(["scn-does-not-exist"], conn=approved_conn, lifecycle=lifecycle) == 1  # type: ignore[arg-type]
+    assert "Scenario scn-does-not-exist not found" in capsys.readouterr().err
+
+    def unreachable_db(_url):
+        raise psycopg.OperationalError("connection refused")
+
+    monkeypatch.setattr(run_scenario_script, "prepare_database", unreachable_db)
+    assert run_scenario_script.main([scenario.scenario_id]) == 1
+    assert "error: could not reach PostgreSQL: connection refused" in capsys.readouterr().err
+
