@@ -13,6 +13,13 @@ from ocmer.config import settings
 from ocmer.db.setup import prepare_database
 from ocmer.services.range_lifecycle import RangeOperationError
 from ocmer.services.scenario_validation import ScenarioValidationError
+from ocmer.services.scenario_rejection import log_scenario_rejection
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from ocmer.services.scenario_validation import (
+    ScenarioValidationError,
+    ValidationIssue,
+)
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -53,13 +60,83 @@ async def docker_unavailable(request: Request, exc: RangeOperationError) -> JSON
 
 
 @app.exception_handler(ScenarioValidationError)
-async def scenario_invalid(request: Request, exc: ScenarioValidationError) -> JSONResponse:
-    # Every endpoint answers an invalid scenario the same way (5.5.1): every problem on one line in
-    # "detail", which the dashboard shows as the error message, and each one with its field in "errors".
-    errors = [FieldError(path=issue.path, message=issue.message, type=issue.error_type) for issue in exc.errors]
-    body = ScenarioInvalid(detail=str(exc), errors=errors)
-    return JSONResponse(status_code=422, content=body.model_dump())
+async def scenario_invalid(
+    request: Request,
+    exc: ScenarioValidationError,
+) -> JSONResponse:
+    scenario_id = None
 
+    try:
+        payload = await request.json()
+    except ValueError:
+        payload = None
+
+    if isinstance(payload, dict):
+        value = payload.get("scenario_id")
+        if isinstance(value, str):
+            scenario_id = value
+
+    request_id = log_scenario_rejection(
+        source=f"{request.method} {request.url.path}",
+        scenario_id=scenario_id,
+        reason=str(exc),
+        errors=exc.errors,
+    )
+
+    errors = [
+        FieldError(
+            path=issue.path,
+            message=issue.message,
+            type=issue.error_type,
+        )
+        for issue in exc.errors
+    ]
+    body = ScenarioInvalid(detail=str(exc), errors=errors)
+
+    return JSONResponse(
+        status_code=422,
+        content=body.model_dump(),
+        headers={"X-Request-ID": request_id},
+    )
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(
+    request: Request,
+    exc: RequestValidationError,
+) -> JSONResponse:
+    # Preserve FastAPI's existing response format.
+    response = await request_validation_exception_handler(request, exc)
+
+    if request.url.path not in {
+        "/api/scenarios",
+        "/api/scenarios/validate",
+        "/api/ollama/scenario",
+    }:
+        return response
+
+    issues = [
+        ValidationIssue(
+            path=".".join(str(part) for part in error["loc"]),
+            message=error["msg"],
+            error_type=error["type"],
+        )
+        for error in exc.errors()
+    ]
+
+    scenario_id = None
+    if isinstance(exc.body, dict):
+        value = exc.body.get("scenario_id")
+        if isinstance(value, str):
+            scenario_id = value
+
+    request_id = log_scenario_rejection(
+        source=f"{request.method} {request.url.path}",
+        scenario_id=scenario_id,
+        reason="Request body failed validation.",
+        errors=issues,
+    )
+    response.headers["X-Request-ID"] = request_id
+    return response
 
 app.include_router(runs.router)
 app.include_router(scenarios.router)

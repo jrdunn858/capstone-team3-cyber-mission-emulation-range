@@ -330,8 +330,7 @@ def validate_candidate(
     template_id: str,
     catalog: dict[str, Any],
 ) -> Scenario:
-    """Validate an AI-generated candidate against the shared schema and template catalog (3.2)."""
-    # Look up the chosen template in the approved AI catalog by its template_id.
+    """Validate an AI candidate against the shared schema and approved catalog."""
     template = next(
         (
             item
@@ -341,10 +340,20 @@ def validate_candidate(
         None,
     )
     if template is None:
-        raise InvalidCandidateError("Unknown scenario template.")
+        issue = ValidationIssue(
+            path="template_id",
+            message=f"Unknown scenario template: {template_id!r}.",
+            error_type="unknown_scenario_template",
+        )
+        raise InvalidCandidateError(
+            issue.message,
+            errors=[issue],
+        )
 
     shared_path = (settings.data_dir / "scenario.schema.json").resolve()
-    ai_path = (settings.data_dir / "ai" / "scenario.schema.json").resolve()
+    ai_path = (
+        settings.data_dir / "ai" / "scenario.schema.json"
+    ).resolve()
 
     shared_schema = json.loads(
         shared_path.read_text(encoding="utf-8-sig")
@@ -356,7 +365,7 @@ def validate_candidate(
     Draft202012Validator.check_schema(shared_schema)
     Draft202012Validator.check_schema(ai_schema)
 
-    # Register the shared schema by URI so the AI schema's "$ref": "../scenario.schema.json" resolves locally.
+    # Resolve the AI schema's shared-schema reference locally.
     ai_schema["$id"] = ai_path.as_uri()
     registry = Registry().with_resource(
         shared_path.as_uri(),
@@ -364,28 +373,48 @@ def validate_candidate(
     )
     validator = Draft202012Validator(ai_schema, registry=registry)
 
-    # Check the AI-specific allowlist rules first.
-    error = next(validator.iter_errors(candidate), None)
-    if error is not None:
+    # Include field paths and reasons for AI schema failures.
+    schema_errors = list(validator.iter_errors(candidate))
+    if schema_errors:
+        issues = [
+            ValidationIssue(
+                path=_format_loc(tuple(error.path)),
+                message=error.message,
+                error_type=f"ai_schema_{error.validator}",
+            )
+            for error in schema_errors
+        ]
         raise InvalidCandidateError(
-            "The candidate does not match the approved AI scenario schema."
+            str(_build_error(issues)),
+            errors=issues,
         )
 
-    # Run the shared scenario validator (2.2.1) so AI candidates follow the exact same rules as CLI and API inputs.
+    # Apply shared rules, including unique test-case IDs.
     try:
         scenario = validate_scenario(candidate)
     except ScenarioValidationError as exc:
         raise InvalidCandidateError(
-            "The candidate does not satisfy the shared scenario rules.",
+            str(exc),
             errors=exc.errors,
         ) from exc
 
-    # Verify the AI did not alter any fields that the catalog marks as fixed for the selected template.
-    for field in catalog["generation_policy"]["fixed_fields"]:
-        if candidate.get(field) != template["scenario"][field]:
-            raise InvalidCandidateError(
+    # Report every fixed field changed from the selected template.
+    fixed_field_issues = [
+        ValidationIssue(
+            path=field,
+            message=(
                 f"The candidate changed fixed field '{field}' "
                 f"for template '{template_id}'."
-            )
+            ),
+            error_type="fixed_field_changed",
+        )
+        for field in catalog["generation_policy"]["fixed_fields"]
+        if candidate.get(field) != template["scenario"][field]
+    ]
+    if fixed_field_issues:
+        raise InvalidCandidateError(
+            str(_build_error(fixed_field_issues)),
+            errors=fixed_field_issues,
+        )
 
     return scenario
