@@ -1,4 +1,4 @@
-"""Save a scenario file into the database and read it back (2.4.2, 2.4.3).
+"""Save a scenario file into the database and read it back (2.3.2, 2.4.2, 2.4.3).
 
 A scenario file maps onto the spec's tables like this:
   scenario            -> one row in test_plans (scenario_id is saved as scenario_key)
@@ -19,7 +19,9 @@ from typing import Any, Mapping
 from pathlib import Path
 
 import psycopg
+from psycopg.rows import dict_row
 
+from ocmer.api.schemas.saved_scenarios import ScenarioSummary
 from ocmer.api.schemas.scenarios import Scenario
 from ocmer.db.approvals import PlanAlreadyDecided
 from ocmer.services.scenario_validation import UnknownTargetTemplate, validate_scenario
@@ -32,6 +34,15 @@ class ScenarioAlreadyExists(ValueError):
 # A scenario is saved ready to run, or waiting for a person to approve it. Only
 # ocmer.db.approvals.decide_plan rejects one, since a rejection records who and why.
 SAVED_APPROVAL_STATUSES = frozenset({"approved", "pending_approval"})
+
+_LIST_SCENARIOS = """
+SELECT p.scenario_key AS scenario_id, p.title AS scenario_name,
+       t.template_key AS target_template, p.approval_status
+FROM ocmer.test_plans p
+JOIN ocmer.environment_configurations c ON c.config_id = p.config_id
+JOIN ocmer.target_templates t ON t.template_id = c.template_id
+ORDER BY p.created_at ASC, p.scenario_key ASC
+"""
 
 
 def _remove_plan_test_cases(conn: psycopg.Connection, plan_id: Any) -> None:
@@ -298,3 +309,11 @@ def list_scenarios(conn: psycopg.Connection) -> list[Scenario]:
         if loaded is not None:
             scenarios.append(loaded)
     return scenarios
+
+
+def list_saved_scenarios(conn: psycopg.Connection) -> list[ScenarioSummary]:
+    """Return a summary of every saved scenario, oldest first (2.3.2)."""
+    with conn.cursor(row_factory=dict_row) as cursor:
+        return [ScenarioSummary.model_validate(row) for row in cursor.execute(_LIST_SCENARIOS)]
+
+

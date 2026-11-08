@@ -10,12 +10,14 @@ import psycopg
 from psycopg import errors
 
 from conftest import rejects
+from ocmer.api.schemas.saved_scenarios import ScenarioSummary
 from ocmer.api.schemas.scenarios import Scenario
 from ocmer.db.approvals import PlanAlreadyDecided, decide_plan
 from ocmer.db.runs import PlanNotApproved, create_run
 from ocmer.db.scenarios import (
     ScenarioAlreadyExists,
     UnknownTargetTemplate,
+    list_saved_scenarios,
     list_scenarios,
     load_scenario,
     save_scenario,
@@ -205,6 +207,41 @@ def test_list_scenarios_returns_every_saved_scenario_oldest_first(conn, example_
     )
 
 
+def test_list_saved_scenarios_returns_name_template_and_approval_status(conn, example_data):
+    assert list_saved_scenarios(conn) == []
+
+    approved = {**copy.deepcopy(example_data), "scenario_id": "scn-01-approved", "scenario_name": "Approved Scenario"}
+    pending = {**copy.deepcopy(example_data), "scenario_id": "scn-02-pending", "scenario_name": "Pending Scenario"}
+    rejected = {**copy.deepcopy(example_data), "scenario_id": "scn-03-rejected", "scenario_name": "Rejected Scenario"}
+
+    save_scenario(conn, approved)
+    save_scenario(conn, pending, approval_status="pending_approval")
+    save_scenario(conn, rejected, approval_status="pending_approval")
+    decide_plan(conn, "scn-03-rejected", "rejected", "reviewer", "Out of scope")
+
+    assert list_saved_scenarios(conn) == [
+        ScenarioSummary(
+            scenario_id="scn-01-approved",
+            scenario_name="Approved Scenario",
+            target_template=example_data["target_template"],
+            approval_status="approved",
+        ),
+        ScenarioSummary(
+            scenario_id="scn-02-pending",
+            scenario_name="Pending Scenario",
+            target_template=example_data["target_template"],
+            approval_status="pending_approval",
+        ),
+        ScenarioSummary(
+            scenario_id="scn-03-rejected",
+            scenario_name="Rejected Scenario",
+            target_template=example_data["target_template"],
+            approval_status="rejected",
+        ),
+    ]
+
+
+
 def test_two_scenarios_can_both_use_tc_01(conn, example_data):
     save_scenario(conn, Scenario.model_validate(example_data))
     other = copy.deepcopy(example_data)
@@ -296,6 +333,60 @@ def test_cli_load_scenario_updates_a_saved_scenario_and_reports_a_refusal(conn, 
     decide_plan(conn, "scn-rejected", "rejected", "reviewer", "Out of scope")
     assert load(rejected) == 1
     assert "was rejected" in capsys.readouterr().err
+
+
+def test_cli_list_scenarios_shows_name_target_template_and_approval_status(conn, example_data, capsys):
+    import json
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from scripts.list_scenarios import main as list_main
+
+    assert list_main([], conn=conn) == 0
+    empty_out = json.loads(capsys.readouterr().out)
+    assert empty_out == {
+        "scenarios": [],
+        "count": 0,
+        "message": "No saved scenarios found.",
+    }
+
+    approved = {**copy.deepcopy(example_data), "scenario_id": "scn-01-approved", "scenario_name": "Approved Scenario"}
+    pending = {**copy.deepcopy(example_data), "scenario_id": "scn-02-pending", "scenario_name": "Pending Scenario"}
+    rejected = {**copy.deepcopy(example_data), "scenario_id": "scn-03-rejected", "scenario_name": "Rejected Scenario"}
+
+    save_scenario(conn, approved)
+    save_scenario(conn, pending, approval_status="pending_approval")
+    save_scenario(conn, rejected, approval_status="pending_approval")
+    decide_plan(conn, "scn-03-rejected", "rejected", "reviewer", "Out of scope")
+
+    assert list_main([], conn=conn) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out == {
+        "scenarios": [
+            {
+                "scenario_id": "scn-01-approved",
+                "scenario_name": "Approved Scenario",
+                "target_template": example_data["target_template"],
+                "approval_status": "approved",
+            },
+            {
+                "scenario_id": "scn-02-pending",
+                "scenario_name": "Pending Scenario",
+                "target_template": example_data["target_template"],
+                "approval_status": "pending_approval",
+            },
+            {
+                "scenario_id": "scn-03-rejected",
+                "scenario_name": "Rejected Scenario",
+                "target_template": example_data["target_template"],
+                "approval_status": "rejected",
+            },
+        ],
+        "count": 3,
+        "message": "3 saved scenario(s) found.",
+    }
+
 
 
 class _PausesAfterPlanRead:

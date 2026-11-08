@@ -35,6 +35,15 @@ class ApprovalCounts(BaseModel):
     rejected: int = Field(ge=0)
 
 
+class ScenarioSummary(BaseModel):
+    """One saved scenario as shown when listing scenarios (2.3.2)."""
+
+    scenario_id: str
+    scenario_name: str
+    target_template: str = Field(description="Target template from the Epic 1 catalog, e.g. linux-basic.")
+    approval_status: ApprovalStatus
+
+
 class FieldError(BaseModel):
     """One problem with a scenario, and the field it's in."""
 
