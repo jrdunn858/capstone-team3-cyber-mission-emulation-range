@@ -1,4 +1,4 @@
-"""Create run records, build test plans, and move runs through their statuses (2.3.3, 2.4.4).
+"""Create run records, build test plans, and move runs through their statuses (2.3.3, 2.4.4, 2.4.5).
 
 A run record (one row in ocmer.scenario_executions) is created with a unique
 run ID *before* the target environment is provisioned, so every run can be
@@ -289,15 +289,16 @@ def mark_run_started(conn: psycopg.Connection, run_key: str) -> None:
     The Testing Center calls this once the environment is up and it is about
     to execute the first test case.
     """
-    updated = conn.execute(
-        """
-        UPDATE ocmer.scenario_executions
-        SET status = 'running', started_at = now()
-        WHERE run_key = %s AND status = 'pending' AND killed_at IS NULL
-        RETURNING run_key
-        """,
-        (run_key,),
-    ).fetchone()
+    with conn.transaction():
+        updated = conn.execute(
+            """
+            UPDATE ocmer.scenario_executions
+            SET status = 'running', started_at = now()
+            WHERE run_key = %s AND status = 'pending' AND killed_at IS NULL
+            RETURNING run_key
+            """,
+            (run_key,),
+        ).fetchone()
     if updated is None:
         raise InvalidRunTransition(
             f"Run {run_key!r} is not pending, so it can't be started. "
