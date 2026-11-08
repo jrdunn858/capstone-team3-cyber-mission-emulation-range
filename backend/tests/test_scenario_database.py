@@ -504,6 +504,66 @@ def test_cli_run_scenario_builds_test_plan_for_approved_and_refuses_unapproved(c
     ]
 
 
+def test_cli_run_scenario_saves_the_run_before_provisioning(empty_database_url, example_data, capsys, monkeypatch):
+    """The run is saved before its environment is provisioned, and a failed provisioning leaves it as error.
+
+    The conn fixture keeps a whole test in one transaction, which hides when things are committed,
+    so this runs the CLI on its own database the way the CLI is really used.
+    """
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    import scripts.run_scenario as run_scenario_script
+    from ocmer.config import settings
+    from ocmer.db.setup import prepare_database
+    from ocmer.services.range_lifecycle import RangeOperationError
+
+    prepare_database(empty_database_url)
+    with psycopg.connect(empty_database_url) as setup:
+        save_scenario(setup, example_data)
+    monkeypatch.setattr(settings, "database_url", empty_database_url)
+    scenario_id = example_data["scenario_id"]
+    seen_during_create = []
+
+    class WatchingLifecycle:
+        """Checks, while the environment is created, what another connection such as the dashboard sees."""
+
+        def __init__(self, fail=False):
+            self.fail = fail
+
+        def create(self, range_id: str, profile: str = "baseline", replicas: int = 1):
+            with psycopg.connect(empty_database_url, autocommit=True) as other:
+                seen_during_create.append(
+                    other.execute(
+                        "SELECT status FROM ocmer.scenario_executions WHERE run_key = %s", (range_id,)
+                    ).fetchone()
+                )
+                # The plan isn't held locked meanwhile, so it can still be approved, rejected or updated.
+                other.execute("SET lock_timeout = '2s'")
+                other.execute(
+                    "UPDATE ocmer.test_plans SET description = description WHERE scenario_key = %s",
+                    (scenario_id,),
+                )
+            if self.fail:
+                raise RangeOperationError("docker is unavailable")
+            return {"range_id": range_id, "status": "created"}
+
+        def start(self, range_id: str):
+            return {"range_id": range_id, "status": "running"}
+
+    assert run_scenario_script.main(
+        [scenario_id, "--run-key", "run-20261108-010000-000001"], lifecycle=WatchingLifecycle()
+    ) == 0
+    assert run_scenario_script.main(
+        [scenario_id, "--run-key", "run-20261108-010000-000002"], lifecycle=WatchingLifecycle(fail=True)
+    ) == 1
+    assert "docker is unavailable" in capsys.readouterr().err
+
+    assert seen_during_create == [("pending",), ("pending",)]
+    with psycopg.connect(empty_database_url) as check:
+        runs = check.execute("SELECT run_key, status FROM ocmer.scenario_executions ORDER BY run_key").fetchall()
+    assert runs == [("run-20261108-010000-000001", "pending"), ("run-20261108-010000-000002", "error")]
 
 
 class _PausesAfterPlanRead:

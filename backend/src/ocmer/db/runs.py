@@ -208,32 +208,37 @@ def build_test_plan(
     Looks up the saved scenario by ID or name, calls create_run (which raises
     PlanNotApproved if the scenario is waiting for approval or rejected), and
     packages the loaded scenario with its run record and lifecycle settings.
+
+    All of it is one transaction, so if any step fails nothing is saved. Like
+    create_run, it commits on its own unless the caller already has a transaction
+    open, so the run is saved before its environment is provisioned.
     """
-    row = conn.execute(
-        """
-        SELECT plan_id, scenario_key
-        FROM ocmer.test_plans
-        WHERE scenario_key = %s OR title = %s
-        ORDER BY (scenario_key = %s) DESC, created_at ASC
-        LIMIT 1
-        """,
-        (scenario_key, scenario_key, scenario_key),
-    ).fetchone()
-    if row is None:
-        raise PlanNotFound(f"Scenario {scenario_key} not found")
+    with conn.transaction():
+        row = conn.execute(
+            """
+            SELECT plan_id, scenario_key
+            FROM ocmer.test_plans
+            WHERE scenario_key = %s OR title = %s
+            ORDER BY (scenario_key = %s) DESC, created_at ASC
+            LIMIT 1
+            """,
+            (scenario_key, scenario_key, scenario_key),
+        ).fetchone()
+        if row is None:
+            raise PlanNotFound(f"Scenario {scenario_key} not found")
 
-    plan_id, stored_key = str(row[0]), str(row[1])
-    run = create_run(conn, plan_id, run_key=run_key)
-    scenario = load_scenario(conn, stored_key)
-    if scenario is None:
-        raise PlanNotFound(f"Scenario {stored_key} not found")
+        plan_id, stored_key = str(row[0]), str(row[1])
+        run = create_run(conn, plan_id, run_key=run_key)
+        scenario = load_scenario(conn, stored_key)
+        if scenario is None:
+            raise PlanNotFound(f"Scenario {stored_key} not found")
 
-    resolved_profile = profile or scenario.environment_config.get("profile", "baseline")
-    resolved_replicas = (
-        replicas
-        if replicas is not None
-        else int(scenario.environment_config.get("replicas", 1))
-    )
+        resolved_profile = profile or scenario.environment_config.get("profile", "baseline")
+        resolved_replicas = (
+            replicas
+            if replicas is not None
+            else int(scenario.environment_config.get("replicas", 1))
+        )
 
     return TestPlan(
         plan_id=plan_id,
@@ -256,7 +261,12 @@ def run_scenario(
     replicas: int | None = None,
     start: bool = False,
 ) -> tuple[TestPlan, dict[str, Any]]:
-    """Build a test plan from an approved scenario and hand it to the lifecycle interface (2.3.3)."""
+    """Build a test plan from an approved scenario and hand it to the lifecycle interface (2.3.3).
+
+    Pass a connection with no transaction open, as the CLI does. Then the run is saved
+    before the environment is provisioned, other connections such as the dashboard can
+    see it meanwhile, and if provisioning fails the run is saved as error.
+    """
     test_plan = build_test_plan(
         conn,
         scenario_key,

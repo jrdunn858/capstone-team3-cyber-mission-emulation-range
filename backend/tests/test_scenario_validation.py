@@ -420,6 +420,8 @@ def test_cli_run_scenario_creates_run_record_and_hands_test_plan_to_lifecycle(
     example_data, capsys, monkeypatch
 ):
     import sys
+    from contextlib import nullcontext
+
     import psycopg
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -452,6 +454,9 @@ def test_cli_run_scenario_creates_run_record_and_hands_test_plan_to_lifecycle(
             if params[0] in (scenario.scenario_id, scenario.scenario_name):
                 return FakeLookupResult(("plan-1", scenario.scenario_id))
             return FakeLookupResult(None)
+
+        def transaction(self):
+            return nullcontext()
 
     class FakeLifecycle:
         def __init__(self, fail_on_create=False):
