@@ -12,7 +12,7 @@ from ocmer.api.schemas.saved_scenarios import FieldError, ScenarioInvalid
 from ocmer.config import settings
 from ocmer.db.setup import prepare_database
 from ocmer.services.range_lifecycle import RangeOperationError
-from ocmer.services.scenario_validation import ScenarioValidationError
+
 from ocmer.services.scenario_rejection import log_scenario_rejection
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
