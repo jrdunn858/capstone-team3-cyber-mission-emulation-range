@@ -569,3 +569,145 @@ def test_cli_run_scenario_creates_run_record_and_hands_test_plan_to_lifecycle(
     assert run_scenario_script.main([scenario.scenario_id]) == 1
     assert "error: could not reach PostgreSQL: connection refused" in capsys.readouterr().err
 
+
+def test_cli_generate_scenario_loads_candidate_and_handles_unavailable_planner(
+    capsys, monkeypatch
+):
+    import io
+    import sys
+
+    import httpx
+    import psycopg
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    import scripts.generate_scenario as generate_scenario_script
+    from ocmer.services.scenario_generation import load_template_catalog
+
+    catalog = load_template_catalog()
+    template = catalog["templates"][0]
+    goal = template["supported_goals"][0]
+    candidate = copy.deepcopy(template["scenario"])
+    candidate["scenario_id"] = "scn-ai-ubuntu-check"
+    candidate["scenario_name"] = "AI Ubuntu 24.04 verification"
+
+    monkeypatch.setattr(ollama.settings, "ollama_base_url", "http://ollama.test:11434")
+    monkeypatch.setattr(ollama.settings, "ollama_model", "test-model")
+    real_async_client = httpx.AsyncClient
+
+    def install_ollama_handler(handler):
+        def create_client(**kwargs):
+            return real_async_client(
+                transport=httpx.MockTransport(handler),
+                **kwargs,
+            )
+
+        monkeypatch.setattr(ollama.httpx, "AsyncClient", create_client)
+
+    def valid_ollama_handler(request):
+        assert request.method == "POST"
+        assert str(request.url) == "http://ollama.test:11434/api/generate"
+        payload = json.loads(request.content)
+        assert payload["model"] == "test-model"
+        assert payload["stream"] is False
+        assert payload["format"] == "json"
+        assert json.dumps(goal) in payload["prompt"]
+        return httpx.Response(
+            200,
+            json={
+                "model": "test-model",
+                "response": json.dumps(
+                    {
+                        "supported": True,
+                        "template_id": template["template_id"],
+                        "candidate": candidate,
+                    }
+                ),
+                "done": True,
+            },
+        )
+
+    # 1. Valid goal as CLI argument returns and loads the candidate scenario from the AI planner.
+    install_ollama_handler(valid_ollama_handler)
+    assert generate_scenario_script.main([goal]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["loaded"] is True
+    assert out["valid"] is True
+    assert out["status"] == "loaded"
+    assert out["goal"] == goal
+    assert out["model"] == "test-model"
+    assert out["template_id"] == template["template_id"]
+    assert out["scenario_id"] == candidate["scenario_id"]
+    assert out["scenario_name"] == candidate["scenario_name"]
+    assert out["target_template"] == candidate["target_template"]
+    assert out["test_cases"] == ["tc-01"]
+    assert out["candidate"] == candidate
+    assert out["scenario"] == candidate
+    assert "generated and loaded successfully" in out["message"]
+
+    # 2. Reading the goal from stdin ('-') also loads the candidate scenario.
+    monkeypatch.setattr(sys, "stdin", io.StringIO(f"  {goal}\n"))
+    assert generate_scenario_script.main(["-"]) == 0
+    stdin_out = json.loads(capsys.readouterr().out)
+    assert stdin_out["loaded"] is True
+    assert stdin_out["candidate"] == candidate
+
+    # 3. When the AI planner is unavailable (connection failure, timeout, or HTTP error),
+    # the CLI shows an error and no scenario is created.
+    class NeverTouchDbConn:
+        def execute(self, *_args, **_kwargs):
+            raise AssertionError("No scenario should be saved when the AI planner is unavailable")
+
+        def transaction(self):
+            raise AssertionError("No transaction should open when the AI planner is unavailable")
+
+    for error_handler, expected_error in (
+        (
+            lambda req: (_ for _ in ()).throw(httpx.ConnectError("Connection refused", request=req)),
+            "Could not reach Ollama",
+        ),
+        (
+            lambda req: (_ for _ in ()).throw(httpx.ReadTimeout("Timed out", request=req)),
+            "Ollama took too long to generate a response",
+        ),
+        (
+            lambda _req: httpx.Response(404, json={"error": "model not found"}),
+            "Ollama could not find the model or endpoint",
+        ),
+    ):
+        install_ollama_handler(error_handler)
+        code = generate_scenario_script.main([goal], conn=NeverTouchDbConn())  # type: ignore[arg-type]
+        captured = capsys.readouterr()
+        assert code == 1
+        assert captured.out == ""
+        assert expected_error in captured.err
+
+    # 4. Blank goals, unsupported goals, and invalid AI candidate responses show an error and create no scenario.
+    assert generate_scenario_script.main(["   "], conn=NeverTouchDbConn()) == 1  # type: ignore[arg-type]
+    blank_captured = capsys.readouterr()
+    assert blank_captured.out == ""
+    assert "Enter a goal containing more than whitespace" in blank_captured.err
+
+    install_ollama_handler(
+        lambda _req: httpx.Response(
+            200,
+            json={"model": "test-model", "response": '{"supported": false}', "done": True},
+        )
+    )
+    assert generate_scenario_script.main(["Unsupported goal"], conn=NeverTouchDbConn()) == 1  # type: ignore[arg-type]
+    unsupported_captured = capsys.readouterr()
+    assert unsupported_captured.out == ""
+    assert "not supported" in unsupported_captured.err
+
+    # 5. Unreachable PostgreSQL when --save is passed prints an error and exits with code 1.
+    install_ollama_handler(valid_ollama_handler)
+    monkeypatch.setattr(
+        generate_scenario_script,
+        "prepare_database",
+        lambda _url: (_ for _ in ()).throw(psycopg.OperationalError("connection refused")),
+    )
+    assert generate_scenario_script.main([goal, "--save"]) == 1
+    db_captured = capsys.readouterr()
+    assert db_captured.out == ""
+    assert "error: could not reach PostgreSQL: connection refused" in db_captured.err
+
+

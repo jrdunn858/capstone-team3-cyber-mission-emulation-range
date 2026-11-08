@@ -640,3 +640,75 @@ def test_a_simultaneous_first_save_gets_already_exists(database_url, committed, 
     with psycopg.connect(database_url) as connection:
         with pytest.raises(ScenarioAlreadyExists):
             save_scenario(_PausesAfterPlanRead(connection, lambda: committed(example_data)), example_data)
+
+
+def test_cli_generate_scenario_saves_candidate_and_creates_nothing_when_unavailable(
+    conn, capsys, monkeypatch
+):
+    import json
+    import sys
+    from pathlib import Path
+
+    import httpx
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from ocmer.api.routes import ollama
+    from ocmer.services.scenario_generation import load_template_catalog
+    from scripts.generate_scenario import main as generate_main
+
+    catalog = load_template_catalog()
+    template = catalog["templates"][0]
+    goal = template["supported_goals"][0]
+    candidate = copy.deepcopy(template["scenario"])
+    candidate["scenario_id"] = "scn-ai-generated-db"
+    candidate["scenario_name"] = "AI Generated Ubuntu Check"
+
+    monkeypatch.setattr(ollama.settings, "ollama_base_url", "http://ollama.test:11434")
+    monkeypatch.setattr(ollama.settings, "ollama_model", "test-model")
+    real_async_client = httpx.AsyncClient
+
+    def install_ollama_handler(handler):
+        def create_client(**kwargs):
+            return real_async_client(
+                transport=httpx.MockTransport(handler),
+                **kwargs,
+            )
+
+        monkeypatch.setattr(ollama.httpx, "AsyncClient", create_client)
+
+    # 1. When the AI planner is unavailable, the CLI shows an error and no scenario is created in PostgreSQL.
+    install_ollama_handler(
+        lambda req: (_ for _ in ()).throw(httpx.ConnectError("Connection refused", request=req))
+    )
+    assert generate_main([goal], conn=conn) == 1
+    unavailable_captured = capsys.readouterr()
+    assert unavailable_captured.out == ""
+    assert "Could not reach Ollama" in unavailable_captured.err
+    assert conn.execute("SELECT count(*) FROM ocmer.test_plans").fetchone()[0] == 0
+
+    # 2. When the AI planner returns a valid candidate, the CLI loads it and saves it as pending_approval.
+    install_ollama_handler(
+        lambda _req: httpx.Response(
+            200,
+            json={
+                "model": "test-model",
+                "response": json.dumps(
+                    {
+                        "supported": True,
+                        "template_id": template["template_id"],
+                        "candidate": candidate,
+                    }
+                ),
+                "done": True,
+            },
+        )
+    )
+    assert generate_main([goal], conn=conn) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["loaded"] is True
+    assert out["saved"] is True
+    assert out["approval_status"] == "pending_approval"
+    assert out["candidate"] == candidate
+    assert load_scenario(conn, candidate["scenario_id"]) == Scenario.model_validate(candidate)
+    assert _approval(conn, candidate["scenario_id"]) == ("pending_approval", None)
+
