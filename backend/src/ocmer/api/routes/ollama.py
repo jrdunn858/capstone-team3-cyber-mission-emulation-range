@@ -1,6 +1,8 @@
 import httpx
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel
+from uuid import uuid4
+from ocmer.services.scenario_rejection import log_scenario_rejection
 
 from ocmer.api.schemas.ai_scenarios import (
     ScenarioGenerateRequest,
@@ -169,6 +171,8 @@ async def generate_response(
 async def generate_scenario(
     request: ScenarioGenerateRequest,
 ) -> ScenarioGenerateResponse:
+    request_id = str(uuid4())
+
     try:
         catalog = load_template_catalog()
     except (OSError, ValueError) as exc:
@@ -182,20 +186,49 @@ async def generate_scenario(
         OllamaGenerateRequest(prompt=prompt, format="json")
     )
 
+    template_id = None
+    candidate = None
+
     try:
         template_id, candidate = parse_scenario_output(
             generated.response, catalog
         )
         validate_candidate(candidate, template_id, catalog)
     except UnsupportedGoalError as exc:
+        log_scenario_rejection(
+            source="ollama.scenario",
+            request_id=request_id,
+            reason=str(exc),
+        )
         raise HTTPException(
             status_code=422,
             detail=str(exc),
+            headers={"X-Request-ID": request_id},
         ) from exc
     except (InvalidScenarioOutputError, InvalidCandidateError) as exc:
+        scenario_id = (
+            candidate.get("scenario_id")
+            if isinstance(candidate, dict)
+            else None
+        )
+        log_scenario_rejection(
+            source="ollama.scenario",
+            request_id=request_id,
+            scenario_id=(
+                scenario_id if isinstance(scenario_id, str) else None
+            ),
+            template_id=template_id,
+            reason=str(exc),
+            errors=(
+                exc.errors
+                if isinstance(exc, InvalidCandidateError)
+                else ()
+            ),
+        )
         raise HTTPException(
             status_code=502,
             detail=str(exc),
+            headers={"X-Request-ID": request_id},
         ) from exc
     except (OSError, ValueError) as exc:
         raise HTTPException(

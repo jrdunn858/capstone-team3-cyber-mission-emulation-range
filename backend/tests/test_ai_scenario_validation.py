@@ -93,3 +93,47 @@ def test_unknown_template_id_fails(catalog):
 
     with pytest.raises(InvalidCandidateError, match="Unknown"):
         validate_candidate(candidate, "unknown-template", catalog)
+
+def test_unknown_template_has_structured_reason(catalog):
+    candidate = deepcopy(catalog["templates"][0]["scenario"])
+
+    with pytest.raises(InvalidCandidateError) as exc_info:
+        validate_candidate(candidate, "unknown-template", catalog)
+
+    issue = exc_info.value.errors[0]
+    assert issue.path == "template_id"
+    assert issue.error_type == "unknown_scenario_template"
+    assert "unknown-template" in issue.message
+
+
+def test_missing_field_has_structured_reason(catalog):
+    template = catalog["templates"][0]
+    candidate = deepcopy(template["scenario"])
+    del candidate["scenario_id"]
+
+    with pytest.raises(InvalidCandidateError) as exc_info:
+        validate_candidate(candidate, template["template_id"], catalog)
+
+    assert any(
+        issue.error_type == "ai_schema_required"
+        and "scenario_id" in issue.message
+        for issue in exc_info.value.errors
+    )
+
+
+def test_wrong_template_reports_all_changed_fixed_fields(catalog):
+    candidate = deepcopy(catalog["templates"][1]["scenario"])
+    selected_id = catalog["templates"][0]["template_id"]
+
+    with pytest.raises(InvalidCandidateError) as exc_info:
+        validate_candidate(candidate, selected_id, catalog)
+
+    issues = exc_info.value.errors
+    assert {issue.path for issue in issues} == {
+        "vulnerability",
+        "test_cases",
+    }
+    assert all(
+        issue.error_type == "fixed_field_changed"
+        for issue in issues
+    )

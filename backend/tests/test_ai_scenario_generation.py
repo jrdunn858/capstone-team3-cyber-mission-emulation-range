@@ -237,3 +237,109 @@ def test_missing_catalog(client, monkeypatch):
 
     assert response.status_code == 500
     assert "catalog could not be loaded" in response.json()["detail"]
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "malformed_json",
+        "missing_field",
+        "unknown_template",
+        "changed_action",
+        "unsupported_goal",
+    ],
+)
+def test_rejection_is_logged(
+    client, catalog, mock_ollama, caplog, failure
+):
+    template = catalog["templates"][0]
+    candidate = deepcopy(template["scenario"])
+    template_id = template["template_id"]
+
+    if failure == "missing_field":
+        del candidate["scenario_name"]
+    elif failure == "unknown_template":
+        template_id = "unknown-template"
+    elif failure == "changed_action":
+        candidate["test_cases"][0]["action"] = "Unapproved action"
+
+    if failure == "malformed_json":
+        output = "{invalid JSON"
+    elif failure == "unsupported_goal":
+        output = '{"supported": false}'
+    else:
+        output = json.dumps(
+            {
+                "supported": True,
+                "template_id": template_id,
+                "candidate": candidate,
+            }
+        )
+
+    mock_ollama(lambda request: generation_response(output))
+
+    with caplog.at_level("WARNING", logger="uvicorn.error"):
+        response = client.post(
+            "/api/ollama/scenario",
+            json={"goal": "Check the target operating system"},
+        )
+
+    expected_status = 422 if failure == "unsupported_goal" else 502
+    assert response.status_code == expected_status
+    assert "candidate" not in response.json()
+
+    prefix = "Scenario rejection: "
+    rejection_records = [
+        json.loads(record.getMessage()[len(prefix):])
+        for record in caplog.records
+        if record.getMessage().startswith(prefix)
+    ]
+
+    assert len(rejection_records) == 1
+    rejection = rejection_records[0]
+
+    assert rejection["event"] == "scenario_rejected"
+    assert rejection["source"] == "ollama.scenario"
+    assert rejection["request_id"]
+    assert rejection["request_id"] == response.headers["X-Request-ID"]
+    assert rejection["reason"] == response.json()["detail"]
+
+    if failure in {"missing_field", "changed_action"}:
+        assert rejection["scenario_id"] == candidate["scenario_id"]
+        assert rejection["template_id"] == template["template_id"]
+        assert rejection["errors"]
+        assert all(
+            {"path", "message", "type"} <= issue.keys()
+            for issue in rejection["errors"]
+        )
+
+    if failure == "missing_field":
+        assert any(
+            "scenario_name" in issue["message"]
+            for issue in rejection["errors"]
+        )
+
+
+def test_valid_candidate_does_not_log_rejection(
+    client, catalog, mock_ollama, caplog
+):
+    template = catalog["templates"][0]
+    output = json.dumps(
+        {
+            "supported": True,
+            "template_id": template["template_id"],
+            "candidate": deepcopy(template["scenario"]),
+        }
+    )
+    mock_ollama(lambda request: generation_response(output))
+
+    with caplog.at_level("WARNING", logger="uvicorn.error"):
+        response = client.post(
+            "/api/ollama/scenario",
+            json={"goal": template["supported_goals"][0]},
+        )
+
+    assert response.status_code == 200
+    assert not any(
+        record.getMessage().startswith("Scenario rejection: ")
+        for record in caplog.records
+    )
