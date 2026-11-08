@@ -23,14 +23,8 @@ from ocmer.db.scenarios import list_saved_scenarios
 from ocmer.db.setup import prepare_database, with_timeout
 
 
-def main(
-    argv: list[str] | None = None,
-    *,
-    conn: psycopg.Connection | None = None,
-) -> int:
-    parser = argparse.ArgumentParser(
-        description="List all saved OCMER scenarios from the PostgreSQL database.",
-    )
+def main(argv: list[str] | None = None, *, conn: psycopg.Connection | None = None) -> int:
+    parser = argparse.ArgumentParser(description="List all saved OCMER scenarios from the PostgreSQL database.")
     parser.parse_args(argv)
 
     if conn is not None:

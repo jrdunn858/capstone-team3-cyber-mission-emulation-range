@@ -1,4 +1,4 @@
-"""Create run records and move them through their statuses (2.4.4).
+"""Create run records, build test plans, and move runs through their statuses (2.3.3, 2.4.4).
 
 A run record (one row in ocmer.scenario_executions) is created with a unique
 run ID *before* the target environment is provisioned, so every run can be
@@ -37,7 +37,14 @@ from typing import Any, Mapping
 import psycopg
 
 from ocmer.api.schemas.scenarios import Scenario
+from ocmer.db.approvals import PlanNotFound
 from ocmer.db.scenarios import load_scenario, save_scenario
+from ocmer.services.range_lifecycle import (
+    DockerComposeRangeLifecycle,
+    RangeError,
+    RangeLifecycle,
+    setup_lifecycle_logging,
+)
 from ocmer.services.scenario_validation import validate_scenario
 
 RUN_STATUSES = frozenset({"pending", "running", "passed", "failed", "killed", "error"})
@@ -80,6 +87,19 @@ class NewRun:
     execution_id: str
     run_key: str
     status: str
+
+
+@dataclass(frozen=True)
+class TestPlan:
+    """A test plan built from an approved scenario and its pending run record (2.3.3)."""
+
+    plan_id: str
+    execution_id: str
+    run_key: str
+    status: str
+    scenario: Scenario
+    profile: str
+    replicas: int
 
 
 def create_run(conn: psycopg.Connection, plan_id: str, *, run_key: str | None = None) -> NewRun:
@@ -173,6 +193,94 @@ def create_run_for_scenario(
         load_scenario(conn, validated.scenario_id)
         plan_id = str(row[0])
     return create_run(conn, plan_id, run_key=run_key)
+
+
+def build_test_plan(
+    conn: psycopg.Connection,
+    scenario_key: str,
+    *,
+    run_key: str | None = None,
+    profile: str | None = None,
+    replicas: int | None = None,
+) -> TestPlan:
+    """Build a test plan from an approved saved scenario and create its pending run record (2.3.3).
+
+    Looks up the saved scenario by ID or name, calls create_run (which raises
+    PlanNotApproved if the scenario is waiting for approval or rejected), and
+    packages the loaded scenario with its run record and lifecycle settings.
+    """
+    row = conn.execute(
+        """
+        SELECT plan_id, scenario_key
+        FROM ocmer.test_plans
+        WHERE scenario_key = %s OR title = %s
+        ORDER BY (scenario_key = %s) DESC, created_at ASC
+        LIMIT 1
+        """,
+        (scenario_key, scenario_key, scenario_key),
+    ).fetchone()
+    if row is None:
+        raise PlanNotFound(f"Scenario {scenario_key} not found")
+
+    plan_id, stored_key = str(row[0]), str(row[1])
+    run = create_run(conn, plan_id, run_key=run_key)
+    scenario = load_scenario(conn, stored_key)
+    if scenario is None:
+        raise PlanNotFound(f"Scenario {stored_key} not found")
+
+    resolved_profile = profile or scenario.environment_config.get("profile", "baseline")
+    resolved_replicas = (
+        replicas
+        if replicas is not None
+        else int(scenario.environment_config.get("replicas", 1))
+    )
+
+    return TestPlan(
+        plan_id=plan_id,
+        execution_id=run.execution_id,
+        run_key=run.run_key,
+        status=run.status,
+        scenario=scenario,
+        profile=resolved_profile,
+        replicas=resolved_replicas,
+    )
+
+
+def run_scenario(
+    conn: psycopg.Connection,
+    scenario_key: str,
+    *,
+    lifecycle: RangeLifecycle | None = None,
+    run_key: str | None = None,
+    profile: str | None = None,
+    replicas: int | None = None,
+    start: bool = False,
+) -> tuple[TestPlan, dict[str, Any]]:
+    """Build a test plan from an approved scenario and hand it to the lifecycle interface (2.3.3)."""
+    test_plan = build_test_plan(
+        conn,
+        scenario_key,
+        run_key=run_key,
+        profile=profile,
+        replicas=replicas,
+    )
+    if lifecycle is None:
+        setup_lifecycle_logging()
+        lifecycle = DockerComposeRangeLifecycle()
+
+    try:
+        environment = lifecycle.create(
+            test_plan.run_key,
+            profile=test_plan.profile,
+            replicas=test_plan.replicas,
+        )
+        if start:
+            environment = lifecycle.start(test_plan.run_key)
+    except RangeError:
+        finish_run(conn, test_plan.run_key, "error")
+        raise
+
+    return test_plan, environment
 
 
 def mark_run_started(conn: psycopg.Connection, run_key: str) -> None:
