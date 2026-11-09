@@ -6,7 +6,8 @@ from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
-from ocmer.api.routes import ollama, ranges, runs, scenarios
+
+from ocmer.api.routes import failure_reporting, ollama, ranges, runs, scenarios
 from ocmer.api.schemas import range_examples
 from ocmer.api.schemas.saved_scenarios import FieldError, ScenarioInvalid
 from ocmer.config import settings
@@ -139,6 +140,7 @@ async def invalid_request(
     return response
 
 app.include_router(runs.router)
+app.include_router(failure_reporting.router)
 app.include_router(scenarios.router)
 app.include_router(ollama.router)
 app.include_router(ranges.router)
