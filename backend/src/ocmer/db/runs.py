@@ -47,6 +47,8 @@ from ocmer.services.range_lifecycle import (
 )
 from ocmer.services.scenario_validation import validate_scenario
 
+from ocmer.services.run_environment import record_provisioning_settings
+
 RUN_STATUSES = frozenset({"pending", "running", "passed", "failed", "killed", "error"})
 FINISHED_STATUSES = frozenset({"passed", "failed", "killed", "error"})
 ACTIVE_STATUSES = frozenset({"pending", "running"})
@@ -239,6 +241,16 @@ def build_test_plan(
             if replicas is not None
             else int(scenario.environment_config.get("replicas", 1))
         )
+        
+        # Epic 4.5.1: save the resolved environment settings
+        # before Docker provisioning begins.
+        record_provisioning_settings(
+            conn,
+            run.run_key,
+            profile=resolved_profile,
+            replicas=resolved_replicas,
+        )
+
 
     return TestPlan(
         plan_id=plan_id,
