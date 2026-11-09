@@ -1,4 +1,4 @@
-"""Save a scenario file into the database and read it back (2.3.2, 2.4.2, 2.4.3).
+"""Save a scenario file into the database and read it back (2.3.2, 2.4.2, 2.4.3, 2.4.5).
 
 A scenario file maps onto the spec's tables like this:
   scenario            -> one row in test_plans (scenario_id is saved as scenario_key)
