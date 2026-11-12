@@ -11,6 +11,8 @@ and the file layout mirrors the API paths so mock mode (5.1.4) can map a request
 | `runs/<run_id>/events.json` | `GET /api/runs/{run_id}/events` (oldest first) |
 | `ranges.json` | `GET /api/ranges` (flagged first, then by ID) |
 | `ranges/<range_id>.json` | `GET /api/ranges/{range_id}` |
+| `scenarios.json` | `GET /api/scenarios` (oldest first); `src/api/mock.ts` applies `?approval_status=` |
+| `scenarios/<scenario_id>.json` | `GET /api/scenarios/{scenario_id}` |
 | `scenarios/approval-counts.json` | `GET /api/scenarios/approval-counts` |
 | `ollama/status.json` | `GET /api/ollama/status` |
 
@@ -54,11 +56,25 @@ states of the whole page can't be shown from fixtures; check them with `npm run 
 `model_available` to false. "Not available" comes from an error, so check it with `npm run dev:api`
 while Ollama isn't running.
 
+## Scenarios and what each one covers
+
+| Scenario | Approval | Covers |
+|---|---|---|
+| `scn-a` | approved | A scenario a person saved, so nobody decided it; 3 runs; a description and 5 test cases, as in its runs. |
+| `scn-b` | approved | An AI draft someone approved, with who, when and a note; 2 runs; no vulnerability ID. |
+| `scn-c` | approved | The `linux-hardened` template; 1 run. |
+| `scn-d` | pending_approval | An AI draft waiting for approval, so it offers Review; no runs. |
+| `scn-e` | rejected | Rejected, with who, when and why; no environment settings; no runs. |
+
+`scenarios/approval-counts.json` counts these five. Every status has a scenario, so the Scenarios
+page's empty states can't be shown from fixtures; check them with `npm run dev:api`.
+
 ## Changing the fixtures
 
 Keep them consistent with the contract: field names and enum values from
-`backend/src/ocmer/api/schemas/runs.py` and `ranges.py`, each `runs.json` and `ranges.json` entry
-matching its detail file, a range's `run_status` matching its run's `status`,
-`duration_seconds` equal to `ended_at` minus `started_at`, and no `pending` test cases on a
-finished run. A scenario names one target template (scenario schema, 2.1.1), so every run of
-the same `scenario_id` uses the same `target_template`.
+`backend/src/ocmer/api/schemas/runs.py`, `ranges.py` and `saved_scenarios.py`, each `runs.json`,
+`ranges.json` and `scenarios.json` entry matching its detail file, a range's `run_status` matching
+its run's `status`, `duration_seconds` equal to `ended_at` minus `started_at`, and no `pending` test
+cases on a finished run. A scenario names one target template (scenario schema, 2.1.1), so every run
+of the same `scenario_id` uses the same `target_template`, and a scenario's `run_count` is how many
+runs in `runs.json` have its `scenario_id`.

@@ -17,6 +17,8 @@
 //   POST /api/runs/{run_id}/kill      -> built from the run's fixture (see mockKill)
 //   GET  /api/ranges                  -> ranges.json
 //   GET  /api/ranges/{range_id}       -> ranges/{range_id}.json
+//   GET  /api/scenarios               -> scenarios.json, filtered by ?approval_status= (see mockScenarioList)
+//   GET  /api/scenarios/{scenario_id} -> scenarios/{scenario_id}.json
 //   GET  /api/scenarios/approval-counts -> scenarios/approval-counts.json
 //   GET  /api/ollama/status           -> ollama/status.json
 //
@@ -26,7 +28,15 @@
 // src/mocks/fixtures/README.md.
 
 import { ApiError } from './client'
-import type { KillRequest, KillResponse, RangeSummary, RunDetail, RunSummary } from './types'
+import type {
+  ApprovalStatus,
+  KillRequest,
+  KillResponse,
+  RangeSummary,
+  RunDetail,
+  RunSummary,
+  ScenarioSummary,
+} from './types'
 
 /**
  * Every fixture file, loaded when this module loads. Vite's import.meta.glob finds the files at
@@ -95,19 +105,44 @@ export async function mockRequest(method: string, path: string, body?: unknown):
     throw new ApiError(502, RANGES_UNAVAILABLE)
   }
 
+  // The scenario list's ?approval_status= is the only query string the API takes, so split it off
+  // before the path is matched to a fixture file.
+  const [pathname = path, query = ''] = path.split('?')
+  if (method === 'GET' && pathname === '/api/scenarios') {
+    return mockScenarioList(new URLSearchParams(query).get('approval_status'))
+  }
+
   // Map the API path to its fixture file: drop the "/api/" prefix and add ".json", so
   // "/api/runs/run-0001/events" becomes "../mocks/fixtures/runs/run-0001/events.json".
-  const fixture = fixtures[`../mocks/fixtures/${path.replace(/^\/api\//, '')}.json`]
+  const fixture = fixtures[`../mocks/fixtures/${pathname.replace(/^\/api\//, '')}.json`]
   if (method !== 'GET' || fixture === undefined) {
-    // No fixture for this run or range ID (or path): answer like the backend's "not found".
-    const runId = path.match(/^\/api\/runs\/([^/]+)/)?.[1]
+    // No fixture for this run, range or scenario ID (or path): answer like the backend's "not found".
+    const runId = pathname.match(/^\/api\/runs\/([^/]+)/)?.[1]
     if (runId) throw new ApiError(404, `Run ${decodeURIComponent(runId)} not found`)
     if (rangeId) throw new ApiError(404, `Range ${decodeURIComponent(rangeId)} not found`)
+    const scenarioId = pathname.match(/^\/api\/scenarios\/([^/]+)$/)?.[1]
+    if (scenarioId) throw new ApiError(404, `Scenario ${decodeURIComponent(scenarioId)} not found`)
     throw new ApiError(404, 'Not Found')
   }
   // Return a copy so a caller that changes the data can't change the shared fixture for the
   // next request.
   return structuredClone(fixture)
+}
+
+/** The statuses GET /api/scenarios can filter by, in the order FastAPI's 422 message lists them. */
+const APPROVAL_STATUSES: readonly ApprovalStatus[] = ['pending_approval', 'approved', 'rejected']
+
+/**
+ * Answer GET /api/scenarios from scenarios.json, keeping only the scenarios with the requested
+ * approval status when there is one. An unknown status gets the backend's 422.
+ */
+function mockScenarioList(approvalStatus: string | null): ScenarioSummary[] {
+  const scenarios = structuredClone(fixtures['../mocks/fixtures/scenarios.json'] as ScenarioSummary[])
+  if (approvalStatus === null) return scenarios
+  if (!APPROVAL_STATUSES.includes(approvalStatus as ApprovalStatus)) {
+    throw new ApiError(422, "Input should be 'pending_approval', 'approved' or 'rejected'")
+  }
+  return scenarios.filter((scenario) => scenario.approval_status === approvalStatus)
 }
 
 /**

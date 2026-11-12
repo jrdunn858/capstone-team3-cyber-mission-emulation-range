@@ -16,6 +16,7 @@
 
 import type {
   ApprovalCounts,
+  ApprovalStatus,
   AttackerEvent,
   KillRequest,
   KillResponse,
@@ -24,6 +25,8 @@ import type {
   RangeSummary,
   RunDetail,
   RunSummary,
+  SavedScenarioDetail,
+  ScenarioSummary,
 } from './types'
 
 /**
@@ -152,6 +155,29 @@ export function getRange(rangeId: string): Promise<RangeDetail> {
  */
 export function getApprovalCounts(): Promise<ApprovalCounts> {
   return request('GET', '/api/scenarios/approval-counts')
+}
+
+/**
+ * Get every saved scenario, oldest first, with its target template, approval status and number of
+ * runs (GET /api/scenarios). Given an approval status, only the scenarios with that status.
+ *
+ * Used by the scenarios store's fetchScenarios action (task 5.5.6) for the Scenarios page. Resolves
+ * with an empty array when there are none.
+ */
+export function listScenarios(approvalStatus?: ApprovalStatus): Promise<ScenarioSummary[]> {
+  const query = approvalStatus ? `?approval_status=${encodeURIComponent(approvalStatus)}` : ''
+  return request('GET', `/api/scenarios${query}`)
+}
+
+/**
+ * Get one saved scenario: its settings and test cases as saved, and its approval decision
+ * (GET /api/scenarios/{scenarioId}).
+ *
+ * Used by the scenario detail store's fetchScenario action (task 5.5.6) when a scenario's page
+ * opens. Rejects with ApiError status 404 when no saved scenario has this ID.
+ */
+export function getScenario(scenarioId: string): Promise<SavedScenarioDetail> {
+  return request('GET', `/api/scenarios/${encodeURIComponent(scenarioId)}`)
 }
 
 /**

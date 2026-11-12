@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import Menubar from 'primevue/menubar'
 import Tag from 'primevue/tag'
@@ -7,6 +8,7 @@ import { isMockMode } from '@/api/client'
 
 const items = [
   { label: 'Runs', icon: 'pi pi-list', route: '/runs' },
+  { label: 'Scenarios', icon: 'pi pi-file', route: '/scenarios' },
   { label: 'New scenario', icon: 'pi pi-plus', route: '/scenarios/new' },
   { label: 'System', icon: 'pi pi-server', route: '/system' },
   { label: 'Help', icon: 'pi pi-question-circle', route: '/help' },
@@ -14,9 +16,20 @@ const items = [
 
 const route = useRoute()
 
-/** True on a menu item's page and the pages under it, so Runs stays marked on a run's page. */
+/**
+ * The menu item for the current page: the one whose route is the page's path or the longest start
+ * of it, so Runs stays marked on a run's page and New scenario, not Scenarios, on /scenarios/new.
+ */
+const currentRoute = computed(
+  () =>
+    items
+      .map((item) => item.route)
+      .filter((itemRoute) => route.path === itemRoute || route.path.startsWith(`${itemRoute}/`))
+      .sort((a, b) => b.length - a.length)[0],
+)
+
 function isCurrent(itemRoute: string): boolean {
-  return route.path === itemRoute || route.path.startsWith(`${itemRoute}/`)
+  return itemRoute === currentRoute.value
 }
 </script>
 

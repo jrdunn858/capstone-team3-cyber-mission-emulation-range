@@ -28,12 +28,27 @@ const router = createRouter({
       props: true,
       meta: { title: (to) => `Run ${to.params.runId}` },
     },
-    // Scenario builder (5.5.2)
+    // Saved scenarios (5.5.6)
+    {
+      path: '/scenarios',
+      name: 'scenarios',
+      component: () => import('@/views/ScenariosListView.vue'),
+      meta: { title: 'Scenarios' },
+    },
+    // Scenario builder (5.5.2). A fixed path wins over /scenarios/:scenarioId whatever the order.
     {
       path: '/scenarios/new',
       name: 'scenario-new',
       component: () => import('@/views/ScenarioFormView.vue'),
       meta: { title: 'New scenario' },
+    },
+    // One saved scenario (5.5.6)
+    {
+      path: '/scenarios/:scenarioId',
+      name: 'scenario-detail',
+      component: () => import('@/views/ScenarioDetailView.vue'),
+      props: true,
+      meta: { title: (to) => `Scenario ${to.params.scenarioId}` },
     },
     // Review and approve or reject an AI-drafted scenario (5.5.3)
     {
