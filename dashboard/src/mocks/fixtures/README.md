@@ -32,7 +32,7 @@ with realistic scenario wording when it is available; keep the structure and edg
 | `run-0006` | pending | Not started; all 5 test cases `pending`; no events (5.3.7 "No events recorded"); measurements not recorded (5.3.6 "Not recorded"); kill button shown (5.4.2), but the kill fails with 502 as if Docker weren't running, and the run stays pending (5.4.3). |
 | `run-0005` | running | No end time; first test case passed, the rest `pending`; kill button shown (5.4.2). |
 | `run-0004` | killed | `killed_by`, `killed_at` and `kill_reason` set, shown in the kill record; results up to the kill, the rest `not_run` (5.4.3). |
-| `run-0003` | error | Environment could not be created; every test case `not_run`; no events. |
+| `run-0003` | error | Environment could not be created, with the reason in `error_reason` (5.14.1); never started, so no start time or duration; every test case `not_run`; no events. |
 | `run-0002` | failed | 5 test cases, 2 fail (5.3.5); cleanup failed with leftover resources (5.3.6); peak memory not recorded. Differs from `run-0001` only in `setting_1`, for run comparison (5.8). |
 | `run-0001` | passed | Every test case passed; all measurements recorded; cleanup verified. |
 
