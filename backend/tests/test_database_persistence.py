@@ -223,6 +223,7 @@ class _InMemoryPersistenceConn:
                             "killed_by": r["killed_by"],
                             "killed_at": r["killed_at"],
                             "kill_reason": r["kill_reason"],
+                            "error_reason": r["error_reason"],
                             "test_cases": tcs,
                         }
                     )
@@ -492,6 +493,7 @@ class _InMemoryPersistenceConn:
                 "killed_by": None,
                 "killed_at": None,
                 "kill_reason": None,
+                "error_reason": None,
             }
             return _FakeResult([(exec_id, "pending")])
 
@@ -554,6 +556,7 @@ class _InMemoryPersistenceConn:
                 ):
                     r["status"] = status
                     r["completed_at"] = r["completed_at"] or now
+                    r["error_reason"] = params["error_reason"]
                     if killed:
                         r["killed_by"] = r["killed_by"] or killed_by
                         r["killed_at"] = r["killed_at"] or now

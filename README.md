@@ -250,6 +250,20 @@ docker exec ocmer-backend docker-entrypoint.sh python /repo/backend/scripts/crea
 docker exec ocmer-backend docker-entrypoint.sh python /repo/backend/scripts/start_range.py run-demo-0005
 ```
 
+#### A real run
+
+To run a saved, approved scenario from start to finish, for example one of the sample scenarios:
+
+```powershell
+docker exec ocmer-backend docker-entrypoint.sh python /repo/backend/scripts/run_scenario.py scn-demo-a --pipeline
+```
+
+The run pipeline (5.14.1) creates the run and its environment, starts the environment, finishes the
+run, removes the environment and records the cleanup check. The run shows in the dashboard
+meanwhile, and the command prints it when it's over. Nothing executes test cases yet (2.6.3), so
+for now every run ends as failed with its test cases not run. Without `--pipeline` the command
+stops once the environment is created, and leaves it there.
+
 #### Without the script
 
 The same thing by hand, from the repository root (run `./build.ps1` once first for the target

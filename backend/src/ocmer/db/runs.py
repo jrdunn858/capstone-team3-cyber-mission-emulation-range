@@ -12,7 +12,9 @@ listed, opened and killed even if the environment never comes up:
              -> teardown is checked   record_cleanup(...)
 
 Each function checks the status it expects, so a finished run can't be
-restarted or updated a second time.
+restarted or updated a second time. The run pipeline (ocmer.services.run_pipeline,
+5.14.1) makes these calls in this order for a run it carries out, and a run that
+ends as error can say why (finish_run's error_reason).
 
 The kill endpoint (POST /api/runs/{run_id}/kill) claims the kill before it tears
 the environment down, so only one request does the teardown. While a kill is in
@@ -29,6 +31,7 @@ record_metrics. The dashboard API shows all of this on the run detail page
 """
 
 import json
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -62,6 +65,10 @@ EVALUATION_RESULTS = {"PASS": "pass", "FAIL": "fail", "INTERRUPTED": "error"}
 # A kill claimed longer ago than this is from a request that never finished (for example, the server
 # stopped during the teardown), so a new kill request can take it over.
 STALE_KILL_SECONDS = 60
+
+# The run page shows an error reason whole, and Docker's own output can run to pages (a failed
+# image build), so describe_failure keeps a reason to this many characters.
+ERROR_REASON_MAX_LENGTH = 1000
 
 _KILL_RECORD = "SELECT status, killed_by, killed_at, kill_reason FROM ocmer.scenario_executions WHERE run_key = %s"
 
@@ -290,6 +297,26 @@ def run_scenario(
         setup_lifecycle_logging()
         lifecycle = DockerComposeRangeLifecycle()
 
+    return test_plan, provision_environment(conn, test_plan, lifecycle, start=start)
+
+
+def provision_environment(
+    conn: psycopg.Connection,
+    test_plan: TestPlan,
+    lifecycle: RangeLifecycle,
+    *,
+    start: bool = False,
+) -> dict[str, Any]:
+    """Create the environment for a test plan's run, under the run's ID, and start it if asked (2.3.3).
+
+    Returns the environment as the lifecycle reports it. If it can't be created or started, the
+    run is saved as error with the reason, and the lifecycle's error is raised again.
+
+    A failed creation leaves nothing behind, but a failed start leaves the created environment
+    in place, stopped. The run pipeline (ocmer.services.run_pipeline) removes it. Without the
+    pipeline it stays until it's destroyed.
+    """
+    step = "created"
     try:
         environment = lifecycle.create(
             test_plan.run_key,
@@ -297,12 +324,37 @@ def run_scenario(
             replicas=test_plan.replicas,
         )
         if start:
+            step = "started"
             environment = lifecycle.start(test_plan.run_key)
-    except RangeError:
-        finish_run(conn, test_plan.run_key, "error")
+    except RangeError as error:
+        # If an operator killed the run meanwhile, its kill record already says how it ended.
+        with suppress(InvalidRunTransition):
+            finish_run(
+                conn,
+                test_plan.run_key,
+                "error",
+                error_reason=describe_failure(f"The environment couldn't be {step}", error),
+            )
         raise
 
-    return test_plan, environment
+    return environment
+
+
+def describe_failure(what_failed: str, error: BaseException) -> str:
+    """Why a run ended as error, for finish_run: what couldn't be done, then the error's own message.
+
+    The message is put on one line. A lifecycle error starts with what happened to the
+    environment and ends with Docker's own words, so a reason too long to show whole keeps
+    both ends.
+    """
+    message = " ".join(str(error).split())
+    reason = f"{what_failed}: {message}" if message else what_failed
+    if len(reason) > ERROR_REASON_MAX_LENGTH:
+        gap = " ... "
+        start = (ERROR_REASON_MAX_LENGTH - len(gap)) // 3
+        end = ERROR_REASON_MAX_LENGTH - len(gap) - start
+        reason = f"{reason[:start]}{gap}{reason[-end:]}"
+    return reason
 
 
 def mark_run_started(conn: psycopg.Connection, run_key: str) -> None:
@@ -335,6 +387,7 @@ def finish_run(
     *,
     killed_by: str | None = None,
     kill_reason: str | None = None,
+    error_reason: str | None = None,
 ) -> None:
     """Record the end of a run: passed, failed, error, or killed by an operator.
 
@@ -346,12 +399,21 @@ def finish_run(
     killed needs killed_by and kill_reason. If the kill was claimed with
     claim_kill, the claim's who, when and why are kept. While a kill is in
     progress, the run can only be finished as killed.
+
+    error can take error_reason, saying why the run couldn't be carried out (for
+    example, its environment couldn't be started; see describe_failure). Leave it
+    out when there's nothing to say. No other status has one.
     """
     if status not in FINISHED_STATUSES:
         raise ValueError(f"{status!r} is not a finished status; use one of {sorted(FINISHED_STATUSES)}")
     killed = status == "killed"
     if killed and not (killed_by and kill_reason):
         raise ValueError("A killed run needs killed_by and kill_reason")
+    if error_reason is not None:
+        if status != "error":
+            raise ValueError(f"Only an error run has an error reason, not a {status} one")
+        if not error_reason.strip():
+            raise ValueError("An error reason can't be blank; leave it out instead")
 
     with conn.transaction():
         updated = conn.execute(
@@ -359,6 +421,7 @@ def finish_run(
             UPDATE ocmer.scenario_executions
             SET status = %(status)s,
                 completed_at = COALESCE(completed_at, now()),
+                error_reason = %(error_reason)s,
                 killed_by = CASE WHEN %(killed)s THEN COALESCE(killed_by, %(killed_by)s) ELSE killed_by END,
                 killed_at = CASE WHEN %(killed)s THEN COALESCE(killed_at, now()) ELSE killed_at END,
                 kill_reason = CASE WHEN %(killed)s THEN COALESCE(kill_reason, %(kill_reason)s) ELSE kill_reason END
@@ -370,6 +433,7 @@ def finish_run(
                 "killed": killed,
                 "killed_by": killed_by,
                 "kill_reason": kill_reason,
+                "error_reason": error_reason,
                 "run_key": run_key,
             },
         ).fetchone()
@@ -543,6 +607,26 @@ def record_test_result(
                     f"Run {run_key!r} is {run[0]}; test case results can only be recorded while it is running"
                 )
             raise UnknownTestCase(f"Run {run_key!r} has no test case {test_case_id!r}")
+
+
+def overall_result(conn: psycopg.Connection, run_key: str) -> str:
+    """How a run turned out, from its test cases: passed if it has at least one and every one passed.
+
+    Anything else is failed, including a test case that errored or never executed, so a run
+    where nothing executed can't pass. This is the Evaluation Framework's rule (evaluate_run in
+    evaluation/run_evaluation.py), applied to the results saved on the run.
+    """
+    with conn.transaction():
+        total, passed = conn.execute(
+            """
+            SELECT count(*), count(*) FILTER (WHERE r.result = 'pass')
+            FROM ocmer.scenario_executions e
+            JOIN ocmer.execution_test_results r ON r.execution_id = e.execution_id
+            WHERE e.run_key = %s
+            """,
+            (run_key,),
+        ).fetchone()
+    return "passed" if total and passed == total else "failed"
 
 
 def record_metrics(

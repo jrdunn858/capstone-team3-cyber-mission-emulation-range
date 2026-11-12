@@ -1,0 +1,251 @@
+"""The run pipeline: carries a run from its record to its end, and cleans up after it (5.14.1).
+
+A run begins as a pending record with its test plan (build_test_plan in ocmer.db.runs, 2.3.3).
+run_pipeline does everything after that, in this order:
+
+    provision   create the run's environment under its run ID and start it   provision_environment
+    start       the environment is up, so the run becomes running            mark_run_started
+    execute     the test cases are executed                                  execute_test_cases
+    finish      passed if every test case passed, otherwise failed           overall_result, finish_run
+    tear down   remove the environment, check that nothing is left and       tear_down_environment,
+                record the result. This step always runs.                    record_cleanup
+
+When a step can't be done:
+
+- The environment can't be created or started: the run ends as error with the reason, and the
+  teardown removes whatever was created.
+- An operator kills the run (POST /api/runs/{run_id}/kill): the pipeline's next change to the run
+  is refused (InvalidRunTransition), so it stops there and leaves the kill record as it is. It
+  still tears down, because a kill that arrives while the environment is being created finds
+  nothing to remove.
+- Anything unexpected: the run ends as error with the exception as the reason, the teardown
+  still runs, and the exception is raised again.
+
+run_pipeline returns when the run has ended and its cleanup is recorded, which can take minutes.
+start_pipeline runs it in a background thread instead, so an API request can answer as soon as
+the run is created. run_saved_scenario creates the run and runs the pipeline in one call, for
+the command line (scripts/run_scenario.py --pipeline).
+
+Left for later tasks:
+
+- 2.6.3 executes the test cases. Until then execute_test_cases does nothing, so every test case
+  ends as not_run and every run as failed.
+- 5.14.3 handles the rest of a kill: one still in progress when the pipeline tears down, and one
+  that fails and is released, which leaves the run active with nothing carrying it out.
+- 5.14.4 handles a run cut short when the server stops.
+"""
+
+import logging
+import threading
+from typing import Any, Protocol
+
+import psycopg
+
+from ocmer.config import settings
+from ocmer.db.runs import (
+    InvalidRunTransition,
+    TestPlan,
+    build_test_plan,
+    describe_failure,
+    finish_run,
+    mark_run_started,
+    overall_result,
+    provision_environment,
+    record_cleanup,
+)
+from ocmer.db.setup import with_timeout
+from ocmer.services.kill_switch import Cleanup, cleanup_result, named_leftovers
+from ocmer.services.range_lifecycle import (
+    DockerComposeRangeLifecycle,
+    DuplicateRangeError,
+    RangeError,
+    RangeLifecycle,
+    setup_lifecycle_logging,
+)
+
+logger = logging.getLogger("ocmer.lifecycle")
+
+
+class PipelineLifecycle(RangeLifecycle, Protocol):
+    """What the pipeline needs from the lifecycle: its four operations and the teardown check (1.4)."""
+
+    def verify_teardown(self, range_id: str) -> dict:
+        """Report what is left of an environment, without removing anything."""
+        ...
+
+
+def run_pipeline(
+    conn: psycopg.Connection,
+    test_plan: TestPlan,
+    lifecycle: PipelineLifecycle | None = None,
+) -> None:
+    """Carry a pending run to its end, then tear its environment down and record the cleanup.
+
+    test_plan is the run's, from build_test_plan. Pass a connection with no transaction open (an
+    autocommit one, or a new one as the command line's is), so each step is saved as it happens
+    and the dashboard can follow the run.
+
+    Returns once the run has ended and its cleanup is recorded. How it ended is on the run record,
+    not in a return value: read it with get_run_detail (ocmer.db.run_queries). Only an unexpected
+    failure is raised, after the run is saved as error and its environment removed. lifecycle is
+    for tests; by default it's the Docker Compose lifecycle, with its operations logged to
+    lifecycle.log.
+    """
+    run_key = test_plan.run_key
+    if lifecycle is None:
+        try:
+            lifecycle = _default_lifecycle()
+        except RangeError as error:  # for example, the backend was started without the repository's files
+            _end_as_error(conn, run_key, describe_failure("The environment couldn't be created", error))
+            # Without the lifecycle nothing can be created, and nothing can be checked either.
+            record_cleanup(conn, run_key, "failed", describe_failure("The teardown couldn't be checked", error))
+            return
+
+    logger.info("range_id=%s op=pipeline event=begin scenario=%s", run_key, test_plan.scenario.scenario_id)
+    outcome = "provisioning_failed"  # for the log; the run record says how the run ended
+    remove = True
+    try:
+        try:
+            environment = provision_environment(conn, test_plan, lifecycle, start=True)
+        except RangeError as error:
+            # provision_environment saved the run as error, with the reason. An environment that
+            # already existed under this ID isn't this run's to remove.
+            remove = not isinstance(error, DuplicateRangeError)
+            return
+        mark_run_started(conn, run_key)
+        execute_test_cases(conn, test_plan, environment)
+        with conn.transaction():
+            outcome = overall_result(conn, run_key)
+            finish_run(conn, run_key, outcome)
+    except InvalidRunTransition:
+        # An operator killed the run, or is killing it. The kill record says how it ended.
+        outcome = "stopped_by_kill"
+    except BaseException as error:
+        outcome = "crashed"
+        what_failed = f"The run stopped before it could finish ({type(error).__name__})"
+        _end_as_error(conn, run_key, describe_failure(what_failed, error))
+        raise
+    finally:
+        cleanup = tear_down_environment(run_key, lifecycle, remove=remove)
+        record_cleanup(conn, run_key, cleanup.status, cleanup.error)
+        logger.info(
+            "range_id=%s op=pipeline event=end outcome=%s cleanup=%s", run_key, outcome, cleanup.status
+        )
+
+
+def execute_test_cases(conn: psycopg.Connection, test_plan: TestPlan, environment: dict[str, Any]) -> None:
+    """Execute the run's test cases against its running environment. Not built yet: 2.6.3 goes here.
+
+    The pipeline calls this once the environment is up and the run is running. For each test case
+    in test_plan.scenario.test_cases, in order, carry it out against environment (as the
+    lifecycle's start reports it, with each container's name) and save how it turned out with
+    record_test_result(conn, test_plan.run_key, ...).
+
+    Return when every test case has a result. The pipeline then finishes the run from the saved
+    results (overall_result) and tears the environment down, so don't do either here.
+
+    Let InvalidRunTransition from record_test_result pass through: it means an operator killed the
+    run, and the pipeline stops and cleans up. Any other exception ends the run as error, with the
+    exception as the reason.
+    """
+
+
+def tear_down_environment(run_key: str, lifecycle: PipelineLifecycle, *, remove: bool = True) -> Cleanup:
+    """Remove what is left of a run's environment and check that nothing remains, as record_cleanup takes it.
+
+    The lifecycle's verify_teardown says what the run has left (1.4). If that's anything, its
+    destroy removes it and the check is made again. The last report is the result: verified when
+    nothing of the run's is left, otherwise failed, naming what is still there. A run with nothing
+    to remove, because its environment was never created or a kill already removed it, only gets
+    the first check. If Docker can't say what is left, the cleanup is failed and says so. It's
+    never recorded as verified without the check.
+
+    With remove False nothing is removed, only checked, for an environment that isn't this run's.
+    """
+    try:
+        report = lifecycle.verify_teardown(run_key)
+        if remove and named_leftovers(report):
+            try:
+                lifecycle.destroy(run_key)
+            except RangeError:
+                # Not all of it could be removed, or it went away by itself. The check says which.
+                pass
+            report = lifecycle.verify_teardown(run_key)
+    except RangeError as error:
+        return Cleanup("failed", describe_failure("The teardown couldn't be checked", error))
+
+    left = named_leftovers(report)
+    if left and not remove:
+        return Cleanup("failed", f"Left in place, because it was there before this run: {', '.join(left)}.")
+    return cleanup_result(report)
+
+
+def start_pipeline(test_plan: TestPlan, lifecycle: PipelineLifecycle | None = None) -> threading.Thread:
+    """Run the pipeline for a pending run in the background and return at once (for the Run button, 5.5.4).
+
+    Call it after the run is saved, which build_test_plan does on a connection with no transaction
+    open. The pipeline uses a database connection of its own, so the request that created the run
+    can end. Nothing is raised here: how the run ends is on its record, and an unexpected failure
+    goes to the lifecycle log.
+
+    The thread doesn't keep the server from stopping. A run cut short by that stays as it was
+    (5.14.4). Returns the thread, so a test can wait for it.
+    """
+    thread = threading.Thread(
+        target=_run_in_background,
+        args=(test_plan, lifecycle),
+        name=f"run-pipeline-{test_plan.run_key}",
+        daemon=True,
+    )
+    thread.start()
+    return thread
+
+
+def run_saved_scenario(
+    conn: psycopg.Connection,
+    scenario_key: str,
+    *,
+    lifecycle: PipelineLifecycle | None = None,
+    run_key: str | None = None,
+    profile: str | None = None,
+    replicas: int | None = None,
+) -> TestPlan:
+    """Create a run for an approved saved scenario and carry it through the pipeline (2.3.3, 5.14.1).
+
+    Like run_scenario (ocmer.db.runs), but it doesn't stop once the environment is created: it
+    returns when the run has ended and its environment is removed. Pass a connection with no
+    transaction open, as for run_pipeline.
+
+    Raises what build_test_plan raises (the scenario isn't saved or isn't approved), and a
+    lifecycle that can't be set up, before anything is saved. Returns the run's test plan. Read the
+    run with get_run_detail for how it ended.
+    """
+    if lifecycle is None:
+        lifecycle = _default_lifecycle()
+    test_plan = build_test_plan(conn, scenario_key, run_key=run_key, profile=profile, replicas=replicas)
+    run_pipeline(conn, test_plan, lifecycle)
+    return test_plan
+
+
+def _default_lifecycle() -> DockerComposeRangeLifecycle:
+    setup_lifecycle_logging()
+    return DockerComposeRangeLifecycle()
+
+
+def _end_as_error(conn: psycopg.Connection, run_key: str, reason: str) -> None:
+    """Save the run as error with the reason, unless it has already ended or an operator is killing it."""
+    try:
+        finish_run(conn, run_key, "error", error_reason=reason)
+    except InvalidRunTransition:
+        pass
+
+
+def _run_in_background(test_plan: TestPlan, lifecycle: PipelineLifecycle | None) -> None:
+    try:
+        # Autocommit, so each step is saved as it happens.
+        with psycopg.connect(with_timeout(settings.database_url), autocommit=True) as conn:
+            run_pipeline(conn, test_plan, lifecycle)
+    except Exception:
+        # Nothing waits for this thread, so the log is the only place left to report to. Whatever
+        # the pipeline could save is already on the run record.
+        logger.exception("range_id=%s op=pipeline event=crashed", test_plan.run_key)

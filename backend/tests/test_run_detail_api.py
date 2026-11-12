@@ -68,6 +68,7 @@ def test_a_new_run_has_every_field_and_all_its_test_cases(api_client, conn, plan
         "killed_by": None,
         "killed_at": None,
         "kill_reason": None,
+        "error_reason": None,
         "test_cases": [
             {
                 "test_case_id": case["test_case_id"],
@@ -186,3 +187,13 @@ def test_settings_that_are_not_text_are_shown_as_text(api_client, conn, plan_id)
         "fail2ban": "true",
         "os_version": "ubuntu-22.04",
     }
+
+
+def test_an_error_run_says_why(api_client, conn, plan_id):
+    reason = "The environment couldn't be started: startup of range 'run-0001' failed"
+    create_run(conn, plan_id, run_key="run-0001")
+    finish_run(conn, "run-0001", "error", error_reason=reason)
+
+    run = get_run(api_client)
+
+    assert (run["status"], run["error_reason"]) == ("error", reason)

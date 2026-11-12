@@ -136,6 +136,12 @@ class RunDetail(RunSummary):
     )
     killed_at: datetime | None
     kill_reason: str | None
+    error_reason: str | None = Field(
+        description=(
+            "Why the run ended as error, for example that its environment couldn't be started. Null for "
+            "every other status, and for an error run that recorded no reason."
+        )
+    )
     test_cases: list[TestCaseResult] = Field(
         description="Every test case in the run's scenario, in scenario order, including ones not yet executed."
     )

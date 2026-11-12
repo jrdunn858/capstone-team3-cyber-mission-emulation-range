@@ -1987,6 +1987,18 @@
             ],
             "title": "Kill Reason"
           },
+          "error_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Reason",
+            "description": "Why the run ended as error, for example that its environment couldn't be started. Null for every other status, and for an error run that recorded no reason."
+          },
           "test_cases": {
             "items": {
               "$ref": "#/components/schemas/TestCaseResult"
@@ -2014,6 +2026,7 @@
           "killed_by",
           "killed_at",
           "kill_reason",
+          "error_reason",
           "test_cases"
         ],
         "title": "RunDetail",

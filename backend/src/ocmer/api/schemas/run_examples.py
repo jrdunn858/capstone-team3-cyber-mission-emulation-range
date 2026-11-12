@@ -34,6 +34,7 @@ RUN_DETAIL = {
     "killed_by": None,
     "killed_at": None,
     "kill_reason": None,
+    "error_reason": None,
     "test_cases": [
         {
             "test_case_id": "tc-01",
