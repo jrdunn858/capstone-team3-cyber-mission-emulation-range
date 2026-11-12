@@ -101,3 +101,7 @@ SCENARIO_DETAIL = {
 }
 
 SCENARIO_HAS_RUNS = {"detail": "Scenario scn-ssh-password-auth-check has 2 runs, so it can't be deleted"}
+
+SCENARIO_NOT_APPROVED = {
+    "detail": "Scenario scn-ai-draft-0001 is waiting for approval; only approved scenarios can be run"
+}

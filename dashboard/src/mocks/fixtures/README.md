@@ -22,6 +22,12 @@ responses are built by the mock client, not stored here, and `run-0006`'s kill f
 `run-0006`, whose details fail with 502 (see `UNREACHABLE_RANGES` in the same file). A successful
 kill removes the run's range until the page is reloaded.
 
+Run on an approved scenario (5.5.4) is answered by the mock client too. It adds a pending run in
+memory, `run-0007` first, which shows in the runs list and can be opened and killed. Nothing carries
+a mock run out, so it stays pending until the page is reloaded, which also removes it. `scn-c`'s run
+can't be started (see `RUN_UNAVAILABLE_SCENARIOS` in `src/api/mock.ts`), so its page shows the error
+message.
+
 All text values are placeholders ("Placeholder action 1", `event_a`, `setting_1`). Replace them
 with realistic scenario wording when it is available; keep the structure and edge cases.
 
@@ -60,9 +66,9 @@ while Ollama isn't running.
 
 | Scenario | Approval | Covers |
 |---|---|---|
-| `scn-a` | approved | A scenario a person saved, so nobody decided it; 3 runs; a description and 5 test cases, as in its runs. |
-| `scn-b` | approved | An AI draft someone approved, with who, when and a note; 2 runs; no vulnerability ID. |
-| `scn-c` | approved | The `linux-hardened` template; 1 run. |
+| `scn-a` | approved | A scenario a person saved, so nobody decided it; 3 runs; a description and 5 test cases, as in its runs. Run starts a new run and opens it (5.5.4). |
+| `scn-b` | approved | An AI draft someone approved, with who, when and a note; 2 runs; no vulnerability ID. Run works here too. |
+| `scn-c` | approved | The `linux-hardened` template; 1 run. Run fails with 503 as if the database were down, and no run is created (5.5.4). |
 | `scn-d` | pending_approval | An AI draft waiting for approval, so it offers Review; no runs. |
 | `scn-e` | rejected | Rejected, with who, when and why; no environment settings; no runs. |
 

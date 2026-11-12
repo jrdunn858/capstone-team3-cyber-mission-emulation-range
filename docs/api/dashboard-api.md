@@ -47,6 +47,7 @@ environment was created), or `failed` with `cleanup_error` listing what remains.
 | POST | `/api/scenarios` | 201 `SavedScenario` | 409 if the ID is already saved or the name is in use, 422 `ScenarioInvalid`, 503 | 5.5.1 |
 | POST | `/api/scenarios/{scenario_id}/approve` | 200 `PlanDecision` | 404, 409 if rejected, 422, 503 | 5.5.1 |
 | POST | `/api/scenarios/{scenario_id}/reject` | 200 `PlanDecision` | 404, 409 if approved, 422, 503 | 5.5.1 |
+| POST | `/api/scenarios/{scenario_id}/runs` | 201 `RunSummary`, the new run, which is pending | 404, 409 if it isn't approved or its settings can't be used, 503 | 5.5.4 |
 | POST | `/api/scenarios/validate` | 200 `Scenario` | 422 `ScenarioInvalid` | 2.2.1 |
 | GET | `/api/scenarios/approval-counts` | 200 `ApprovalCounts` | 503 | 5.11.3 |
 | GET | `/api/ollama/status` | 200 `OllamaStatus` | 502, 503, 504 | 3.1 |
@@ -203,9 +204,9 @@ run's to remove, so it's left in place and the cleanup says so.
 through in the foreground, then prints the finished run as `GET /api/runs/{run_id}` returns it. It
 exits with 0 when the run is `passed` or `failed` and its cleanup is `verified`, and with 1
 otherwise. Without `--pipeline` the command stops once the environment is created (2.3.3), as
-before. `start_pipeline(test_plan)` runs the same steps in a background thread with a database
-connection of its own, so the Run button's endpoint (5.5.4) can answer as soon as the run is
-created.
+before. `POST /api/scenarios/{scenario_id}/runs` (5.5.4) calls `start_pipeline(test_plan)`, which
+runs the same steps in a background thread with a database connection of its own, so the request
+answers as soon as the run is created.
 
 **Not handled yet.** A kill that is still in progress when the pipeline tears down, and a kill
 that fails and is released, which leaves the run active with nothing carrying it out (5.14.3). A
@@ -309,6 +310,24 @@ These three (5.5.5) feed the Scenarios page (5.5.6). Each takes a `scenario_id`,
   a rejected draft's `scenario_id` to be saved again. A scenario with runs gets **409**
   (`{"detail": "Scenario scn-ssh-password-auth-check has 2 runs, so it can't be deleted"}`) and
   nothing is deleted, so every run keeps the scenario it ran.
+
+### Running a saved scenario
+
+**`POST /api/scenarios/{scenario_id}/runs`** (5.5.4) starts a run of an approved scenario, for the
+Run button on a scenario's page. It takes no body, and a `scenario_id`, never a `scenario_name`.
+
+It creates the run with `build_test_plan`, as `scripts/run_scenario.py` does, and answers **201**
+with the new run as a `RunSummary`: `pending`, with no times yet. It doesn't wait for the run's
+environment. [The run pipeline](#the-run-pipeline) carries the run out in the background, so read
+`GET /api/runs/{run_id}` to follow it.
+
+- A scenario that is waiting for approval or rejected gets **409**
+  (`{"detail": "Scenario scn-ai-draft-0001 is waiting for approval; only approved scenarios can be run"}`).
+  So does one whose settings can't be used for a run, for example a `replicas` that isn't a number.
+  Nothing is created.
+- An environment that can't be created or started isn't a refusal, because the answer has already
+  gone out. The run ends as `error`, and its `error_reason` says why.
+- Each request creates a run of its own, and nothing limits how many run at once.
 
 ## Ranges
 

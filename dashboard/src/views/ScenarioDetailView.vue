@@ -1,16 +1,18 @@
 <script setup lang="ts">
 // A saved scenario's page (task 5.5.6): its approval status and decision, target template,
 // vulnerability, environment settings and test cases, with Review while it waits for approval and
-// Run once it's approved.
+// Run once it's approved. Run starts a run of the scenario and opens the new run's page (5.5.4).
 //
 // The scenario comes from the scenario detail store, which loads it from the API (5.5.5), or from
 // the mock fixtures in mock mode. While it loads, if loading fails, or if no saved scenario has this
 // ID, the page shows a loading, error or "not found" state instead.
 import { computed, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import Button from 'primevue/button'
 import Column from 'primevue/column'
 import DataTable from 'primevue/datatable'
+import Message from 'primevue/message'
 import ProgressSpinner from 'primevue/progressspinner'
 
 import ApprovalBadge from '@/components/ApprovalBadge.vue'
@@ -24,7 +26,8 @@ const props = defineProps<{ scenarioId: string }>()
 
 const store = useScenarioDetailStore()
 // storeToRefs keeps the state reactive when it is pulled out of the store.
-const { detail, loading, error, notFound, checkedAt } = storeToRefs(store)
+const { detail, loading, error, notFound, checkedAt, starting, startError } = storeToRefs(store)
+const router = useRouter()
 
 // The scenario's environment settings as [name, value] pairs, in the order the API sends them.
 const settings = computed(() => Object.entries(detail.value?.scenario.environment_config ?? {}))
@@ -32,6 +35,20 @@ const settings = computed(() => Object.entries(detail.value?.scenario.environmen
 // Load when the page opens and whenever the scenario ID in the URL changes, since Vue reuses this
 // page when going from one scenario straight to another.
 watch(() => props.scenarioId, (scenarioId) => store.fetchScenario(scenarioId), { immediate: true })
+
+/**
+ * Start a run of this scenario and open the new run's page, where it can be followed and killed
+ * (5.5.4). If it can't be started, the page shows why and no run is opened.
+ */
+async function run() {
+  const scenarioId = props.scenarioId
+  const runId = await store.startRun(scenarioId)
+  // Open the new run, unless the operator has gone to another page in the meantime.
+  const here = router.currentRoute.value
+  if (runId && here.name === 'scenario-detail' && here.params.scenarioId === scenarioId) {
+    await router.push({ name: 'run-detail', params: { runId } })
+  }
+}
 </script>
 
 <template>
@@ -72,21 +89,22 @@ watch(() => props.scenarioId, (scenarioId) => store.fetchScenario(scenarioId), {
         >
           <Button label="Review" icon="pi pi-check-square" @click="navigate" />
         </RouterLink>
-        <!-- An approved scenario can be run. Starting a run from here is 5.5.4, so the button is
-             off until then. -->
+        <!-- An approved scenario can be run (5.5.4). The button is busy until the new run is
+             created, so a second click can't start a second run. -->
         <Button
           v-else-if="detail.approval.approval_status === 'approved'"
           label="Run"
           icon="pi pi-play"
-          disabled
+          :loading="starting"
+          @click="run"
         />
       </div>
     </div>
 
-    <p v-if="detail.approval.approval_status === 'approved'" class="for-now">
-      Starting a run from the dashboard isn't built yet. For now, in the <code>backend</code> folder, run
-      <code>uv run python scripts/run_scenario.py {{ detail.scenario.scenario_id }} --start</code>.
-    </p>
+    <!-- Why the run couldn't be started, in the API's words. -->
+    <Message v-if="startError" severity="error" icon="pi pi-exclamation-triangle" class="start-error">
+      The run wasn't started. {{ startError }}
+    </Message>
 
     <dl class="scenario-fields">
       <div>
@@ -165,9 +183,9 @@ watch(() => props.scenarioId, (scenarioId) => store.fetchScenario(scenarioId), {
   margin-left: auto;
 }
 
-.for-now {
-  margin: 0 0 0.5rem;
-  color: var(--p-text-muted-color);
+/* A little room under the title row; the fields below bring their own. */
+.start-error {
+  margin-top: 0.5rem;
   overflow-wrap: anywhere;
 }
 

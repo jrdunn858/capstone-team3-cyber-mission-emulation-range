@@ -181,6 +181,20 @@ export function getScenario(scenarioId: string): Promise<SavedScenarioDetail> {
 }
 
 /**
+ * Start a run of an approved saved scenario (POST /api/scenarios/{scenarioId}/runs) and get the
+ * new run, which is pending.
+ *
+ * Used by the scenario detail store's startRun action when the operator selects Run on a
+ * scenario's page (task 5.5.4). The backend carries the run out in the background, so open the
+ * run's page (getRun) to follow it. Rejects with ApiError status 404 when no saved scenario has
+ * this ID, and 409 when the scenario is waiting for approval or rejected, or its settings can't be
+ * used for a run.
+ */
+export function startRun(scenarioId: string): Promise<RunSummary> {
+  return request('POST', `/api/scenarios/${encodeURIComponent(scenarioId)}/runs`)
+}
+
+/**
  * Get whether the AI planner's Ollama service is available and its model installed
  * (GET /api/ollama/status).
  *
