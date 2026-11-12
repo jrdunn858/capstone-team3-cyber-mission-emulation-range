@@ -1,4 +1,5 @@
-"""Request and response schemas for saving a scenario and approving or rejecting its plan (5.5.1).
+"""Request and response schemas for saved scenarios: saving one and approving or rejecting its plan
+(5.5.1), and listing, reading and deleting them (5.5.5).
 
 A scenario file (ocmer.api.schemas.scenarios.Scenario) is saved as one test plan, and the plan's
 approval status says whether it can be run. The API names the plan by its scenario_id, the same ID
@@ -9,6 +10,8 @@ from datetime import datetime
 from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from ocmer.api.schemas.scenarios import Scenario
 
 
 class ApprovalStatus(StrEnum):
@@ -36,12 +39,13 @@ class ApprovalCounts(BaseModel):
 
 
 class ScenarioSummary(BaseModel):
-    """One saved scenario as shown when listing scenarios (2.3.2)."""
+    """One saved scenario as shown when listing scenarios (2.3.2, and GET /api/scenarios in 5.5.5)."""
 
     scenario_id: str
     scenario_name: str
     target_template: str = Field(description="Target template from the Epic 1 catalog, e.g. linux-basic.")
     approval_status: ApprovalStatus
+    run_count: int = Field(ge=0, description="How many runs it has had. Only a scenario with none can be deleted.")
 
 
 class FieldError(BaseModel):
@@ -88,3 +92,10 @@ class PlanDecision(BaseModel):
     )
     decided_at: datetime | None = Field(description="UTC time of the decision; null when decided_by is.")
     reason: str | None = Field(description="Why it was rejected, or the note left with an approval.")
+
+
+class SavedScenarioDetail(BaseModel):
+    """A saved scenario's contents and its approval decision (5.5.5)."""
+
+    scenario: Scenario = Field(description="The scenario as saved, in the shape POST /api/scenarios takes.")
+    approval: PlanDecision = Field(description="Its approval status and decision, as approve and reject return them.")

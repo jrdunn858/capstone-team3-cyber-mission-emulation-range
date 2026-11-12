@@ -1,4 +1,5 @@
-"""POST /api/scenarios, approving or rejecting a saved scenario's plan (5.5.1), and counting them (5.11.3).
+"""POST /api/scenarios, approving or rejecting a saved scenario's plan (5.5.1), counting them (5.11.3),
+and listing, reading and deleting them (5.5.5).
 
 Needs a running PostgreSQL (see README). Skipped if it can't connect.
 """
@@ -12,7 +13,14 @@ import pytest
 
 from ocmer.api.app import app
 from ocmer.api.deps import get_conn
-from ocmer.api.schemas.saved_scenarios import ApprovalCounts, PlanDecision, SavedScenario, ScenarioInvalid
+from ocmer.api.schemas.saved_scenarios import (
+    ApprovalCounts,
+    PlanDecision,
+    SavedScenario,
+    SavedScenarioDetail,
+    ScenarioInvalid,
+    ScenarioSummary,
+)
 from ocmer.api.schemas.scenarios import Scenario
 from ocmer.db.runs import PlanNotApproved, create_run
 from ocmer.db.scenarios import save_scenario
@@ -311,8 +319,10 @@ def test_approval_counts_follow_each_scenarios_decision(api_client, conn, exampl
 def test_approval_counts_only_read(api_client, conn, example_data):
     save_as(conn, example_data, "scn-a", "pending_approval")
 
-    for method in ("post", "put", "patch", "delete"):
+    for method in ("post", "put", "patch"):
         assert getattr(api_client, method)("/api/scenarios/approval-counts").status_code == 405
+    # DELETE /api/scenarios/{scenario_id} (5.5.5) reads the path as a scenario ID, and no scenario has it.
+    assert api_client.delete("/api/scenarios/approval-counts").status_code == 404
     api_client.get("/api/scenarios/approval-counts")
 
     assert api_client.post("/api/scenarios/scn-a/approve").json()["approval_status"] == "approved"
@@ -325,6 +335,203 @@ def test_approval_counts_answer_503_when_the_database_is_unreachable(api_client)
     app.dependency_overrides[get_conn] = unreachable  # the api_client fixture removes it afterwards
 
     response = api_client.get("/api/scenarios/approval-counts")
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "The database is not reachable."}
+
+
+# Listing, reading and deleting saved scenarios (5.5.5)
+
+
+def summary(example_data, scenario_id, approval_status, run_count):
+    """The list entry save_as saves for this scenario_id."""
+    return ScenarioSummary(
+        scenario_id=scenario_id,
+        scenario_name=f"Scenario {scenario_id}",
+        target_template=example_data["target_template"],
+        approval_status=approval_status,
+        run_count=run_count,
+    )
+
+
+def test_the_list_shows_each_scenarios_template_approval_status_and_runs(api_client, conn, example_data):
+    save_as(conn, example_data, "scn-a")
+    save_as(conn, example_data, "scn-b", "pending_approval")
+    create_run(conn, saved_plan_id(conn, "scn-a"), run_key="run-list-a")
+
+    response = api_client.get("/api/scenarios")
+
+    assert response.status_code == 200
+    assert [ScenarioSummary.model_validate(item) for item in response.json()] == [
+        summary(example_data, "scn-a", "approved", 1),
+        summary(example_data, "scn-b", "pending_approval", 0),
+    ]
+
+
+def test_the_list_is_empty_with_no_saved_scenarios(api_client):
+    response = api_client.get("/api/scenarios")
+
+    assert response.status_code == 200
+    assert response.json() == []
+
+
+def test_the_list_is_oldest_first(api_client, conn, example_data):
+    # Everything a test saves shares one created_at (it's one transaction), so set it by hand.
+    for scenario_id, saved_at in (("scn-a", "2026-11-03"), ("scn-b", "2026-11-01"), ("scn-c", "2026-11-02")):
+        save_as(conn, example_data, scenario_id)
+        conn.execute("UPDATE ocmer.test_plans SET created_at = %s WHERE scenario_key = %s", (saved_at, scenario_id))
+
+    assert [item["scenario_id"] for item in api_client.get("/api/scenarios").json()] == ["scn-b", "scn-c", "scn-a"]
+
+
+@pytest.mark.parametrize(
+    ("approval_status", "expected"),
+    [("approved", ["scn-a"]), ("pending_approval", ["scn-b"]), ("rejected", ["scn-c"])],
+)
+def test_the_list_can_be_filtered_by_approval_status(api_client, conn, example_data, approval_status, expected):
+    save_as(conn, example_data, "scn-a")
+    save_as(conn, example_data, "scn-b", "pending_approval")
+    save_as(conn, example_data, "scn-c", "pending_approval")
+    reject(api_client, "scn-c")
+
+    response = api_client.get("/api/scenarios", params={"approval_status": approval_status})
+
+    assert response.status_code == 200
+    assert [item["scenario_id"] for item in response.json()] == expected
+
+
+def test_an_unknown_approval_status_is_a_422_and_not_logged_as_a_rejected_scenario(api_client, caplog):
+    with caplog.at_level(logging.INFO, logger="uvicorn.error"):
+        response = api_client.get("/api/scenarios", params={"approval_status": "maybe"})
+
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["query", "approval_status"]
+    assert "Scenario rejection" not in caplog.text
+
+
+def test_reading_a_scenario_returns_its_settings_test_cases_and_decision(api_client, conn, example_data):
+    save_scenario(conn, Scenario.model_validate(example_data))
+
+    response = api_client.get(f"/api/scenarios/{SCENARIO_ID}")
+
+    assert response.status_code == 200
+    detail = SavedScenarioDetail.model_validate(response.json())
+    assert detail.scenario == Scenario.model_validate(example_data)
+    # A scenario a person saved is approved without a review, so nobody decided it.
+    assert detail.approval == PlanDecision(
+        scenario_id=SCENARIO_ID, approval_status="approved", decided_by=None, decided_at=None, reason=None
+    )
+
+
+def test_reading_a_rejected_draft_returns_who_rejected_it_when_and_why(api_client, draft):
+    rejection = reject(api_client, draft, decided_by="reviewer").json()
+
+    approval = api_client.get(f"/api/scenarios/{draft}").json()["approval"]
+
+    assert approval == rejection
+    assert (approval["approval_status"], approval["decided_by"], approval["reason"]) == (
+        "rejected",
+        "reviewer",
+        "Out of scope",
+    )
+
+
+def test_reading_an_unknown_scenario_is_a_404(api_client):
+    response = api_client.get("/api/scenarios/scn-unknown")
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Scenario scn-unknown not found"}
+
+
+def test_a_scenario_name_is_not_taken_as_its_id(api_client, conn, example_data):
+    # load_scenario also finds a scenario by its name, but these endpoints only take an ID.
+    save_scenario(conn, Scenario.model_validate({**example_data, "scenario_name": "scn-by-name"}))
+
+    assert api_client.get("/api/scenarios/scn-by-name").status_code == 404
+    assert api_client.delete("/api/scenarios/scn-by-name").status_code == 404
+    assert saved_plan_id(conn) is not None
+
+
+def row_counts(conn):
+    tables = ("test_plans", "test_plan_cases", "test_cases", "environment_configurations")
+    return {table: conn.execute(f"SELECT count(*) FROM ocmer.{table}").fetchone()[0] for table in tables}
+
+
+def test_a_scenario_with_no_runs_is_deleted_with_its_test_cases_and_configuration(api_client, conn, example_data):
+    before = row_counts(conn)
+    save_scenario(conn, Scenario.model_validate(example_data))
+
+    response = api_client.delete(f"/api/scenarios/{SCENARIO_ID}")
+
+    assert response.status_code == 204
+    assert response.content == b""
+    assert row_counts(conn) == before
+    assert api_client.get(f"/api/scenarios/{SCENARIO_ID}").status_code == 404
+
+
+def test_a_rejected_drafts_id_can_be_saved_again_once_it_is_deleted(api_client, example_data, draft):
+    reject(api_client, draft)
+    assert api_client.post("/api/scenarios", json=example_data).status_code == 409
+
+    assert api_client.delete(f"/api/scenarios/{draft}").status_code == 204
+
+    response = api_client.post("/api/scenarios", json=example_data)
+    assert response.status_code == 201
+    assert response.json()["approval_status"] == "approved"
+
+
+def test_a_scenario_with_runs_is_not_deleted_and_keeps_its_runs(api_client, conn, example_data):
+    save_scenario(conn, Scenario.model_validate(example_data))
+    plan_id = saved_plan_id(conn)
+    create_run(conn, plan_id, run_key="run-keep-01")
+    create_run(conn, plan_id, run_key="run-keep-02")
+    before = row_counts(conn)
+
+    response = api_client.delete(f"/api/scenarios/{SCENARIO_ID}")
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": f"Scenario {SCENARIO_ID} has 2 runs, so it can't be deleted"}
+    assert row_counts(conn) == before
+    assert saved_plan_id(conn) == plan_id
+    assert api_client.get("/api/runs/run-keep-01").status_code == 200
+    assert api_client.get("/api/scenarios").json()[0]["run_count"] == 2
+
+
+def test_deleting_keeps_a_configuration_another_scenario_uses(api_client, conn, example_data):
+    save_as(conn, example_data, "scn-a")
+    save_as(conn, example_data, "scn-b")
+    # save_scenario gives every scenario its own configuration, so share one by hand.
+    conn.execute(
+        """
+        UPDATE ocmer.test_plans
+        SET config_id = (SELECT config_id FROM ocmer.test_plans WHERE scenario_key = 'scn-a')
+        WHERE scenario_key = 'scn-b'
+        """
+    )
+
+    assert api_client.delete("/api/scenarios/scn-a").status_code == 204
+
+    assert api_client.get("/api/scenarios/scn-b").status_code == 200
+
+
+def test_deleting_an_unknown_scenario_is_a_404(api_client):
+    response = api_client.delete("/api/scenarios/scn-unknown")
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Scenario scn-unknown not found"}
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [("get", "/api/scenarios"), ("get", f"/api/scenarios/{SCENARIO_ID}"), ("delete", f"/api/scenarios/{SCENARIO_ID}")],
+)
+def test_listing_reading_and_deleting_answer_503_when_the_database_is_unreachable(api_client, method, path):
+    def unreachable():
+        raise psycopg.OperationalError("connection failed")
+
+    app.dependency_overrides[get_conn] = unreachable  # the api_client fixture removes it afterwards
+
+    response = getattr(api_client, method)(path)
 
     assert response.status_code == 503
     assert response.json() == {"detail": "The database is not reachable."}

@@ -1,0 +1,52 @@
+{
+  "scenario": {
+    "scenario_format_version": "1.0",
+    "scenario_id": "scn-c",
+    "scenario_name": "Scenario C",
+    "description": null,
+    "target_template": "linux-hardened",
+    "vulnerability": {
+      "id": "VULN-C",
+      "name": "Placeholder vulnerability C",
+      "version": "1.0"
+    },
+    "environment_config": {
+      "setting_1": "value_a",
+      "setting_2": "value_z"
+    },
+    "test_cases": [
+      {
+        "test_case_id": "tc-01",
+        "action": "Placeholder action 1",
+        "expected_outcome": "Placeholder expected outcome 1"
+      },
+      {
+        "test_case_id": "tc-02",
+        "action": "Placeholder action 2",
+        "expected_outcome": "Placeholder expected outcome 2"
+      },
+      {
+        "test_case_id": "tc-03",
+        "action": "Placeholder action 3",
+        "expected_outcome": "Placeholder expected outcome 3"
+      },
+      {
+        "test_case_id": "tc-04",
+        "action": "Placeholder action 4",
+        "expected_outcome": "Placeholder expected outcome 4"
+      },
+      {
+        "test_case_id": "tc-05",
+        "action": "Placeholder action 5",
+        "expected_outcome": "Placeholder expected outcome 5"
+      }
+    ]
+  },
+  "approval": {
+    "scenario_id": "scn-c",
+    "approval_status": "approved",
+    "decided_by": null,
+    "decided_at": null,
+    "reason": null
+  }
+}

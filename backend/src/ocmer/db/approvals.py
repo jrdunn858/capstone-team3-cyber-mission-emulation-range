@@ -78,21 +78,31 @@ def decide_plan(
         ).fetchone()
         if row is not None:
             return PlanDecision(scenario_id, *row, decided=True)
-        row = conn.execute(
-            """
-            SELECT approval_status, approval_decided_by, approval_decided_at, approval_reason
-            FROM ocmer.test_plans
-            WHERE scenario_key = %s
-            """,
-            (scenario_id,),
-        ).fetchone()
-    if row is None:
+        current = get_plan_decision(conn, scenario_id)
+    if current is None:
         raise PlanNotFound(f"Scenario {scenario_id} not found")
-    if row[0] != decision:
+    if current.approval_status != decision:
         raise PlanAlreadyDecided(
-            f"Scenario {scenario_id} is {row[0]}; only a scenario waiting for approval can be {decision}"
+            f"Scenario {scenario_id} is {current.approval_status}; only a scenario waiting for approval can be {decision}"
         )
-    return PlanDecision(scenario_id, *row, decided=False)
+    return current
+
+
+def get_plan_decision(conn: psycopg.Connection, scenario_id: str) -> PlanDecision | None:
+    """A saved scenario's approval status and the decision behind it, or None if no scenario has this ID.
+
+    Looks the scenario up by its scenario_id only, never by name. decided is always False, since
+    nothing is decided here. Used by decide_plan and to read a scenario (5.5.5).
+    """
+    row = conn.execute(
+        """
+        SELECT approval_status, approval_decided_by, approval_decided_at, approval_reason
+        FROM ocmer.test_plans
+        WHERE scenario_key = %s
+        """,
+        (scenario_id,),
+    ).fetchone()
+    return None if row is None else PlanDecision(scenario_id, *row, decided=False)
 
 
 def count_plans_by_approval(conn: psycopg.Connection) -> dict[str, int]:

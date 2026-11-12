@@ -108,7 +108,9 @@ async def invalid_request(
     # Preserve FastAPI's existing response format.
     response = await request_validation_exception_handler(request, exc)
 
-    if request.url.path not in {
+    # Only a submitted scenario can be rejected. GET /api/scenarios with a bad filter (5.5.5) is
+    # just a bad request, so it isn't logged as a rejected scenario.
+    if request.method != "POST" or request.url.path not in {
         "/api/scenarios",
         "/api/scenarios/validate",
         "/api/ollama/scenario",

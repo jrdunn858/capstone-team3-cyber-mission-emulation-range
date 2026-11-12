@@ -40,6 +40,9 @@ environment was created), or `failed` with `cleanup_error` listing what remains.
 | POST | `/api/runs/{run_id}/kill` | 202 `KillResponse` | 404, 409 if not pending or running, 422, 502, 503 | 5.4.1 |
 | GET | `/api/ranges` | 200 array of `RangeSummary`, the ones that need attention first, then by ID | 502, 503 | 5.11.1 |
 | GET | `/api/ranges/{range_id}` | 200 `RangeDetail` | 404, 502, 503 | 5.11.1 |
+| GET | `/api/scenarios` | 200 array of `ScenarioSummary`, oldest first; `?approval_status=` lists one status | 422 for an unknown status, 503 | 5.5.5 |
+| GET | `/api/scenarios/{scenario_id}` | 200 `SavedScenarioDetail` | 404, 503 | 5.5.5 |
+| DELETE | `/api/scenarios/{scenario_id}` | 204, no body | 404, 409 if it has runs, 503 | 5.5.5 |
 | POST | `/api/scenarios` | 201 `SavedScenario` | 409 if the ID is already saved or the name is in use, 422 `ScenarioInvalid`, 503 | 5.5.1 |
 | POST | `/api/scenarios/{scenario_id}/approve` | 200 `PlanDecision` | 404, 409 if rejected, 422, 503 | 5.5.1 |
 | POST | `/api/scenarios/{scenario_id}/reject` | 200 `PlanDecision` | 404, 409 if approved, 422, 503 | 5.5.1 |
@@ -238,6 +241,25 @@ the template catalog is `unknown_target_template`. `POST /api/scenarios/validate
 way. A body that isn't JSON at all gets FastAPI's own 422, whose `detail` is a list, which the
 dashboard's client also shows. A scenario whose `scenario_id` is already saved, or whose
 `scenario_name` another scenario uses, gets **409**.
+
+### Listing, reading and deleting saved scenarios
+
+These three (5.5.5) feed the Scenarios page (5.5.6). Each takes a `scenario_id`, never a
+`scenario_name`.
+
+- **`GET /api/scenarios`** lists every saved scenario as a `ScenarioSummary`: its `scenario_id`,
+  `scenario_name`, `target_template`, `approval_status` and `run_count`, oldest first. Add
+  `?approval_status=pending_approval` (or `approved`, `rejected`) to list one status; the System
+  page's counts link to the Scenarios page this way. An unknown status gets FastAPI's own 422.
+  `backend/scripts/list_scenarios.py` prints the same summaries.
+- **`GET /api/scenarios/{scenario_id}`** answers `SavedScenarioDetail`: `scenario` is the scenario
+  as saved, in the shape `POST /api/scenarios` takes (its environment settings and test cases among
+  them), and `approval` is its `PlanDecision`, the same shape approve and reject answer.
+- **`DELETE /api/scenarios/{scenario_id}`** deletes a scenario that has never been run, with its test
+  cases and configuration, whatever its approval status, and answers **204** with no body. That frees
+  a rejected draft's `scenario_id` to be saved again. A scenario with runs gets **409**
+  (`{"detail": "Scenario scn-ssh-password-auth-check has 2 runs, so it can't be deleted"}`) and
+  nothing is deleted, so every run keeps the scenario it ran.
 
 ## Ranges
 
