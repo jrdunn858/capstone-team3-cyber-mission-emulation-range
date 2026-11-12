@@ -225,20 +225,39 @@ def test_list_saved_scenarios_returns_name_template_and_approval_status(conn, ex
             scenario_name="Approved Scenario",
             target_template=example_data["target_template"],
             approval_status="approved",
+            run_count=0,
         ),
         ScenarioSummary(
             scenario_id="scn-02-pending",
             scenario_name="Pending Scenario",
             target_template=example_data["target_template"],
             approval_status="pending_approval",
+            run_count=0,
         ),
         ScenarioSummary(
             scenario_id="scn-03-rejected",
             scenario_name="Rejected Scenario",
             target_template=example_data["target_template"],
             approval_status="rejected",
+            run_count=0,
         ),
     ]
+
+
+def test_list_saved_scenarios_counts_runs_and_filters_by_approval_status(conn, example_data):
+    run_twice = {**copy.deepcopy(example_data), "scenario_id": "scn-01-run-twice", "scenario_name": "Run twice"}
+    draft = {**copy.deepcopy(example_data), "scenario_id": "scn-02-draft", "scenario_name": "Draft"}
+    plan_id = save_scenario(conn, run_twice)
+    save_scenario(conn, draft, approval_status="pending_approval")
+    create_run(conn, plan_id, run_key="run-list-01")
+    create_run(conn, plan_id, run_key="run-list-02")
+
+    counts = {summary.scenario_id: summary.run_count for summary in list_saved_scenarios(conn)}
+    assert counts == {"scn-01-run-twice": 2, "scn-02-draft": 0}
+
+    assert [s.scenario_id for s in list_saved_scenarios(conn, "pending_approval")] == ["scn-02-draft"]
+    assert [s.scenario_id for s in list_saved_scenarios(conn, "approved")] == ["scn-01-run-twice"]
+    assert list_saved_scenarios(conn, "rejected") == []
 
 
 
@@ -369,18 +388,21 @@ def test_cli_list_scenarios_shows_name_target_template_and_approval_status(conn,
                 "scenario_name": "Approved Scenario",
                 "target_template": example_data["target_template"],
                 "approval_status": "approved",
+                "run_count": 0,
             },
             {
                 "scenario_id": "scn-02-pending",
                 "scenario_name": "Pending Scenario",
                 "target_template": example_data["target_template"],
                 "approval_status": "pending_approval",
+                "run_count": 0,
             },
             {
                 "scenario_id": "scn-03-rejected",
                 "scenario_name": "Rejected Scenario",
                 "target_template": example_data["target_template"],
                 "approval_status": "rejected",
+                "run_count": 0,
             },
         ],
         "count": 3,

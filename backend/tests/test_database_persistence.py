@@ -141,15 +141,17 @@ class _InMemoryPersistenceConn:
             if run["run_key"] == run_key and run["killed_at"] is not None:
                 run["killed_at"] = run["killed_at"] - timedelta(seconds=seconds)
 
-    def execute_dict(self, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+    def execute_dict(self, sql: str, params: Any = ()) -> list[dict[str, Any]]:
         q = " ".join(sql.split())
         if "SELECT p.scenario_key AS scenario_id, p.title AS scenario_name" in q:
+            # 5.5.5: each scenario's run count, and an optional approval_status filter.
+            wanted = params.get("approval_status") if isinstance(params, dict) else None
             items = sorted(
-                self.plans.values(),
-                key=lambda p: (p["created_at"], p["scenario_key"]),
+                ((pid, p) for pid, p in self.plans.items() if wanted is None or p["approval_status"] == wanted),
+                key=lambda item: (item[1]["created_at"], item[1]["scenario_key"]),
             )
             result = []
-            for p in items:
+            for pid, p in items:
                 cfg = self.configs[p["config_id"]]
                 tpl_key = next(k for k, v in self.templates.items() if v == cfg["template_id"])
                 result.append(
@@ -158,6 +160,7 @@ class _InMemoryPersistenceConn:
                         "scenario_name": p["title"],
                         "target_template": tpl_key,
                         "approval_status": p["approval_status"],
+                        "run_count": sum(1 for r in self.runs.values() if r["plan_id"] == pid),
                     }
                 )
             return result
@@ -683,12 +686,14 @@ def test_persistence_scenario_save_load_and_list_cases(example_data):
             scenario_name=original.scenario_name,
             target_template=original.target_template,
             approval_status="approved",
+            run_count=0,
         ),
         ScenarioSummary(
             scenario_id=minimal.scenario_id,
             scenario_name=minimal.scenario_name,
             target_template=minimal.target_template,
             approval_status="pending_approval",
+            run_count=0,
         ),
     ]
 
@@ -1032,6 +1037,7 @@ def test_postgres_persistence_survives_across_connections(empty_database_url, ex
         summaries = list_saved_scenarios(conn2)
         assert len(summaries) == 1
         assert summaries[0].approval_status == "approved"
+        assert summaries[0].run_count == 2
         assert run_exists(conn2, "run-conn-01") is True
         assert get_run_statuses(conn2, ["run-conn-01", "run-conn-02"]) == {
             "run-conn-01": "pending",

@@ -315,18 +315,21 @@ def test_cli_list_scenarios_command_shows_name_template_and_approval_status(caps
                 "scenario_name": "SSH Password Authentication Check",
                 "target_template": "linux-basic",
                 "approval_status": "approved",
+                "run_count": 2,
             },
             {
                 "scenario_id": "scn-02",
                 "scenario_name": "Draft Target Check",
                 "target_template": "linux-basic",
                 "approval_status": "pending_approval",
+                "run_count": 0,
             },
             {
                 "scenario_id": "scn-03",
                 "scenario_name": "Rejected Target Check",
                 "target_template": "linux-basic",
                 "approval_status": "rejected",
+                "run_count": 0,
             },
         ]
     )
@@ -337,18 +340,21 @@ def test_cli_list_scenarios_command_shows_name_template_and_approval_status(caps
             scenario_name="SSH Password Authentication Check",
             target_template="linux-basic",
             approval_status="approved",
+            run_count=2,
         ),
         ScenarioSummary(
             scenario_id="scn-02",
             scenario_name="Draft Target Check",
             target_template="linux-basic",
             approval_status="pending_approval",
+            run_count=0,
         ),
         ScenarioSummary(
             scenario_id="scn-03",
             scenario_name="Rejected Target Check",
             target_template="linux-basic",
             approval_status="rejected",
+            run_count=0,
         ),
     ]
 
@@ -361,18 +367,21 @@ def test_cli_list_scenarios_command_shows_name_template_and_approval_status(caps
                 "scenario_name": "SSH Password Authentication Check",
                 "target_template": "linux-basic",
                 "approval_status": "approved",
+                "run_count": 2,
             },
             {
                 "scenario_id": "scn-02",
                 "scenario_name": "Draft Target Check",
                 "target_template": "linux-basic",
                 "approval_status": "pending_approval",
+                "run_count": 0,
             },
             {
                 "scenario_id": "scn-03",
                 "scenario_name": "Rejected Target Check",
                 "target_template": "linux-basic",
                 "approval_status": "rejected",
+                "run_count": 0,
             },
         ],
         "count": 3,
