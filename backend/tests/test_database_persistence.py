@@ -492,6 +492,19 @@ class _InMemoryPersistenceConn:
             }
             return _FakeResult([(exec_id, "pending")])
 
+        # 4.5.1: build_test_plan saves the resolved profile and replicas in the pending run's
+        # snapshot before provisioning (record_provisioning_settings).
+        if "SET environment_settings_snapshot = environment_settings_snapshot || %s::jsonb" in q:
+            settings_json, run_key = params
+            for r in self.runs.values():
+                if r["run_key"] == run_key and r["status"] == "pending" and r["killed_at"] is None:
+                    r["environment_settings_snapshot"] = {
+                        **r["environment_settings_snapshot"],
+                        **json.loads(settings_json),
+                    }
+                    return _FakeResult([(run_key,)])
+            return _FakeResult([])
+
         if "INSERT INTO ocmer.execution_test_results" in q:
             exec_id, plan_id = params
             linked = sorted(
@@ -814,6 +827,9 @@ def test_persistence_run_status_transitions_and_test_result_cases(example_data):
     assert test_plan.status == "pending"
     assert test_plan.profile == "lab"
     assert test_plan.replicas == 2
+    # The resolved settings are saved on the run before provisioning (4.5.1).
+    snapshot = next(r for r in db.runs.values() if r["run_key"] == "run-0001")["environment_settings_snapshot"]
+    assert (snapshot["profile"], snapshot["replicas"]) == ("lab", "2")
 
     # Test case results cannot be recorded while the run is still pending.
     with pytest.raises(InvalidRunTransition):

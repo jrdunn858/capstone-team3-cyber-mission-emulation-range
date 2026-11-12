@@ -448,6 +448,7 @@ def test_cli_run_scenario_creates_run_record_and_hands_test_plan_to_lifecycle(
         def __init__(self, approval_status="approved"):
             self.approval_status = approval_status
             self.created_runs = []
+            self.provisioning_settings = []
             self.finished_runs = []
 
         def execute(self, _sql, params=()):
@@ -493,6 +494,12 @@ def test_cli_run_scenario_creates_run_record_and_hands_test_plan_to_lifecycle(
 
     monkeypatch.setattr(runs_module, "create_run", fake_create_run)
     monkeypatch.setattr(runs_module, "load_scenario", lambda _conn, _key: scenario)
+    # 4.5.1 saves the resolved profile and replicas on the pending run before provisioning.
+    monkeypatch.setattr(
+        runs_module,
+        "record_provisioning_settings",
+        lambda conn, run_key, *, profile, replicas: conn.provisioning_settings.append((run_key, profile, replicas)),
+    )
     monkeypatch.setattr(
         runs_module,
         "finish_run",
@@ -517,6 +524,7 @@ def test_cli_run_scenario_creates_run_record_and_hands_test_plan_to_lifecycle(
     assert len(out["test_cases"]) == len(scenario.test_cases)
     assert out["environment"]["status"] == "running"
     assert approved_conn.created_runs == [("plan-1", "run-20261107-120000-000001")]
+    assert approved_conn.provisioning_settings == [("run-20261107-120000-000001", "lab", 2)]
     assert lifecycle.calls == [
         ("create", "run-20261107-120000-000001", "lab", 2),
         ("start", "run-20261107-120000-000001"),
