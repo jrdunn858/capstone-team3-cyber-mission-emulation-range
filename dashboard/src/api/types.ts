@@ -326,6 +326,30 @@ export interface PlanDecision {
 }
 
 /**
+ * Body sent with POST /api/scenarios/{scenario_id}/approve (client approveScenario) when an operator
+ * approves a scenario on its review page (5.5.3). Both fields are optional. The backend removes
+ * spaces at either end, and answers 422 for a field that is then empty, so leave a field out rather
+ * than sending it empty.
+ */
+export interface ApproveRequest {
+  /** Who is approving, 1 to 100 characters; the backend uses "operator" when it's left out. */
+  decided_by?: string
+  /** A note to keep with the approval, 1 to 500 characters. */
+  reason?: string
+}
+
+/**
+ * Body sent with POST /api/scenarios/{scenario_id}/reject (client rejectScenario) when an operator
+ * rejects a scenario on its review page (5.5.3).
+ */
+export interface RejectRequest {
+  /** Who is rejecting, 1 to 100 characters; the backend uses "operator" when it's left out. */
+  decided_by?: string
+  /** Why the scenario is rejected; required, 1 to 500 characters. */
+  reason: string
+}
+
+/**
  * One saved scenario with its approval decision. Returned by GET /api/scenarios/{scenario_id}
  * (client getScenario).
  */

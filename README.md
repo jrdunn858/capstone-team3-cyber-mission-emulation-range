@@ -235,9 +235,9 @@ docker exec ocmer-backend docker-entrypoint.sh python /repo/backend/scripts/seed
 Running it again replaces the sample runs (their IDs start with `run-demo-`) and leaves other runs
 alone. They have test case results, measurements, cleanup results and attacker events.
 The script also saves `scn-demo-draft`, a scenario waiting for approval as an AI draft would be.
-Approve or reject it at <http://127.0.0.1:8000/docs> with `POST /api/scenarios/{scenario_id}/approve`
-or `/reject`; running the script again puts it back to waiting. The dashboard's Scenarios page lists
-it with the other saved scenarios.
+Approve or reject it in the dashboard: open it from the Scenarios page and select **Review**. Or use
+`POST /api/scenarios/{scenario_id}/approve` or `/reject` at <http://127.0.0.1:8000/docs>. Running the
+script again puts it back to waiting.
 In Git Bash, start the command with `MSYS_NO_PATHCONV=1`, or Git Bash turns `/repo/...` into a
 Windows path and the script isn't found.
 

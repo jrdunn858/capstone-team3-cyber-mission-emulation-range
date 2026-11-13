@@ -21,19 +21,24 @@
 //   GET  /api/scenarios/{scenario_id} -> scenarios/{scenario_id}.json
 //   GET  /api/scenarios/approval-counts -> scenarios/approval-counts.json
 //   POST /api/scenarios/{scenario_id}/runs -> built from the scenario's fixture (see mockStartRun)
+//   POST /api/scenarios/{scenario_id}/approve and /reject -> recorded on the scenario's fixture (see mockDecide)
 //   GET  /api/ollama/status           -> ollama/status.json
 //
-// The only state the mock keeps is kills and started runs: a successful kill marks the run killed
-// and removes its range in memory (see markKilled), and Run on a scenario adds a pending run in
-// memory (see addRun), so both can be demonstrated. Reloading the page restores the fixture
+// The only state the mock keeps is kills, started runs and decisions: a successful kill marks the
+// run killed and removes its range in memory (see markKilled), Run on a scenario adds a pending run
+// in memory (see addRun), and Approve or Reject records the decision in memory (see
+// recordDecision), so all three can be demonstrated. Reloading the page restores the fixture
 // files' data. To change the sample data, edit the fixture files and follow the rules in
 // src/mocks/fixtures/README.md.
 
 import { ApiError } from './client'
 import type {
+  ApprovalCounts,
   ApprovalStatus,
+  ApproveRequest,
   KillRequest,
   KillResponse,
+  PlanDecision,
   RangeSummary,
   RunDetail,
   RunSummary,
@@ -93,7 +98,13 @@ const RANGES_UNAVAILABLE =
 const RUN_UNAVAILABLE_SCENARIOS = new Set(['scn-c'])
 
 /**
- * The backend's message for that 503: DATABASE_UNAVAILABLE in
+ * Scenarios whose approval or rejection fails, as when the database can't be reached, so mock mode
+ * can show the review page's error message (5.5.3). Nothing is recorded.
+ */
+const DECISION_UNAVAILABLE_SCENARIOS = new Set(['scn-f'])
+
+/**
+ * The backend's message for those 503s: DATABASE_UNAVAILABLE in
  * backend/src/ocmer/api/schemas/run_examples.py.
  */
 const DATABASE_UNAVAILABLE = 'The database is not reachable.'
@@ -102,15 +113,15 @@ const DATABASE_UNAVAILABLE = 'The database is not reachable.'
  * Answer one API request from the fixtures. Called by request() in client.ts in place of fetch,
  * with the same method, path and body it would have sent to the backend.
  *
- * Resolves with a copy of the matching fixture, or for a kill request with a built kill
- * response. Rejects with ApiError 404 when no fixture matches the path, as the backend does
- * for an unknown run or range, with the kill errors described in mockKill, and with 502 for a
- * range in UNREACHABLE_RANGES.
+ * Resolves with a copy of the matching fixture, or for a kill, a new run or a decision with a built
+ * response. Rejects with ApiError 404 when no fixture matches the path, as the backend does for an
+ * unknown run, range or scenario, with the errors described in mockKill, mockStartRun and
+ * mockDecide, and with 502 for a range in UNREACHABLE_RANGES.
  */
 export async function mockRequest(method: string, path: string, body?: unknown): Promise<unknown> {
   await new Promise((resolve) => setTimeout(resolve, DELAY_MS))
 
-  // A kill and a new run are the only requests that aren't answered from a file.
+  // A kill, a new run and a decision are the only requests that aren't answered from a file.
   const killMatch = path.match(/^\/api\/runs\/([^/]+)\/kill$/)
   if (method === 'POST' && killMatch?.[1]) {
     return mockKill(decodeURIComponent(killMatch[1]), body)
@@ -118,6 +129,11 @@ export async function mockRequest(method: string, path: string, body?: unknown):
   const startMatch = path.match(/^\/api\/scenarios\/([^/]+)\/runs$/)
   if (method === 'POST' && startMatch?.[1]) {
     return mockStartRun(decodeURIComponent(startMatch[1]))
+  }
+  const decideMatch = path.match(/^\/api\/scenarios\/([^/]+)\/(approve|reject)$/)
+  if (method === 'POST' && decideMatch?.[1]) {
+    const decision = decideMatch[2] === 'approve' ? 'approved' : 'rejected'
+    return mockDecide(decodeURIComponent(decideMatch[1]), decision, body)
   }
 
   const rangeId = path.match(/^\/api\/ranges\/([^/]+)$/)?.[1]
@@ -244,6 +260,83 @@ function addRun(scenario: Scenario): RunSummary {
   return structuredClone(summary)
 }
 
+/** A decision on a scenario, named as its approval_status is once the decision is made. */
+type Decision = 'approved' | 'rejected'
+
+/**
+ * Answer a request to approve or reject a scenario (POST /api/scenarios/{scenario_id}/approve or
+ * /reject) from the scenario's fixture, checking in the same order as the backend, so the same
+ * request gets the same answer in both modes:
+ *
+ * 1. 422 when the request body is invalid (see validateDecisionRequest). As for a kill, the
+ *    backend's framework checks the body before the endpoint's code runs, so this comes first.
+ * 2. 404 when there is no fixture for the scenario ID.
+ * 3. 503 for a scenario in DECISION_UNAVAILABLE_SCENARIOS, as the backend answers when it can't
+ *    reach its database. Nothing is recorded.
+ * 4. The scenario's decision as it is, when it was already decided the same way: asking again
+ *    changes nothing.
+ * 5. 409 when it was decided the other way, since a decision is final.
+ * 6. Otherwise the new decision, which the mock records (recordDecision), so the scenario's page
+ *    shows it and, once the scenario is approved, Run works on it.
+ */
+function mockDecide(scenarioId: string, decision: Decision, body: unknown): PlanDecision {
+  const problems = validateDecisionRequest(decision, body)
+  if (problems.length > 0) {
+    // client.ts joins FastAPI's per-field messages with "; ", so do the same here.
+    throw new ApiError(422, problems.join('; '))
+  }
+  const saved = fixtures[`../mocks/fixtures/scenarios/${scenarioId}.json`] as SavedScenarioDetail | undefined
+  // approval-counts.json is in the same folder, but it isn't a scenario.
+  if (!saved?.scenario || !saved.approval) {
+    throw new ApiError(404, `Scenario ${scenarioId} not found`)
+  }
+  if (DECISION_UNAVAILABLE_SCENARIOS.has(scenarioId)) {
+    throw new ApiError(503, DATABASE_UNAVAILABLE)
+  }
+  const current = saved.approval.approval_status
+  if (current === decision) return structuredClone(saved.approval)
+  if (current !== 'pending_approval') {
+    throw new ApiError(
+      409,
+      `Scenario ${scenarioId} is ${current}; only a scenario waiting for approval can be ${decision}`,
+    )
+  }
+  const request = (body ?? {}) as ApproveRequest
+  recordDecision(saved, {
+    scenario_id: scenarioId,
+    approval_status: decision,
+    // Like the backend: spaces at either end removed, and "operator" when no name is given.
+    decided_by: request.decided_by?.trim() ?? 'operator',
+    decided_at: isoSeconds(new Date()),
+    reason: request.reason?.trim() ?? null,
+  })
+  return structuredClone(saved.approval)
+}
+
+/**
+ * Record a decision on a scenario's fixture, in memory, as the backend would: the scenario's
+ * approval, its entry in the Scenarios list and the System page's counts all change. Reloading the
+ * page undoes this.
+ */
+function recordDecision(saved: SavedScenarioDetail, decision: PlanDecision): void {
+  const before = saved.approval.approval_status
+  saved.approval = decision
+
+  const listed = (fixtures['../mocks/fixtures/scenarios.json'] as ScenarioSummary[]).find(
+    (entry) => entry.scenario_id === decision.scenario_id,
+  )
+  if (listed) listed.approval_status = decision.approval_status
+
+  const counts = fixtures['../mocks/fixtures/scenarios/approval-counts.json'] as ApprovalCounts
+  counts[before] -= 1
+  counts[decision.approval_status] += 1
+}
+
+/** A time in the fixtures' format, to the second, e.g. "2026-10-05T15:01:35Z". */
+function isoSeconds(time: Date): string {
+  return time.toISOString().replace(/\.\d{3}Z$/, 'Z')
+}
+
 /**
  * Answer a kill request (POST /api/runs/{run_id}/kill) using the run's fixture, checking in the
  * same order as the backend, so the same request gets the same error in both modes:
@@ -297,9 +390,7 @@ function mockKill(runId: string, body: unknown): KillResponse {
  */
 function killTime(run: RunDetail): string {
   if (run.started_at === null || run.duration_seconds === null) return new Date().toISOString()
-  const killedAt = new Date(Date.parse(run.started_at) + run.duration_seconds * 1000)
-  // Same format as the fixtures, e.g. "2026-10-05T15:01:35Z".
-  return killedAt.toISOString().replace(/\.\d{3}Z$/, 'Z')
+  return isoSeconds(new Date(Date.parse(run.started_at) + run.duration_seconds * 1000))
 }
 
 /**
@@ -354,6 +445,31 @@ function validateKillRequest(body: unknown): string[] {
   return [
     checkString(reason, { required: true, maxLength: 500 }),
     checkString(requested_by, { required: false, maxLength: 100 }),
+  ].filter((problem): problem is string => problem !== undefined)
+}
+
+/**
+ * Check an approve or reject request body against the same rules as the backend's ApproveRequest
+ * and RejectRequest schemas (backend/src/ocmer/api/schemas/saved_scenarios.py), returning one
+ * message per problem in FastAPI's wording, or an empty array when the body is valid:
+ *
+ * - decided_by: optional string, 1 to 100 characters when given, counted as for a kill; the
+ *   backend uses "operator" when it's left out.
+ * - reason: required to reject. To approve, an optional note, which can also be null. 1 to 500
+ *   characters when given.
+ *
+ * An approval's body is optional, so no body at all is valid there; a rejection needs one.
+ */
+function validateDecisionRequest(decision: Decision, body: unknown): string[] {
+  if (decision === 'approved' && (body === undefined || body === null)) return []
+  if (typeof body !== 'object' || body === null) {
+    return ['Field required']
+  }
+  const { decided_by, reason } = body as Record<string, unknown>
+  const noNote = decision === 'approved' && reason === null
+  return [
+    checkString(decided_by, { required: false, maxLength: 100 }),
+    noNote ? undefined : checkString(reason, { required: decision === 'rejected', maxLength: 500 }),
   ].filter((problem): problem is string => problem !== undefined)
 }
 

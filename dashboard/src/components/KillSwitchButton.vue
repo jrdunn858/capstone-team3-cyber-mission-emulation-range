@@ -20,6 +20,7 @@ import Textarea from 'primevue/textarea'
 
 import type { RunDetail } from '@/api/types'
 import { useRunDetailStore } from '@/stores/runDetail'
+import { OPERATOR_NAME_MAX, rememberOperatorName, rememberedOperatorName } from '@/utils/operatorName'
 
 const props = defineProps<{ run: RunDetail }>()
 
@@ -29,12 +30,8 @@ const { killing, killError, killRequested } = storeToRefs(store)
 /** Only pending and running runs can be killed (the API answers 409 for any other status). */
 const isActive = computed(() => props.run.status === 'pending' || props.run.status === 'running')
 
-// Limits from the API's KillRequest schema.
+/** The longest reason the API's KillRequest schema accepts. */
 const REASON_MAX = 500
-const NAME_MAX = 100
-
-/** Where the operator's name is remembered between visits, in this browser only. */
-const NAME_STORAGE_KEY = 'ocmer.operatorName'
 
 const dialogVisible = ref(false)
 const reason = ref('')
@@ -46,23 +43,15 @@ const canKill = computed(() => reason.value.trim().length > 0 && !killing.value 
 function openDialog() {
   killError.value = null
   reason.value = ''
-  // Browser storage can be unavailable (for example in private windows); the field just starts empty.
-  try {
-    name.value = localStorage.getItem(NAME_STORAGE_KEY) ?? ''
-  } catch {
-    name.value = ''
-  }
+  // The name last used in this browser, also by the scenario review page (5.5.3).
+  name.value = rememberedOperatorName()
   dialogVisible.value = true
 }
 
 async function confirmKill() {
   if (!canKill.value) return
   const operator = name.value.trim()
-  try {
-    if (operator) localStorage.setItem(NAME_STORAGE_KEY, operator)
-  } catch {
-    // Not remembering the name is fine; the kill request still goes out.
-  }
+  rememberOperatorName(operator)
   // Without a name, the API records "operator". The name isn't verified (there are no user
   // accounts yet), so it is only what the operator typed.
   const accepted = await store.killRun(props.run.run_id, reason.value.trim(), operator || undefined)
@@ -107,7 +96,7 @@ async function confirmKill() {
         />
 
         <label for="kill-name">Your name <span class="optional">(optional)</span></label>
-        <InputText id="kill-name" v-model="name" :maxlength="NAME_MAX" placeholder="operator" />
+        <InputText id="kill-name" v-model="name" :maxlength="OPERATOR_NAME_MAX" placeholder="operator" />
       </form>
 
       <!-- The kill request failed (5.4.3): the API's reason, e.g. the run has already finished. -->

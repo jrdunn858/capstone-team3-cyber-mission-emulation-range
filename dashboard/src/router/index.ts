@@ -56,7 +56,7 @@ const router = createRouter({
       name: 'scenario-review',
       component: () => import('@/views/ScenarioReviewView.vue'),
       props: true,
-      meta: { title: 'Review a scenario' },
+      meta: { title: (to) => `Review ${to.params.scenarioId}` },
     },
     // System status: every range and what needs attention (5.11.2)
     {

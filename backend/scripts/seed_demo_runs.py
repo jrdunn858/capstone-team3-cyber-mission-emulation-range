@@ -15,7 +15,8 @@ that started also has attacker events, in its event log ``data/runs/<run_id>/eve
 (ocmer.services.event_log).
 
 It also saves ``scn-demo-draft`` as an AI draft waiting for approval, to try approving or rejecting
-at /docs. Running the script again puts it back to waiting.
+on its Review page in the dashboard (5.5.3) or at /docs. Running the script again puts it back to
+waiting.
 """
 
 from __future__ import annotations
@@ -221,7 +222,10 @@ def main() -> int:
         write_demo_events(run, now)
         events = f"{len(run.events)} attacker event(s)"
         print(f"run-demo-{run.number}  {run.status:8}  {SCENARIOS[run.scenario_id]}, {events}")
-    print(f"{DRAFT_SCENARIO_ID}  waiting for approval  {DRAFT_SCENARIO_NAME}, approve or reject it at /docs")
+    print(
+        f"{DRAFT_SCENARIO_ID}  waiting for approval  {DRAFT_SCENARIO_NAME}, "
+        "approve or reject it on its Review page in the dashboard"
+    )
     return 0
 
 

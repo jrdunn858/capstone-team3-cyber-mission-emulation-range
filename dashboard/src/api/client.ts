@@ -17,12 +17,15 @@
 import type {
   ApprovalCounts,
   ApprovalStatus,
+  ApproveRequest,
   AttackerEvent,
   KillRequest,
   KillResponse,
   OllamaStatus,
+  PlanDecision,
   RangeDetail,
   RangeSummary,
+  RejectRequest,
   RunDetail,
   RunSummary,
   SavedScenarioDetail,
@@ -192,6 +195,35 @@ export function getScenario(scenarioId: string): Promise<SavedScenarioDetail> {
  */
 export function startRun(scenarioId: string): Promise<RunSummary> {
   return request('POST', `/api/scenarios/${encodeURIComponent(scenarioId)}/runs`)
+}
+
+/**
+ * Approve a saved scenario that is waiting for approval, so it can be run
+ * (POST /api/scenarios/{scenarioId}/approve). The backend records who approved it and when, with an
+ * optional note, and logs it.
+ *
+ * Used by the scenario detail store when the operator selects Approve on the scenario's review page
+ * (task 5.5.3). Resolves with the decision as recorded: if the scenario was already approved, that is
+ * the first approval, unchanged. Rejects with ApiError status 404 when no saved scenario has this ID,
+ * 409 when it was rejected, and 422 when the name or note is empty or too long.
+ */
+export function approveScenario(scenarioId: string, body: ApproveRequest = {}): Promise<PlanDecision> {
+  return request('POST', `/api/scenarios/${encodeURIComponent(scenarioId)}/approve`, body)
+}
+
+/**
+ * Reject a saved scenario that is waiting for approval, so it can never be run
+ * (POST /api/scenarios/{scenarioId}/reject). The backend records who rejected it, when and why, and
+ * logs it.
+ *
+ * Used by the scenario detail store when the operator confirms Reject on the scenario's review page
+ * (task 5.5.3). Resolves with the decision as recorded: if the scenario was already rejected, that is
+ * the first rejection, unchanged. Rejects with ApiError status 404 when no saved scenario has this ID,
+ * 409 when it was approved, and 422 when the reason is missing, or the reason or name is empty or too
+ * long.
+ */
+export function rejectScenario(scenarioId: string, body: RejectRequest): Promise<PlanDecision> {
+  return request('POST', `/api/scenarios/${encodeURIComponent(scenarioId)}/reject`, body)
 }
 
 /**
