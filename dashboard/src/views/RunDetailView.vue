@@ -1,8 +1,8 @@
 <script setup lang="ts">
 // Run detail page (task 5.3.4): the header for one run, with its status, scenario, target
-// template, start and end time, and duration, followed by its kill record if an operator killed
-// it (5.4.3), its measurements (5.3.6), test case results (5.3.5) and event log (5.3.7). The kill
-// switch (5.4.2) is in the title row.
+// template, start and end time, and duration, followed by why it ended as error if it did
+// (5.14.1), its kill record if an operator killed it (5.4.3), its measurements (5.3.6), test case
+// results (5.3.5) and event log (5.3.7). The kill switch (5.4.2) is in the title row.
 //
 // The run and its events come from the run detail store (5.3.3), which loads them from the API,
 // or from the mock fixtures in mock mode. While the run loads, if loading fails, or if no run has
@@ -18,6 +18,7 @@ import EventLogPanel from '@/components/EventLogPanel.vue'
 import KillRecordPanel from '@/components/KillRecordPanel.vue'
 import KillSwitchButton from '@/components/KillSwitchButton.vue'
 import RefreshControl from '@/components/RefreshControl.vue'
+import RunErrorPanel from '@/components/RunErrorPanel.vue'
 import RunMetricsPanel from '@/components/RunMetricsPanel.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import TestCaseResultsTable from '@/components/TestCaseResultsTable.vue'
@@ -123,6 +124,8 @@ watch(() => props.runId, load, { immediate: true })
       </div>
     </dl>
 
+    <!-- Why the run couldn't be carried out; only on a run that ended as error. -->
+    <RunErrorPanel :run="run" />
     <!-- Who killed the run, when and why; only on a run that was killed or is being killed. -->
     <KillRecordPanel :run="run" />
     <!-- Near the top, so a failed cleanup is visible without scrolling. -->

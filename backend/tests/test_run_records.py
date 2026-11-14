@@ -1,19 +1,25 @@
 """Run records (2.4.4): created before the environment starts, unique ID, status updates,
-and one result per test case.
+and one result per test case. Also why a run ended as error (5.14.1).
 
 Needs a running PostgreSQL (see README). Skipped if it can't connect.
 """
 
+import shutil
+
 import psycopg
 import pytest
 
+from conftest import rejects
 from ocmer.api.schemas.scenarios import Scenario
+from ocmer.db import migrate
 from ocmer.db.runs import (
+    ERROR_REASON_MAX_LENGTH,
     EVALUATION_RESULTS,
     InvalidRunTransition,
     RunNotFound,
     UnknownTestCase,
     create_run,
+    describe_failure,
     finish_run,
     mark_run_started,
     record_cleanup,
@@ -22,6 +28,7 @@ from ocmer.db.runs import (
 )
 from ocmer.db.run_queries import get_run_detail
 from ocmer.db.scenarios import save_scenario
+from ocmer.db.setup import prepare_database
 
 
 @pytest.fixture
@@ -344,3 +351,118 @@ def test_each_run_has_its_own_cleanup_result(conn, plan_id):
 
     assert cleanup(conn, "run-0001") == ("failed", "Container still exists")
     assert cleanup(conn, "run-0002") == ("verified", None)
+
+
+# ---- Why a run ended as error (5.14.1).
+
+REASON = "The environment couldn't be started: startup of range 'run-0001' failed"
+
+
+def test_an_error_run_can_say_why(conn, plan_id):
+    create_run(conn, plan_id, run_key="run-0001")
+
+    finish_run(conn, "run-0001", "error", error_reason=REASON)
+
+    run = get_run_detail(conn, "run-0001")
+    assert (run.status, run.error_reason) == ("error", REASON)
+
+
+def test_an_error_run_without_a_reason_has_none(conn, plan_id):
+    create_run(conn, plan_id, run_key="run-0001")
+
+    finish_run(conn, "run-0001", "error")
+
+    assert get_run_detail(conn, "run-0001").error_reason is None
+
+
+@pytest.mark.parametrize(
+    "ending",
+    [
+        {"status": "passed"},
+        {"status": "failed"},
+        {"status": "killed", "killed_by": "operator", "kill_reason": "Too slow"},
+    ],
+)
+def test_only_an_error_run_has_a_reason(conn, plan_id, ending):
+    create_run(conn, plan_id, run_key="run-0001")
+
+    with pytest.raises(ValueError, match="Only an error run has an error reason"):
+        finish_run(conn, "run-0001", **ending, error_reason=REASON)
+
+    assert get_run_detail(conn, "run-0001").status == "pending"
+
+
+@pytest.mark.parametrize("reason", ["", "   "])
+def test_an_error_reason_cant_be_blank(conn, plan_id, reason):
+    create_run(conn, plan_id, run_key="run-0001")
+
+    with pytest.raises(ValueError, match="can't be blank"):
+        finish_run(conn, "run-0001", "error", error_reason=reason)
+
+    assert get_run_detail(conn, "run-0001").status == "pending"
+
+
+def test_the_database_keeps_reasons_to_error_runs(conn, plan_id):
+    # finish_run's rules again, for anything that writes the column directly (migration 0006).
+    create_run(conn, plan_id, run_key="run-0001")
+    set_reason = "UPDATE ocmer.scenario_executions SET error_reason = %s WHERE run_key = 'run-0001'"
+
+    rejects(conn, set_reason, (REASON,))  # the run is pending
+    finish_run(conn, "run-0001", "error")
+    rejects(conn, set_reason, ("  ",))
+    conn.execute(set_reason, (REASON,))
+    # A run can't stop being an error run and keep its reason.
+    rejects(conn, "UPDATE ocmer.scenario_executions SET status = 'failed' WHERE run_key = 'run-0001'")
+
+
+def test_runs_saved_before_migration_0006_keep_their_status_and_have_no_reason(
+    empty_database_url, example_data, tmp_path, monkeypatch
+):
+    # Set the database up as it was before 0006, with a run that ended as error and one still pending.
+    migrations_dir = migrate.MIGRATIONS_DIR
+    for version, path in migrate.find_migrations():
+        if version < "0006":
+            shutil.copy(path, tmp_path / path.name)
+    monkeypatch.setattr(migrate, "MIGRATIONS_DIR", tmp_path)
+    prepare_database(empty_database_url)
+    with psycopg.connect(empty_database_url) as conn:
+        plan_id = save_scenario(conn, Scenario.model_validate(example_data))
+        create_run(conn, plan_id, run_key="run-0001")
+        conn.execute(
+            "UPDATE ocmer.scenario_executions SET status = 'error', completed_at = now() WHERE run_key = 'run-0001'"
+        )
+        create_run(conn, plan_id, run_key="run-0002")
+
+    shutil.copy(migrations_dir / "0006_run_error_reason.sql", tmp_path)
+    prepare_database(empty_database_url)
+
+    with psycopg.connect(empty_database_url) as conn:
+        runs = [get_run_detail(conn, run_key) for run_key in ("run-0001", "run-0002")]
+        assert [(run.status, run.error_reason) for run in runs] == [("error", None), ("pending", None)]
+        finish_run(conn, "run-0002", "error", error_reason=REASON)
+        assert get_run_detail(conn, "run-0002").error_reason == REASON
+
+
+def test_a_failure_is_described_on_one_line():
+    error = RuntimeError(
+        "creation of range 'run-0001' failed. Original failure:\n  command failed: docker compose up\nCannot connect"
+    )
+
+    assert describe_failure("The environment couldn't be created", error) == (
+        "The environment couldn't be created: creation of range 'run-0001' failed. Original failure: "
+        "command failed: docker compose up Cannot connect"
+    )
+    # An error with no message leaves only what couldn't be done.
+    assert describe_failure("The run stopped", RuntimeError()) == "The run stopped"
+
+
+def test_a_long_failure_keeps_its_start_and_its_end():
+    # A lifecycle error starts with what happened to the environment and ends with Docker's own words.
+    error = RuntimeError("creation failed. " + "x" * 5000 + " Cannot connect to the Docker daemon")
+
+    reason = describe_failure("The environment couldn't be created", error)
+
+    assert len(reason) == ERROR_REASON_MAX_LENGTH
+    assert reason.startswith("The environment couldn't be created: creation failed. ")
+    assert reason.endswith(" Cannot connect to the Docker daemon")
+    assert " ... " in reason

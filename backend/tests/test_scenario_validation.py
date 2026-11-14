@@ -512,7 +512,10 @@ def test_cli_run_scenario_creates_run_record_and_hands_test_plan_to_lifecycle(
     monkeypatch.setattr(
         runs_module,
         "finish_run",
-        lambda conn, run_key, status: conn.finished_runs.append((run_key, status)),
+        # 5.14.1: an error run is finished with the reason.
+        lambda conn, run_key, status, *, error_reason=None: conn.finished_runs.append(
+            (run_key, status, error_reason)
+        ),
     )
 
     # 1. Running an approved scenario creates a run record and hands the test plan to the lifecycle interface.
@@ -570,7 +573,9 @@ def test_cli_run_scenario_creates_run_record_and_hands_test_plan_to_lifecycle(
             lifecycle=FakeLifecycle(fail_on_create=True),  # type: ignore[arg-type]
             run_key="run-20261107-120000-000002",
         )
-    assert failing_conn.finished_runs == [("run-20261107-120000-000002", "error")]
+    assert failing_conn.finished_runs == [
+        ("run-20261107-120000-000002", "error", "The environment couldn't be created: docker daemon unavailable")
+    ]
 
     # 4. Invalid run key, unknown scenario, or unreachable database exits with code 1.
     assert run_scenario_script.main([scenario.scenario_id, "--run-key", "bad-key"], conn=approved_conn) == 1  # type: ignore[arg-type]

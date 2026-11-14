@@ -1,0 +1,258 @@
+"""POST /api/scenarios/{scenario_id}/runs (5.5.4): start a run of an approved scenario.
+
+The background step that carries the run out (start_pipeline, 5.14.1) is replaced with a fake, so
+these tests never touch Docker or start a thread. The last two use the real one, on a database of
+their own and a fake Docker. Needs a running PostgreSQL (see README). Skipped if it can't connect.
+"""
+
+import logging
+import re
+
+import psycopg
+import pytest
+from fastapi.testclient import TestClient
+
+from ocmer.api.app import app
+from ocmer.api.deps import get_conn, get_start_pipeline
+from ocmer.api.routes import scenarios as scenario_routes
+from ocmer.api.schemas.runs import RunSummary
+from ocmer.api.schemas.scenarios import Scenario
+from ocmer.config import settings
+from ocmer.db import runs as runs_module
+from ocmer.db.approvals import PlanNotFound, decide_plan
+from ocmer.db.run_queries import get_run_detail
+from ocmer.db.scenarios import save_scenario
+from ocmer.db.setup import prepare_database
+from ocmer.services.run_pipeline import start_pipeline
+from ocmer.services.scenario_validation import ScenarioValidationError
+
+SCENARIO_ID = "scn-ssh-password-auth-check"  # the example scenario's ID
+# How long a test waits for the background pipeline before failing, in seconds.
+WAIT = 20
+
+
+@pytest.fixture
+def started(api_client):
+    """Stands in for start_pipeline: the test plans the endpoint asked to have carried out."""
+    plans = []
+    app.dependency_overrides[get_start_pipeline] = lambda: plans.append
+    yield plans
+    app.dependency_overrides.pop(get_start_pipeline, None)
+
+
+def save(conn, example_data, approval_status="approved", **changes):
+    save_scenario(conn, Scenario.model_validate({**example_data, **changes}), approval_status=approval_status)
+
+
+def run(api_client, scenario_id=SCENARIO_ID):
+    return api_client.post(f"/api/scenarios/{scenario_id}/runs")
+
+
+def run_count(conn):
+    return conn.execute("SELECT count(*) FROM ocmer.scenario_executions").fetchone()[0]
+
+
+def test_running_an_approved_scenario_creates_a_pending_run_and_starts_the_pipeline(
+    api_client, conn, started, example_data
+):
+    save(conn, example_data)
+
+    response = run(api_client)
+
+    assert response.status_code == 201
+    new_run = response.json()
+    RunSummary.model_validate(new_run)
+    assert re.fullmatch(r"run-\d{8}-\d{6}-\d{6}", new_run["run_id"])
+    assert new_run == {
+        "run_id": new_run["run_id"],
+        "scenario_id": SCENARIO_ID,
+        "scenario_name": example_data["scenario_name"],
+        "target_template": example_data["target_template"],
+        "status": "pending",
+        "started_at": None,
+        "ended_at": None,
+        "duration_seconds": None,
+    }
+    # The run is there to open at once, with every test case waiting.
+    saved = api_client.get(f"/api/runs/{new_run['run_id']}").json()
+    assert saved["status"] == "pending"
+    assert [case["result"] for case in saved["test_cases"]] == ["pending", "pending"]
+    # The pipeline was handed this run, with the profile and replicas its environment gets.
+    assert [(plan.run_key, plan.profile, plan.replicas) for plan in started] == [(new_run["run_id"], "baseline", 1)]
+    assert saved["environment_config"]["profile"] == "baseline"
+
+
+def test_each_request_starts_a_run_of_its_own(api_client, conn, started, example_data):
+    save(conn, example_data)
+
+    first, second = run(api_client).json(), run(api_client).json()
+
+    assert first["run_id"] != second["run_id"]
+    assert [plan.run_key for plan in started] == [first["run_id"], second["run_id"]]
+    assert run_count(conn) == 2
+
+
+def test_an_unknown_scenario_is_a_404(api_client, conn, started):
+    response = run(api_client, "scn-unknown")
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Scenario scn-unknown not found"}
+    assert started == []
+
+
+def test_a_scenario_name_is_not_taken_as_its_id(api_client, conn, started, example_data):
+    # build_test_plan also finds a scenario by its name, but the API only takes an ID.
+    save(conn, example_data, scenario_name="scn-by-name")
+
+    assert run(api_client, "scn-by-name").status_code == 404
+    assert run_count(conn) == 0
+    assert started == []
+
+
+def test_a_scenario_deleted_while_its_run_is_created_is_a_404(api_client, conn, started, example_data, monkeypatch):
+    save(conn, example_data)
+
+    def deleted_meanwhile(conn, scenario_key):
+        raise PlanNotFound(f"Scenario {scenario_key} not found")
+
+    # The scenario is there when its ID is checked, and gone when the run is created.
+    monkeypatch.setattr(scenario_routes, "build_test_plan", deleted_meanwhile)
+
+    response = run(api_client)
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": f"Scenario {SCENARIO_ID} not found"}
+    assert started == []
+
+
+@pytest.mark.parametrize(("decision", "wording"), [(None, "waiting for approval"), ("rejected", "rejected")])
+def test_a_scenario_that_isnt_approved_is_a_409_and_nothing_is_created(
+    api_client, conn, started, example_data, decision, wording
+):
+    save(conn, example_data, approval_status="pending_approval")
+    if decision is not None:
+        decide_plan(conn, SCENARIO_ID, decision, "reviewer", "Out of scope")
+
+    response = run(api_client)
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": f"Scenario {SCENARIO_ID} is {wording}; only approved scenarios can be run"}
+    assert run_count(conn) == 0
+    assert started == []
+
+
+@pytest.mark.parametrize("replicas", ["two", "0"])
+def test_settings_that_cant_be_used_are_a_409_and_nothing_is_created(
+    api_client, conn, started, example_data, replicas
+):
+    save(conn, example_data, environment_config={**example_data["environment_config"], "replicas": replicas})
+
+    response = run(api_client)
+
+    assert response.status_code == 409
+    assert response.json()["detail"].startswith(f"Scenario {SCENARIO_ID} can't be run with its settings: ")
+    assert run_count(conn) == 0
+    assert started == []
+
+
+def test_a_saved_scenario_that_no_longer_passes_the_check_is_a_500_and_not_a_rejected_submission(
+    api_client, conn, started, example_data, monkeypatch, caplog
+):
+    save(conn, example_data)
+
+    def no_longer_valid(conn, scenario_key):
+        raise ScenarioValidationError("Scenario validation failed (1 error(s)): test_cases: is too short")
+
+    monkeypatch.setattr(runs_module, "load_scenario", no_longer_valid)
+
+    with caplog.at_level(logging.INFO, logger="uvicorn.error"):
+        response = run(api_client)
+
+    assert response.status_code == 500
+    assert response.json() == {"detail": f"Saved scenario {SCENARIO_ID} no longer passes the scenario check"}
+    assert "Scenario rejection" not in caplog.text
+    assert run_count(conn) == 0
+    assert started == []
+
+
+def test_a_run_the_pipeline_cant_take_is_ended_as_error(api_client, conn, example_data):
+    save(conn, example_data)
+
+    def cant_start(plan):
+        raise RuntimeError("can't start new thread")
+
+    app.dependency_overrides[get_start_pipeline] = lambda: cant_start
+    try:
+        response = run(api_client)
+    finally:
+        app.dependency_overrides.pop(get_start_pipeline, None)
+
+    run_id = conn.execute("SELECT run_key FROM ocmer.scenario_executions").fetchone()[0]
+    assert response.status_code == 500
+    assert response.json() == {"detail": f"Run {run_id} couldn't be started, so it was ended as error"}
+    # Nothing carries the run out, so it isn't left pending.
+    saved = get_run_detail(conn, run_id)
+    assert (saved.status, saved.error_reason) == ("error", "The run couldn't be started: can't start new thread")
+
+
+def test_an_unreachable_database_is_a_503(api_client, started):
+    def unreachable():
+        raise psycopg.OperationalError("connection failed")
+
+    app.dependency_overrides[get_conn] = unreachable  # the api_client fixture removes it afterwards
+
+    response = run(api_client)
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "The database is not reachable."}
+    assert started == []
+
+
+def test_the_app_starts_the_real_pipeline():
+    # Every test above replaces this step, so nothing else would notice a stand-in left in its place.
+    assert get_start_pipeline() is start_pipeline
+
+
+# ---- With the real background step, on saved data.
+
+
+@pytest.mark.parametrize(("profile", "ends_as"), [("baseline", "failed"), ("no-such-profile", "error")])
+def test_the_run_is_saved_before_the_pipeline_starts_and_is_carried_out(
+    empty_database_url, example_data, docker, lifecycle, monkeypatch, profile, ends_as
+):
+    """The endpoint's own connection saves the run, and the pipeline reads it on another.
+
+    The conn fixture keeps a whole test in one transaction, which hides when things are saved, so
+    this runs the endpoint on a database of its own, the way it really runs.
+    """
+    prepare_database(empty_database_url)
+    monkeypatch.setattr(settings, "database_url", empty_database_url)
+    with psycopg.connect(empty_database_url) as setup:
+        save(setup, example_data, environment_config={**example_data["environment_config"], "profile": profile})
+    seen_at_start = []
+    threads = []
+
+    def start(plan):
+        # What another connection sees at the moment the pipeline is started.
+        with psycopg.connect(empty_database_url) as other:
+            seen_at_start.append(get_run_detail(other, plan.run_key))
+        threads.append(start_pipeline(plan, lifecycle))
+        return threads[-1]
+
+    app.dependency_overrides[get_start_pipeline] = lambda: start
+    try:
+        response = TestClient(app).post(f"/api/scenarios/{SCENARIO_ID}/runs")
+    finally:
+        app.dependency_overrides.pop(get_start_pipeline, None)
+
+    assert response.status_code == 201
+    assert [seen.status if seen else None for seen in seen_at_start] == ["pending"]
+    threads[0].join(WAIT)
+    assert not threads[0].is_alive()
+    with psycopg.connect(empty_database_url) as other:
+        finished = get_run_detail(other, response.json()["run_id"])
+    # Nothing executes test cases until 2.6.3, so a run that gets its environment ends as failed.
+    assert finished.status == ends_as
+    assert (finished.error_reason is not None) == (ends_as == "error")
+    assert finished.cleanup_status == "verified"
+    assert docker.containers == {}

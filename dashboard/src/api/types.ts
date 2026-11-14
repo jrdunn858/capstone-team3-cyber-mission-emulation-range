@@ -131,6 +131,11 @@ export interface RunDetail extends RunSummary {
   killed_at: string | null
   /** Why the run was killed; null unless the run was killed or is being killed. */
   kill_reason: string | null
+  /**
+   * Why the run ended as error, e.g. that its environment couldn't be started. Null for every
+   * other status, and for an error run that recorded no reason.
+   */
+  error_reason: string | null
   test_cases: TestCaseResult[]
 }
 

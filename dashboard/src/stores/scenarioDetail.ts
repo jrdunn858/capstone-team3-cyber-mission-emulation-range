@@ -1,15 +1,16 @@
-// Scenario detail store (task 5.5.6).
+// Scenario detail store (tasks 5.5.6 and 5.5.4).
 //
 // Holds the saved scenario a scenario's page is showing, with its approval decision and the request
-// state around it, as the run detail store does for a run. The page calls fetchScenario() and
-// displays the state below; it never calls the API client itself.
+// state around it, as the run detail store does for a run, and sends the Run button's request
+// (5.5.4). The page calls fetchScenario() and startRun() and displays the state below; it never
+// calls the API client itself.
 //
 //   Pages  ->  this store  ->  API client (src/api/client.ts)  ->  backend API or mock data
 
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 
-import { ApiError, getScenario } from '@/api/client'
+import { ApiError, getScenario, startRun as requestRun } from '@/api/client'
 import type { SavedScenarioDetail } from '@/api/types'
 
 // Built like the run detail store (stores/runDetail.ts).
@@ -32,6 +33,12 @@ export const useScenarioDetailStore = defineStore('scenarioDetail', () => {
   /** When the scenario last loaded, as an ISO timestamp; null before that and after a failed load. */
   const checkedAt = ref<string | null>(null)
 
+  /** True while a startRun request is in progress. */
+  const starting = ref(false)
+
+  /** Message for the page to show when the last startRun failed (5.5.4), or null. */
+  const startError = ref<string | null>(null)
+
   /** Increases with each fetchScenario call, so only the latest request updates the store. */
   let latestRequest = 0
 
@@ -47,6 +54,8 @@ export const useScenarioDetailStore = defineStore('scenarioDetail', () => {
    */
   async function fetchScenario(scenarioId: string): Promise<void> {
     const request = ++latestRequest
+    // A message from an earlier Run attempt goes when the page loads the scenario again.
+    startError.value = null
     // Opening another scenario: clear the previous one now, before the new one arrives.
     if (scenarioId !== currentScenarioId) {
       currentScenarioId = scenarioId
@@ -79,5 +88,33 @@ export const useScenarioDetailStore = defineStore('scenarioDetail', () => {
     }
   }
 
-  return { detail, loading, error, notFound, checkedAt, fetchScenario }
+  /**
+   * Start a run of an approved scenario (POST /api/scenarios/{scenarioId}/runs). Called by the
+   * scenario's page when the operator selects Run (5.5.4).
+   *
+   * Returns the new run's ID, so the page can open the run. Returns null when it failed, with
+   * startError holding the API's message. A 409 (the scenario can't be run as it is) or 404 (it no
+   * longer exists) can mean the page is out of date, so the scenario is reloaded to show its real
+   * state. Never throws.
+   */
+  async function startRun(scenarioId: string): Promise<string | null> {
+    starting.value = true
+    startError.value = null
+    try {
+      return (await requestRun(scenarioId)).run_id
+    } catch (caught) {
+      // Leave the state alone if the operator has opened a different scenario in the meantime.
+      if (scenarioId !== currentScenarioId) return null
+      const outOfDate = caught instanceof ApiError && (caught.status === 409 || caught.status === 404)
+      if (outOfDate) await fetchScenario(scenarioId)
+      if (scenarioId === currentScenarioId) {
+        startError.value = caught instanceof ApiError ? caught.detail : 'Something went wrong starting the run.'
+      }
+      return null
+    } finally {
+      starting.value = false
+    }
+  }
+
+  return { detail, loading, error, notFound, checkedAt, starting, startError, fetchScenario, startRun }
 })

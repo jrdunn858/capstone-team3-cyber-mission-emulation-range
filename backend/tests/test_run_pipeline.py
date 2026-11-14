@@ -1,0 +1,562 @@
+"""The run pipeline (5.14.1): a pending run is carried to its end and its environment is removed.
+
+The real DockerComposeRangeLifecycle runs here against a fake Docker (the docker and lifecycle
+fixtures in conftest.py), so creating, starting, removing and checking an environment are the
+lifecycle's own steps, without Docker.
+
+Needs a running PostgreSQL (see README). Skipped if it can't connect.
+"""
+
+import json
+import sys
+import threading
+from pathlib import Path
+
+import psycopg
+import pytest
+
+from conftest import DAEMON_DOWN
+from ocmer.api.schemas.scenarios import Scenario
+from ocmer.config import settings
+from ocmer.db.run_queries import get_run_detail
+from ocmer.db.runs import (
+    build_test_plan,
+    claim_kill,
+    finish_kill,
+    mark_run_started,
+    overall_result,
+    provision_environment,
+    record_test_result,
+    run_scenario,
+)
+from ocmer.db.scenarios import save_scenario
+from ocmer.db.setup import prepare_database
+from ocmer.services import run_pipeline as pipeline
+from ocmer.services.kill_switch import Cleanup
+from ocmer.services.range_lifecycle import RangeOperationError
+
+# The Evaluation Framework (Epic 4) is a top-level package outside the backend.
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from evaluation.run_evaluation import evaluate_run  # noqa: E402
+
+RUN = "run-0001"
+PROJECT = f"ocmer-{RUN}"
+CONTAINER = f"{PROJECT}-linux-target-1"
+NETWORK = f"{PROJECT}-network"
+# How long a test waits for the background pipeline before failing, in seconds.
+WAIT = 20
+
+
+@pytest.fixture
+def scenario_id(conn, example_data):
+    """The example scenario, saved and approved."""
+    save_scenario(conn, Scenario.model_validate(example_data))
+    return example_data["scenario_id"]
+
+
+@pytest.fixture
+def plan(conn, scenario_id):
+    """A pending run of the example scenario, with its test plan."""
+    return build_test_plan(conn, scenario_id, run_key=RUN)
+
+
+def the_run(conn):
+    return get_run_detail(conn, RUN)
+
+
+def pass_every_test_case(conn, plan, environment):
+    """Stands in for the step 2.6.3 will build: every test case executes and passes."""
+    for case in plan.scenario.test_cases:
+        record_test_result(conn, plan.run_key, case.test_case_id, "pass")
+
+
+def kill(conn, *, finish=True):
+    """What the kill endpoint does to the run record: claim the kill, then finish it."""
+    claim = claim_kill(conn, RUN, "operator", "Taking too long")
+    if finish:
+        # The kill found nothing left of the environment.
+        finish_kill(conn, RUN, claim, "verified")
+
+
+# ---- A run that goes well.
+
+
+def test_a_run_is_carried_from_pending_to_its_result_and_its_environment_removed(
+    conn, plan, docker, lifecycle, monkeypatch
+):
+    seen = {}
+
+    def execute(conn, plan, environment):
+        seen["run"] = the_run(conn)
+        seen["environment"] = environment
+        seen["containers"] = dict(docker.containers)
+        pass_every_test_case(conn, plan, environment)
+
+    monkeypatch.setattr(pipeline, "execute_test_cases", execute)
+
+    pipeline.run_pipeline(conn, plan, lifecycle)
+
+    # While the test cases executed, the environment was up under the run's ID and the run was running.
+    assert seen["run"].status == "running"
+    assert seen["run"].started_at is not None
+    assert (seen["environment"]["range_id"], seen["environment"]["status"]) == (RUN, "running")
+    assert seen["containers"] == {CONTAINER: "running"}
+
+    run = the_run(conn)
+    assert (run.status, run.error_reason) == ("passed", None)
+    assert run.ended_at is not None
+    assert [case.result for case in run.test_cases] == ["pass", "pass"]
+    # The environment is gone, and the teardown check's result is the run's cleanup result.
+    assert docker.containers == {}
+    assert docker.networks == set()
+    assert (run.cleanup_status, run.cleanup_error) == ("verified", None)
+
+
+def test_the_environment_is_created_with_the_plans_profile_and_replicas(
+    conn, scenario_id, docker, lifecycle, monkeypatch
+):
+    plan = build_test_plan(conn, scenario_id, run_key=RUN, profile="lab", replicas=2)
+    registered = {}
+
+    def read_the_registry(conn, plan, environment):
+        # While the environment exists, the lifecycle's registry says what it was created with.
+        registry = json.loads((settings.data_dir / "ranges.json").read_text(encoding="utf-8"))
+        registered.update(registry["ranges"][RUN])
+
+    monkeypatch.setattr(pipeline, "execute_test_cases", read_the_registry)
+
+    pipeline.run_pipeline(conn, plan, lifecycle)
+
+    assert (registered["profile"], registered["replicas"]) == ("lab", 2)
+
+
+def test_with_no_test_case_executed_the_run_ends_as_failed(conn, plan, docker, lifecycle, monkeypatch):
+    # Until 2.6.3 executes test cases, this is every run.
+    monkeypatch.setattr(pipeline, "execute_test_cases", lambda conn, plan, environment: None)
+
+    pipeline.run_pipeline(conn, plan, lifecycle)
+
+    run = the_run(conn)
+    assert run.status == "failed"
+    assert [case.result for case in run.test_cases] == ["not_run", "not_run"]
+    assert run.cleanup_status == "verified"
+
+
+@pytest.mark.parametrize(
+    "results",
+    [
+        ("pass", "pass"),
+        ("pass", "fail"),
+        ("fail", "pass"),
+        ("pass", "error"),
+        ("pass", "not_run"),
+        ("pass", None),  # the second test case never executed
+        (None, None),
+    ],
+)
+def test_the_overall_result_is_the_evaluation_frameworks(conn, plan, results):
+    # evaluate_run (4.1) can't be imported by the backend, so overall_result applies its rule to the
+    # saved results. This keeps the two from drifting apart.
+    evaluation_status = {"pass": "PASS", "fail": "FAIL", "error": "INTERRUPTED"}
+    test_case_ids = [case.test_case_id for case in plan.scenario.test_cases]
+    mark_run_started(conn, RUN)
+    evaluated = []
+    for test_case_id, result in zip(test_case_ids, results):
+        if result is not None:
+            record_test_result(conn, RUN, test_case_id, result)
+        if result in evaluation_status:
+            evaluated.append({"testRunId": RUN, "testCaseId": test_case_id, "status": evaluation_status[result]})
+
+    expected = evaluate_run(RUN, test_case_ids, evaluated, {})["status"]
+
+    assert overall_result(conn, RUN) == expected
+    assert expected == ("passed" if results == ("pass", "pass") else "failed")
+
+
+def test_a_run_without_test_cases_cant_pass(conn, plan):
+    conn.execute(
+        "DELETE FROM ocmer.execution_test_results r USING ocmer.scenario_executions e"
+        " WHERE e.execution_id = r.execution_id AND e.run_key = %s",
+        (RUN,),
+    )
+
+    assert overall_result(conn, RUN) == "failed"
+    assert evaluate_run(RUN, [], [], {})["status"] == "failed"
+
+
+# ---- The environment can't be created or started.
+
+
+def test_an_environment_that_cant_be_created_ends_the_run_as_error_with_the_reason(conn, plan, docker, lifecycle):
+    docker.fail.add("compose up")
+
+    pipeline.run_pipeline(conn, plan, lifecycle)
+
+    run = the_run(conn)
+    assert run.status == "error"
+    assert run.error_reason.startswith(f"The environment couldn't be created: creation of range {RUN!r} failed")
+    assert DAEMON_DOWN in run.error_reason  # Docker's own words, which the lifecycle puts last
+    assert "\n" not in run.error_reason
+    assert run.started_at is None
+    assert [case.result for case in run.test_cases] == ["not_run", "not_run"]
+    assert docker.containers == {}
+    assert run.cleanup_status == "verified"
+
+
+def test_an_environment_that_cant_be_started_is_removed(conn, plan, docker, lifecycle):
+    docker.fail.add("start")
+
+    pipeline.run_pipeline(conn, plan, lifecycle)
+
+    run = the_run(conn)
+    assert run.status == "error"
+    assert run.error_reason.startswith(f"The environment couldn't be started: startup of range {RUN!r} failed")
+    assert DAEMON_DOWN in run.error_reason
+    # The lifecycle leaves a failed start's environment in place, stopped. The pipeline removes it.
+    assert docker.containers == {}
+    assert docker.networks == set()
+    assert (run.cleanup_status, run.cleanup_error) == ("verified", None)
+
+
+def test_a_request_the_lifecycle_refuses_is_the_reason_as_it_is(conn, scenario_id, docker, lifecycle):
+    plan = build_test_plan(conn, scenario_id, run_key=RUN, profile="no-such-profile")
+
+    pipeline.run_pipeline(conn, plan, lifecycle)
+
+    run = the_run(conn)
+    assert run.status == "error"
+    assert run.error_reason == (
+        "The environment couldn't be created: unknown profile 'no-such-profile'; "
+        "expected one of: baseline, default, lab"
+    )
+    assert run.cleanup_status == "verified"
+
+
+def test_an_environment_that_was_already_there_is_not_removed(conn, plan, docker, lifecycle):
+    # Something else already uses this run's ID, for example a range created by hand.
+    docker.containers[CONTAINER] = "running"
+    docker.networks.add(NETWORK)
+
+    pipeline.run_pipeline(conn, plan, lifecycle)
+
+    run = the_run(conn)
+    assert run.status == "error"
+    assert run.error_reason == (
+        f"The environment couldn't be created: a range with range_id {RUN!r} already exists"
+    )
+    assert docker.containers == {CONTAINER: "running"}
+    assert docker.networks == {NETWORK}
+    assert not {"rm", "network rm"} & {name for name, _ in docker.calls}
+    assert (run.cleanup_status, run.cleanup_error) == (
+        "failed",
+        f"Left in place, because it was there before this run: container {CONTAINER}, network {NETWORK}.",
+    )
+
+
+def test_a_lifecycle_that_cant_be_set_up_ends_the_run_as_error(conn, plan, tmp_path, monkeypatch):
+    # For example, the backend was started without the repository's files.
+    monkeypatch.setattr(settings, "compose_file", tmp_path / "compose.yaml")
+    monkeypatch.setattr(pipeline, "setup_lifecycle_logging", lambda: None)
+
+    pipeline.run_pipeline(conn, plan)
+
+    run = the_run(conn)
+    assert run.status == "error"
+    assert run.error_reason.startswith("The environment couldn't be created: Compose file not found")
+    assert run.cleanup_status == "failed"
+    assert run.cleanup_error.startswith("The teardown couldn't be checked: Compose file not found")
+
+
+def test_without_the_pipeline_a_failed_start_saves_the_reason_and_leaves_the_environment(
+    conn, scenario_id, docker, lifecycle
+):
+    # run_scenario (2.3.3) hands the environment over as it is, so nothing removes it here.
+    docker.fail.add("start")
+
+    with pytest.raises(RangeOperationError, match="was rolled back"):
+        run_scenario(conn, scenario_id, lifecycle=lifecycle, run_key=RUN, start=True)
+
+    run = the_run(conn)
+    assert run.status == "error"
+    assert run.error_reason.startswith("The environment couldn't be started: ")
+    assert docker.containers == {CONTAINER: "created"}
+    assert run.cleanup_status is None
+
+
+# ---- Teardown.
+
+
+def test_what_the_teardown_leaves_behind_is_the_cleanup_result(conn, plan, docker, lifecycle, monkeypatch):
+    monkeypatch.setattr(pipeline, "execute_test_cases", pass_every_test_case)
+    docker.fail.add("rm")  # the container can't be removed
+
+    pipeline.run_pipeline(conn, plan, lifecycle)
+
+    run = the_run(conn)
+    assert run.status == "passed"  # how the run turned out doesn't depend on its cleanup
+    assert (run.cleanup_status, run.cleanup_error) == (
+        "failed",
+        f"Still present after teardown: container {CONTAINER}.",
+    )
+
+
+def test_a_teardown_that_cant_be_checked_is_not_recorded_as_verified(conn, plan, docker, lifecycle, monkeypatch):
+    def docker_stops_answering(conn, plan, environment):
+        docker.fail.update({"ps", "network ls", "rm", "network rm"})
+
+    monkeypatch.setattr(pipeline, "execute_test_cases", docker_stops_answering)
+
+    pipeline.run_pipeline(conn, plan, lifecycle)
+
+    run = the_run(conn)
+    assert run.status == "failed"
+    assert run.cleanup_status == "failed"
+    assert run.cleanup_error.startswith("The teardown couldn't be checked: command failed: docker ps")
+    assert DAEMON_DOWN in run.cleanup_error
+
+
+def test_a_run_with_nothing_left_is_only_checked(docker, lifecycle):
+    # For example, its environment was never created, or a kill already removed it.
+    assert pipeline.tear_down_environment(RUN, lifecycle) == Cleanup("verified")
+
+    assert [name for name, _ in docker.calls] == ["ps", "network ls"]
+
+
+# ---- An operator kills the run meanwhile.
+
+
+@pytest.mark.parametrize("kill_finished", [True, False])
+def test_a_kill_while_the_environment_is_created_stops_the_run_and_removes_what_was_created(
+    conn, plan, docker, lifecycle, monkeypatch, kill_finished
+):
+    executed = []
+    monkeypatch.setattr(pipeline, "execute_test_cases", lambda *args: executed.append(args))
+    # The kill arrives as Docker starts creating the environment, so it finds nothing to remove.
+    docker.after["compose up"] = lambda: kill(conn, finish=kill_finished)
+
+    pipeline.run_pipeline(conn, plan, lifecycle)
+
+    run = the_run(conn)
+    assert executed == []
+    assert run.status == ("killed" if kill_finished else "pending")
+    assert (run.killed_by, run.kill_reason) == ("operator", "Taking too long")
+    assert run.started_at is None
+    assert run.error_reason is None
+    # The environment the pipeline created after the kill looked is gone too.
+    assert docker.containers == {}
+    assert docker.networks == set()
+    assert run.cleanup_status == "verified"
+
+
+def test_a_kill_while_the_test_cases_execute_stops_the_run(conn, plan, docker, lifecycle, monkeypatch):
+    def killed_between_test_cases(conn, plan, environment):
+        record_test_result(conn, RUN, "tc-01", "pass")
+        kill(conn)
+        record_test_result(conn, RUN, "tc-02", "pass")  # refused, since the run is killed
+
+    monkeypatch.setattr(pipeline, "execute_test_cases", killed_between_test_cases)
+
+    pipeline.run_pipeline(conn, plan, lifecycle)
+
+    run = the_run(conn)
+    assert run.status == "killed"
+    assert [case.result for case in run.test_cases] == ["pass", "not_run"]
+    assert run.error_reason is None
+    assert docker.containers == {}
+    assert run.cleanup_status == "verified"
+
+
+def test_a_provisioning_failure_after_a_kill_keeps_the_kill_record(conn, plan, docker, lifecycle):
+    docker.fail.add("compose up")
+    docker.after["compose up"] = lambda: kill(conn)
+
+    # The lifecycle's error is the one raised, not the refused change to a killed run.
+    with pytest.raises(RangeOperationError, match="failed and was rolled back"):
+        provision_environment(conn, plan, lifecycle)
+
+    run = the_run(conn)
+    assert (run.status, run.error_reason) == ("killed", None)
+
+
+# ---- Something unexpected.
+
+
+@pytest.mark.parametrize(
+    ("failure", "reason"),
+    [
+        (
+            RuntimeError("the target\n  refused the connection"),
+            "The run stopped before it could finish (RuntimeError): the target refused the connection",
+        ),
+        (KeyboardInterrupt(), "The run stopped before it could finish (KeyboardInterrupt)"),
+    ],
+)
+def test_an_unexpected_failure_ends_the_run_as_error_and_still_cleans_up(
+    conn, plan, docker, lifecycle, monkeypatch, failure, reason
+):
+    def fails(conn, plan, environment):
+        raise failure
+
+    monkeypatch.setattr(pipeline, "execute_test_cases", fails)
+
+    with pytest.raises(type(failure)):
+        pipeline.run_pipeline(conn, plan, lifecycle)
+
+    run = the_run(conn)
+    assert (run.status, run.error_reason) == ("error", reason)
+    assert docker.containers == {}
+    assert run.cleanup_status == "verified"
+
+
+# ---- In the background, as the Run button will start it (5.5.4).
+
+
+@pytest.fixture
+def saved_plan(empty_database_url, example_data, monkeypatch):
+    """A pending run saved in a database of its own, as a request leaves it for the pipeline.
+
+    The conn fixture keeps a whole test in one transaction, which another connection can't see
+    into, so the background pipeline's own connection needs the run really saved.
+    """
+    prepare_database(empty_database_url)
+    monkeypatch.setattr(settings, "database_url", empty_database_url)
+    with psycopg.connect(empty_database_url) as setup:
+        save_scenario(setup, example_data)
+        return build_test_plan(setup, example_data["scenario_id"], run_key=RUN)
+
+
+def read_run(database_url):
+    with psycopg.connect(database_url) as other:
+        return get_run_detail(other, RUN)
+
+
+def test_the_pipeline_runs_in_the_background_on_a_connection_of_its_own(
+    saved_plan, empty_database_url, docker, lifecycle, monkeypatch
+):
+    recorded, carry_on = threading.Event(), threading.Event()
+
+    def execute(conn, plan, environment):
+        conn.execute("SELECT 1")  # a read outside a transaction mustn't hold back what is saved after it
+        record_test_result(conn, RUN, "tc-01", "pass")
+        recorded.set()
+        assert carry_on.wait(WAIT)
+        record_test_result(conn, RUN, "tc-02", "pass")
+
+    monkeypatch.setattr(pipeline, "execute_test_cases", execute)
+
+    thread = pipeline.start_pipeline(saved_plan, lifecycle)
+
+    # start_pipeline has returned while the run is still being carried out, and another connection,
+    # such as the dashboard's, sees each step as it happens.
+    assert recorded.wait(WAIT)
+    run = read_run(empty_database_url)
+    assert run.status == "running"
+    assert [case.result for case in run.test_cases] == ["pass", "pending"]
+    carry_on.set()
+    thread.join(WAIT)
+    assert not thread.is_alive()
+
+    run = read_run(empty_database_url)
+    assert (run.status, run.cleanup_status) == ("passed", "verified")
+    assert docker.containers == {}
+
+
+def test_a_failure_in_the_background_goes_to_the_log(saved_plan, empty_database_url, docker, lifecycle, monkeypatch):
+    def fails(conn, plan, environment):
+        raise RuntimeError("no route to the target")
+
+    logged = []
+    monkeypatch.setattr(pipeline, "execute_test_cases", fails)
+    monkeypatch.setattr(pipeline.logger, "exception", lambda message, *args: logged.append(message % args))
+
+    thread = pipeline.start_pipeline(saved_plan, lifecycle)
+    thread.join(WAIT)
+
+    assert not thread.is_alive()
+    assert logged == [f"range_id={RUN} op=pipeline event=crashed"]
+    run = read_run(empty_database_url)
+    assert run.status == "error"
+    assert run.error_reason == "The run stopped before it could finish (RuntimeError): no route to the target"
+    assert run.cleanup_status == "verified"
+
+
+# ---- From the command line: scripts/run_scenario.py --pipeline.
+
+
+def run_command(*arguments, conn, lifecycle):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from scripts.run_scenario import main
+
+    return main(list(arguments), conn=conn, lifecycle=lifecycle)
+
+
+def test_the_run_command_with_pipeline_prints_the_finished_run(conn, scenario_id, docker, lifecycle, capsys):
+    code = run_command(scenario_id, "--run-key", RUN, "--pipeline", conn=conn, lifecycle=lifecycle)
+
+    printed = json.loads(capsys.readouterr().out)
+    assert code == 0
+    # The run as GET /api/runs/{run_id} returns it, and a line saying how it went.
+    assert printed == {
+        **the_run(conn).model_dump(mode="json"),
+        "message": f"Run '{RUN}' for scenario '{scenario_id}' ended as failed; cleanup verified.",
+    }
+    # Nothing executes the test cases until 2.6.3, so the run is failed with none of them run.
+    assert printed["status"] == "failed"
+    assert [case["result"] for case in printed["test_cases"]] == ["not_run", "not_run"]
+    assert docker.containers == {}
+
+
+def test_the_run_command_with_pipeline_exits_1_when_the_run_ends_as_error(
+    conn, scenario_id, docker, lifecycle, capsys
+):
+    docker.fail.add("compose up")
+
+    code = run_command(scenario_id, "--run-key", RUN, "--pipeline", conn=conn, lifecycle=lifecycle)
+
+    captured = capsys.readouterr()
+    printed = json.loads(captured.out)
+    assert code == 1
+    assert printed["status"] == "error"
+    assert printed["error_reason"] == the_run(conn).error_reason
+    assert f"error: run {RUN} ended as error: The environment couldn't be created" in captured.err
+
+
+def test_the_run_command_with_pipeline_exits_1_when_something_is_left_behind(
+    conn, scenario_id, docker, lifecycle, capsys
+):
+    docker.fail.add("rm")
+
+    code = run_command(scenario_id, "--run-key", RUN, "--pipeline", conn=conn, lifecycle=lifecycle)
+
+    captured = capsys.readouterr()
+    assert code == 1
+    assert json.loads(captured.out)["cleanup_status"] == "failed"
+    assert f"error: cleanup of run {RUN} is failed: Still present after teardown: container {CONTAINER}." in captured.err
+
+
+def test_the_run_command_with_pipeline_refuses_a_scenario_that_isnt_approved(
+    conn, example_data, docker, lifecycle, capsys
+):
+    save_scenario(conn, Scenario.model_validate(example_data), approval_status="pending_approval")
+
+    code = run_command(example_data["scenario_id"], "--pipeline", conn=conn, lifecycle=lifecycle)
+
+    captured = capsys.readouterr()
+    assert code == 1
+    assert captured.out == ""
+    assert "waiting for approval" in captured.err
+    assert conn.execute("SELECT count(*) FROM ocmer.scenario_executions").fetchone()[0] == 0
+    assert docker.calls == []
+
+
+def test_a_scenario_isnt_run_when_the_lifecycle_cant_be_set_up(conn, scenario_id, tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "compose_file", tmp_path / "compose.yaml")
+    monkeypatch.setattr(pipeline, "setup_lifecycle_logging", lambda: None)
+
+    with pytest.raises(RangeOperationError, match="Compose file not found"):
+        pipeline.run_saved_scenario(conn, scenario_id)
+
+    assert conn.execute("SELECT count(*) FROM ocmer.scenario_executions").fetchone()[0] == 0

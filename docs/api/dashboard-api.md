@@ -16,8 +16,9 @@ environment from the target template and executes the scenario's test cases (`ru
 Evaluation Framework records a result for each test case and for the run (`passed` or
 `failed`), and the Testing Center tears the environment down and verifies the cleanup. An
 operator can stop a pending or running run with the Kill Switch (`killed`); a system failure
-ends it with `error`. Running the same scenario again creates a new run. The model docstring
-in `schemas/runs.py` explains this in more detail.
+ends it with `error`, and `error_reason` says why. Running the same scenario again creates a new
+run. The model docstring in `schemas/runs.py` explains this in more detail, and
+[The run pipeline](#the-run-pipeline) (5.14.1) is the code that carries a run through these steps.
 
 Each run has its own environment: a range in the target environment lifecycle (1.2,
 `services/range_lifecycle.py`) whose `range_id` is the run's `run_id`. Run `run-0007` uses
@@ -46,6 +47,7 @@ environment was created), or `failed` with `cleanup_error` listing what remains.
 | POST | `/api/scenarios` | 201 `SavedScenario` | 409 if the ID is already saved or the name is in use, 422 `ScenarioInvalid`, 503 | 5.5.1 |
 | POST | `/api/scenarios/{scenario_id}/approve` | 200 `PlanDecision` | 404, 409 if rejected, 422, 503 | 5.5.1 |
 | POST | `/api/scenarios/{scenario_id}/reject` | 200 `PlanDecision` | 404, 409 if approved, 422, 503 | 5.5.1 |
+| POST | `/api/scenarios/{scenario_id}/runs` | 201 `RunSummary`, the new run, which is pending | 404, 409 if it isn't approved or its settings can't be used, 503 | 5.5.4 |
 | POST | `/api/scenarios/validate` | 200 `Scenario` | 422 `ScenarioInvalid` | 2.2.1 |
 | GET | `/api/scenarios/approval-counts` | 200 `ApprovalCounts` | 503 | 5.11.3 |
 | GET | `/api/ollama/status` | 200 `OllamaStatus` | 502, 503, 504 | 3.1 |
@@ -111,7 +113,8 @@ are null when they were not recorded, so the dashboard can show "Not recorded".
 `killed_by`, `killed_at` and `kill_reason` are null unless the run was killed or is being killed.
 The kill endpoint saves them before it tears the environment down, so a `pending` or `running`
 run has them for the few seconds a kill takes. If the environment can't be reached, they're
-cleared again.
+cleared again. `error_reason` is null unless the run ended as `error`, and an error run that
+recorded no reason has null too.
 
 **Killing a run.** `POST .../kill` answers once the run is killed: its environment is torn down,
 its status is `killed` with `killed_by`, `killed_at` (when the kill was requested) and
@@ -144,7 +147,7 @@ and the Evaluation Framework (Epic 4) save to it with these functions in
 | The environment is up | `mark_run_started(conn, run_id)` | `status` `running`, `started_at` |
 | A test case finishes | `record_test_result(conn, run_id, test_case_id, result, actual_outcome=..., duration_seconds=...)` | `test_cases[]` |
 | Resource use is measured | `record_metrics(conn, run_id, peak_cpu_percent=..., peak_memory_mb=...)` | `peak_cpu_percent`, `peak_memory_mb` |
-| The run ends | `finish_run(conn, run_id, status, killed_by=..., kill_reason=...)` | `status`, `ended_at`, kill fields |
+| The run ends | `finish_run(conn, run_id, status, killed_by=..., kill_reason=..., error_reason=...)` | `status`, `ended_at`, kill fields, `error_reason` |
 | Teardown is checked | `record_cleanup(conn, run_id, status, error)` | `cleanup_status`, `cleanup_error` |
 
 A test case's `result` is `pass`, `fail`, `error` or `not_run`; `EVALUATION_RESULTS` converts the
@@ -153,7 +156,8 @@ is `running`, and recording a test case again replaces its result. `finish_run` 
 still `pending` as `not_run`. `record_metrics` can be called at any time, including after the run
 ends, and `RunResourceMonitor.summary()` (4.2) has the two values it takes; a stored peak only goes
 up. `record_cleanup` takes `verified`, or `failed` with a required `error` saying what was left
-behind.
+behind. `finish_run` takes an `error_reason` only with `error`: one line saying why the run
+couldn't be carried out, which `describe_failure` builds from an exception.
 
 **When an operator kills a run**, the kill endpoint records it with `claim_kill` before tearing the
 environment down, and with `finish_kill` afterwards. While the kill is in progress,
@@ -161,6 +165,52 @@ environment down, and with `finish_kill` afterwards. While the kill is in progre
 the run is killed, so do `record_test_result` and `finish_run`. The Testing Center should take
 that error to mean the run was killed: stop executing test cases, and if it was still creating
 the environment, destroy it.
+
+## The run pipeline
+
+`backend/src/ocmer/services/run_pipeline.py` (5.14.1) makes the calls above for a run. It takes a
+pending run with its test plan (`build_test_plan`, 2.3.3) and does these steps in order:
+
+| Step | What happens | Shown in `RunDetail` as |
+|---|---|---|
+| Provision | The lifecycle creates the run's environment under its run ID and starts it (`provision_environment`). | `status` still `pending` |
+| Start | `mark_run_started` | `status` `running`, `started_at` |
+| Execute | `execute_test_cases` executes the test cases and records each result. It does nothing until 2.6.3 is built. | `test_cases[]` |
+| Finish | `passed` if the run has at least one test case and every one passed, otherwise `failed` (`overall_result`, the Evaluation Framework's `evaluate_run` rule). | `status`, `ended_at` |
+| Tear down | The lifecycle's `destroy` removes the environment, and its `verify_teardown` report (1.4) is saved with `record_cleanup`. This step always runs. | `cleanup_status`, `cleanup_error` |
+
+Until 2.6.3 executes test cases, every run the pipeline finishes is `failed` with its test cases
+`not_run`.
+
+**When a step can't be done:**
+
+- **The environment can't be created or started.** The run ends as `error`, and `error_reason`
+  says which step failed and why, ending with Docker's own message. The teardown removes whatever
+  was created. Such a run never started, so `started_at` and `duration_seconds` are null.
+- **An operator kills the run.** The pipeline's next change to the run is refused
+  (`InvalidRunTransition`), so it stops there and leaves the kill record as it is. It still tears
+  down and saves the check, because a kill that arrives while the environment is being created
+  finds nothing to remove.
+- **Something unexpected fails.** The run ends as `error` with the exception as its
+  `error_reason`, and the environment is still removed.
+
+**The cleanup result** is the teardown check's: `verified` when nothing of the run's is left, or
+`failed` with `cleanup_error` naming what is ("Still present after teardown: ..."). If Docker
+can't say what is left, the cleanup is `failed` and says the check couldn't be made. It's never
+`verified` without the check. An environment that already existed under the run's ID isn't the
+run's to remove, so it's left in place and the cleanup says so.
+
+**Starting it.** `scripts/run_scenario.py <scenario> --pipeline` creates the run and carries it
+through in the foreground, then prints the finished run as `GET /api/runs/{run_id}` returns it. It
+exits with 0 when the run is `passed` or `failed` and its cleanup is `verified`, and with 1
+otherwise. Without `--pipeline` the command stops once the environment is created (2.3.3), as
+before. `POST /api/scenarios/{scenario_id}/runs` (5.5.4) calls `start_pipeline(test_plan)`, which
+runs the same steps in a background thread with a database connection of its own, so the request
+answers as soon as the run is created.
+
+**Not handled yet.** A kill that is still in progress when the pipeline tears down, and a kill
+that fails and is released, which leaves the run active with nothing carrying it out (5.14.3). A
+run cut short when the server stops stays `pending` or `running` (5.14.4).
 
 ## Writing a run's attacker events
 
@@ -260,6 +310,24 @@ These three (5.5.5) feed the Scenarios page (5.5.6). Each takes a `scenario_id`,
   a rejected draft's `scenario_id` to be saved again. A scenario with runs gets **409**
   (`{"detail": "Scenario scn-ssh-password-auth-check has 2 runs, so it can't be deleted"}`) and
   nothing is deleted, so every run keeps the scenario it ran.
+
+### Running a saved scenario
+
+**`POST /api/scenarios/{scenario_id}/runs`** (5.5.4) starts a run of an approved scenario, for the
+Run button on a scenario's page. It takes no body, and a `scenario_id`, never a `scenario_name`.
+
+It creates the run with `build_test_plan`, as `scripts/run_scenario.py` does, and answers **201**
+with the new run as a `RunSummary`: `pending`, with no times yet. It doesn't wait for the run's
+environment. [The run pipeline](#the-run-pipeline) carries the run out in the background, so read
+`GET /api/runs/{run_id}` to follow it.
+
+- A scenario that is waiting for approval or rejected gets **409**
+  (`{"detail": "Scenario scn-ai-draft-0001 is waiting for approval; only approved scenarios can be run"}`).
+  So does one whose settings can't be used for a run, for example a `replicas` that isn't a number.
+  Nothing is created.
+- An environment that can't be created or started isn't a refusal, because the answer has already
+  gone out. The run ends as `error`, and its `error_reason` says why.
+- Each request creates a run of its own, and nothing limits how many run at once.
 
 ## Ranges
 

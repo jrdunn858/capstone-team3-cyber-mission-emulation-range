@@ -47,7 +47,7 @@ _GET_RUN = f"""
 SELECT {_SUMMARY_COLUMNS},
        e.environment_settings_snapshot AS environment_config,
        e.peak_cpu_percent::float8 AS peak_cpu_percent, e.peak_memory_mb::float8 AS peak_memory_mb,
-       e.cleanup_status, e.cleanup_error, e.killed_by, e.killed_at, e.kill_reason,
+       e.cleanup_status, e.cleanup_error, e.killed_by, e.killed_at, e.kill_reason, e.error_reason,
        COALESCE(
            (SELECT json_agg(
                        json_build_object(

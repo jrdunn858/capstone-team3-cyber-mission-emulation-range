@@ -20,11 +20,13 @@
 //   GET  /api/scenarios               -> scenarios.json, filtered by ?approval_status= (see mockScenarioList)
 //   GET  /api/scenarios/{scenario_id} -> scenarios/{scenario_id}.json
 //   GET  /api/scenarios/approval-counts -> scenarios/approval-counts.json
+//   POST /api/scenarios/{scenario_id}/runs -> built from the scenario's fixture (see mockStartRun)
 //   GET  /api/ollama/status           -> ollama/status.json
 //
-// The only state the mock keeps is kills: a successful kill marks the run killed and removes its
-// range in memory (see markKilled), so the kill switch can be demonstrated. Reloading the page
-// restores the fixture files' data. To change the sample data, edit the fixture files and follow the rules in
+// The only state the mock keeps is kills and started runs: a successful kill marks the run killed
+// and removes its range in memory (see markKilled), and Run on a scenario adds a pending run in
+// memory (see addRun), so both can be demonstrated. Reloading the page restores the fixture
+// files' data. To change the sample data, edit the fixture files and follow the rules in
 // src/mocks/fixtures/README.md.
 
 import { ApiError } from './client'
@@ -35,6 +37,8 @@ import type {
   RangeSummary,
   RunDetail,
   RunSummary,
+  SavedScenarioDetail,
+  Scenario,
   ScenarioSummary,
 } from './types'
 
@@ -83,6 +87,18 @@ const RANGES_UNAVAILABLE =
   'Check that Docker is running and that the backend has access to it, then try again.'
 
 /**
+ * Scenarios whose run can't be started, as when the database can't be reached, so mock mode can
+ * show the Run button's error message (5.5.4). No run is created.
+ */
+const RUN_UNAVAILABLE_SCENARIOS = new Set(['scn-c'])
+
+/**
+ * The backend's message for that 503: DATABASE_UNAVAILABLE in
+ * backend/src/ocmer/api/schemas/run_examples.py.
+ */
+const DATABASE_UNAVAILABLE = 'The database is not reachable.'
+
+/**
  * Answer one API request from the fixtures. Called by request() in client.ts in place of fetch,
  * with the same method, path and body it would have sent to the backend.
  *
@@ -94,10 +110,14 @@ const RANGES_UNAVAILABLE =
 export async function mockRequest(method: string, path: string, body?: unknown): Promise<unknown> {
   await new Promise((resolve) => setTimeout(resolve, DELAY_MS))
 
-  // POST /api/runs/{run_id}/kill is the only request that isn't answered from a file.
+  // A kill and a new run are the only requests that aren't answered from a file.
   const killMatch = path.match(/^\/api\/runs\/([^/]+)\/kill$/)
   if (method === 'POST' && killMatch?.[1]) {
     return mockKill(decodeURIComponent(killMatch[1]), body)
+  }
+  const startMatch = path.match(/^\/api\/scenarios\/([^/]+)\/runs$/)
+  if (method === 'POST' && startMatch?.[1]) {
+    return mockStartRun(decodeURIComponent(startMatch[1]))
   }
 
   const rangeId = path.match(/^\/api\/ranges\/([^/]+)$/)?.[1]
@@ -143,6 +163,85 @@ function mockScenarioList(approvalStatus: string | null): ScenarioSummary[] {
     throw new ApiError(422, "Input should be 'pending_approval', 'approved' or 'rejected'")
   }
   return scenarios.filter((scenario) => scenario.approval_status === approvalStatus)
+}
+
+/**
+ * Answer a request to run a scenario (POST /api/scenarios/{scenario_id}/runs) from the scenario's
+ * fixture, checking in the same order as the backend, so the same request gets the same error in
+ * both modes:
+ *
+ * 1. 404 when there is no fixture for the scenario ID.
+ * 2. 409 when the scenario is waiting for approval or rejected: only approved scenarios can be run.
+ * 3. 503 for a scenario in RUN_UNAVAILABLE_SCENARIOS, as the backend answers when it can't reach
+ *    its database. Nothing is created.
+ * 4. Otherwise the new run's summary. Like the backend, the mock creates the run as pending
+ *    (addRun), so its page opens and it shows in the runs list. Nothing carries a mock run out, so
+ *    it stays pending until it is killed or the page is reloaded.
+ */
+function mockStartRun(scenarioId: string): RunSummary {
+  const saved = fixtures[`../mocks/fixtures/scenarios/${scenarioId}.json`] as SavedScenarioDetail | undefined
+  // approval-counts.json is in the same folder, but it isn't a scenario.
+  if (!saved?.scenario || !saved.approval) {
+    throw new ApiError(404, `Scenario ${scenarioId} not found`)
+  }
+  const approval = saved.approval.approval_status
+  if (approval !== 'approved') {
+    const state = approval === 'pending_approval' ? 'waiting for approval' : approval
+    throw new ApiError(409, `Scenario ${scenarioId} is ${state}; only approved scenarios can be run`)
+  }
+  if (RUN_UNAVAILABLE_SCENARIOS.has(scenarioId)) {
+    throw new ApiError(503, DATABASE_UNAVAILABLE)
+  }
+  return addRun(saved.scenario)
+}
+
+/**
+ * Add a pending run of a scenario to the fixtures, in memory, as the backend creates one: the next
+ * run ID, the scenario's settings, and every test case waiting. It goes first in the runs list,
+ * which is newest first, and the scenario's run count goes up. Reloading the page undoes this.
+ */
+function addRun(scenario: Scenario): RunSummary {
+  const runs = fixtures['../mocks/fixtures/runs.json'] as RunSummary[]
+  // The fixtures' run IDs are numbered, so the new run takes the next number.
+  const lastNumber = Math.max(0, ...runs.map((entry) => Number(entry.run_id.replace(/^run-/, '')) || 0))
+  const summary: RunSummary = {
+    run_id: `run-${String(lastNumber + 1).padStart(4, '0')}`,
+    scenario_id: scenario.scenario_id,
+    scenario_name: scenario.scenario_name,
+    target_template: scenario.target_template,
+    status: 'pending',
+    started_at: null,
+    ended_at: null,
+    duration_seconds: null,
+  }
+  const run: RunDetail = {
+    ...summary,
+    environment_config: { ...scenario.environment_config },
+    peak_cpu_percent: null,
+    peak_memory_mb: null,
+    cleanup_status: null,
+    cleanup_error: null,
+    killed_by: null,
+    killed_at: null,
+    kill_reason: null,
+    error_reason: null,
+    test_cases: scenario.test_cases.map((testCase) => ({
+      ...testCase,
+      actual_outcome: null,
+      result: 'pending',
+      duration_seconds: null,
+    })),
+  }
+  fixtures[`../mocks/fixtures/runs/${summary.run_id}.json`] = run
+  fixtures[`../mocks/fixtures/runs/${summary.run_id}/events.json`] = []
+  runs.unshift(summary)
+
+  const listed = (fixtures['../mocks/fixtures/scenarios.json'] as ScenarioSummary[]).find(
+    (entry) => entry.scenario_id === scenario.scenario_id,
+  )
+  if (listed) listed.run_count += 1
+  // A copy, so a caller that changes it can't change the runs list's entry.
+  return structuredClone(summary)
 }
 
 /**

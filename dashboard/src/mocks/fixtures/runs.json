@@ -35,9 +35,9 @@
     "scenario_name": "Scenario C",
     "target_template": "linux-hardened",
     "status": "error",
-    "started_at": "2026-10-05T14:00:00Z",
+    "started_at": null,
     "ended_at": "2026-10-05T14:00:12Z",
-    "duration_seconds": 12.0
+    "duration_seconds": null
   },
   {
     "run_id": "run-0002",
