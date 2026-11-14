@@ -254,8 +254,9 @@ accounts), when (`decided_at`) and why (`reason`: required to reject, an optiona
 approve). Spaces at either end of `decided_by` and `reason` are removed. A decision is final for
 the contents it was made on: asking for the same one again returns the first, unchanged, and
 asking for the other gets **409**. If two people decide at once, the second gets the first decision
-or a 409. Decisions are logged. Epic 3's approval workflow (3.4.1) may add states, such as sending
-a rejected draft back for review.
+or a 409. Decisions are logged. The dashboard sends both from a draft's review page (5.5.3), with
+the name the operator typed, or none. Epic 3's approval workflow (3.4.1) may add states, such as
+sending a rejected draft back for review.
 
 **Changing a saved scenario.** The API can't change a saved scenario yet.
 `save_scenario(..., update_existing=True)`, which `backend/scripts/load_scenario.py --save` uses,

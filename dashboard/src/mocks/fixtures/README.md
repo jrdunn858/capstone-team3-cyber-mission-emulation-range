@@ -28,6 +28,12 @@ a mock run out, so it stays pending until the page is reloaded, which also remov
 can't be started (see `RUN_UNAVAILABLE_SCENARIOS` in `src/api/mock.ts`), so its page shows the error
 message.
 
+Approve and Reject on a draft's review page (5.5.3) are answered by the mock client as well. The
+decision changes the scenario, its row on the Scenarios page and the System page's counts in memory,
+until the page is reloaded, so `scn-d` can be approved and then run, or rejected. Deciding on `scn-f`
+fails (see `DECISION_UNAVAILABLE_SCENARIOS` in `src/api/mock.ts`), so the review page shows the error
+message.
+
 All text values are placeholders ("Placeholder action 1", `event_a`, `setting_1`). Replace them
 with realistic scenario wording when it is available; keep the structure and edge cases.
 
@@ -69,10 +75,11 @@ while Ollama isn't running.
 | `scn-a` | approved | A scenario a person saved, so nobody decided it; 3 runs; a description and 5 test cases, as in its runs. Run starts a new run and opens it (5.5.4). |
 | `scn-b` | approved | An AI draft someone approved, with who, when and a note; 2 runs; no vulnerability ID. Run works here too. |
 | `scn-c` | approved | The `linux-hardened` template; 1 run. Run fails with 503 as if the database were down, and no run is created (5.5.4). |
-| `scn-d` | pending_approval | An AI draft waiting for approval, so it offers Review; no runs. |
+| `scn-d` | pending_approval | An AI draft waiting for approval, so it offers Review; no runs. Approve and Reject work on its review page (5.5.3). |
 | `scn-e` | rejected | Rejected, with who, when and why; no environment settings; no runs. |
+| `scn-f` | pending_approval | A second AI draft waiting for approval; no runs. Approve and Reject fail with 503 as if the database were down, and nothing changes (5.5.3). |
 
-`scenarios/approval-counts.json` counts these five. Every status has a scenario, so the Scenarios
+`scenarios/approval-counts.json` counts these six. Every status has a scenario, so the Scenarios
 page's empty states can't be shown from fixtures; check them with `npm run dev:api`.
 
 ## Changing the fixtures

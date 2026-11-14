@@ -1,17 +1,19 @@
-// Scenario detail store (tasks 5.5.6 and 5.5.4).
+// Scenario detail store (tasks 5.5.6, 5.5.4 and 5.5.3).
 //
-// Holds the saved scenario a scenario's page is showing, with its approval decision and the request
-// state around it, as the run detail store does for a run, and sends the Run button's request
-// (5.5.4). The page calls fetchScenario() and startRun() and displays the state below; it never
-// calls the API client itself.
+// Holds the saved scenario a scenario's page or review page is showing, with its approval decision
+// and the request state around it, as the run detail store does for a run. It sends the Run button's
+// request (5.5.4) and the review page's Approve and Reject (5.5.3). The pages call fetchScenario(),
+// startRun(), approve() and reject() and display the state below; they never call the API client
+// themselves. Both pages use this one store, so a decision made on the review page is already on the
+// scenario's page when it opens.
 //
 //   Pages  ->  this store  ->  API client (src/api/client.ts)  ->  backend API or mock data
 
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 
-import { ApiError, getScenario, startRun as requestRun } from '@/api/client'
-import type { SavedScenarioDetail } from '@/api/types'
+import { ApiError, approveScenario, getScenario, rejectScenario, startRun as requestRun } from '@/api/client'
+import type { PlanDecision, SavedScenarioDetail } from '@/api/types'
 
 // Built like the run detail store (stores/runDetail.ts).
 export const useScenarioDetailStore = defineStore('scenarioDetail', () => {
@@ -39,6 +41,12 @@ export const useScenarioDetailStore = defineStore('scenarioDetail', () => {
   /** Message for the page to show when the last startRun failed (5.5.4), or null. */
   const startError = ref<string | null>(null)
 
+  /** True while an approve or reject request is in progress (5.5.3). */
+  const deciding = ref(false)
+
+  /** Message for the review page to show when the last approve or reject failed (5.5.3), or null. */
+  const decisionError = ref<string | null>(null)
+
   /** Increases with each fetchScenario call, so only the latest request updates the store. */
   let latestRequest = 0
 
@@ -54,8 +62,9 @@ export const useScenarioDetailStore = defineStore('scenarioDetail', () => {
    */
   async function fetchScenario(scenarioId: string): Promise<void> {
     const request = ++latestRequest
-    // A message from an earlier Run attempt goes when the page loads the scenario again.
+    // A message from an earlier Run, Approve or Reject goes when a page loads the scenario again.
     startError.value = null
+    decisionError.value = null
     // Opening another scenario: clear the previous one now, before the new one arrives.
     if (scenarioId !== currentScenarioId) {
       currentScenarioId = scenarioId
@@ -116,5 +125,72 @@ export const useScenarioDetailStore = defineStore('scenarioDetail', () => {
     }
   }
 
-  return { detail, loading, error, notFound, checkedAt, starting, startError, fetchScenario, startRun }
+  /**
+   * Approve a scenario that is waiting for approval (POST /api/scenarios/{scenarioId}/approve), so
+   * it can be run. Called by the review page when the operator selects Approve (5.5.3). decidedBy is
+   * who is approving; left out, the API records "operator". See decide() for what's returned.
+   */
+  function approve(scenarioId: string, decidedBy?: string): Promise<boolean> {
+    return decide(scenarioId, () => approveScenario(scenarioId, { decided_by: decidedBy }))
+  }
+
+  /**
+   * Reject a scenario that is waiting for approval (POST /api/scenarios/{scenarioId}/reject), so it
+   * can never be run. Called by the review page when the operator confirms Reject with a reason
+   * (5.5.3). See decide() for what's returned.
+   */
+  function reject(scenarioId: string, reason: string, decidedBy?: string): Promise<boolean> {
+    return decide(scenarioId, () => rejectScenario(scenarioId, { reason, decided_by: decidedBy }))
+  }
+
+  /**
+   * Send an approve or reject request, and keep the decision the API recorded.
+   *
+   * Returns true when it was recorded. The decision then replaces the one on the scenario being
+   * shown, so the scenario's page shows it straight away. If someone made the same decision first,
+   * the API answers with theirs, and that's the one shown.
+   *
+   * Returns false when it failed, with decisionError holding the API's message. A 409 (someone
+   * decided the other way first) or 404 (the scenario no longer exists) means the page is out of
+   * date, so the scenario is reloaded to show its real state. Never throws.
+   */
+  async function decide(scenarioId: string, send: () => Promise<PlanDecision>): Promise<boolean> {
+    deciding.value = true
+    decisionError.value = null
+    try {
+      const decision = await send()
+      if (scenarioId === currentScenarioId && detail.value?.scenario.scenario_id === scenarioId) {
+        detail.value = { ...detail.value, approval: decision }
+      }
+      return true
+    } catch (caught) {
+      // Leave the state alone if the operator has opened a different scenario in the meantime.
+      if (scenarioId !== currentScenarioId) return false
+      const outOfDate = caught instanceof ApiError && (caught.status === 409 || caught.status === 404)
+      if (outOfDate) await fetchScenario(scenarioId)
+      if (scenarioId === currentScenarioId) {
+        decisionError.value =
+          caught instanceof ApiError ? caught.detail : 'Something went wrong sending the decision.'
+      }
+      return false
+    } finally {
+      deciding.value = false
+    }
+  }
+
+  return {
+    detail,
+    loading,
+    error,
+    notFound,
+    checkedAt,
+    starting,
+    startError,
+    deciding,
+    decisionError,
+    fetchScenario,
+    startRun,
+    approve,
+    reject,
+  }
 })

@@ -1,25 +1,25 @@
 <script setup lang="ts">
 // A saved scenario's page (task 5.5.6): its approval status and decision, target template,
 // vulnerability, environment settings and test cases, with Review while it waits for approval and
-// Run once it's approved. Run starts a run of the scenario and opens the new run's page (5.5.4).
+// Run once it's approved. Review opens the scenario's review page, where it's approved or rejected
+// (5.5.3). Run starts a run of the scenario and opens the new run's page (5.5.4).
 //
 // The scenario comes from the scenario detail store, which loads it from the API (5.5.5), or from
 // the mock fixtures in mock mode. While it loads, if loading fails, or if no saved scenario has this
-// ID, the page shows a loading, error or "not found" state instead.
-import { computed, watch } from 'vue'
+// ID, the page shows a loading, error or "not found" state instead. Its fields and test cases are
+// shown by ScenarioContents, as on the review page.
+import { watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import Button from 'primevue/button'
-import Column from 'primevue/column'
-import DataTable from 'primevue/datatable'
 import Message from 'primevue/message'
 import ProgressSpinner from 'primevue/progressspinner'
 
 import ApprovalBadge from '@/components/ApprovalBadge.vue'
 import ErrorMessage from '@/components/ErrorMessage.vue'
 import RefreshControl from '@/components/RefreshControl.vue'
+import ScenarioContents from '@/components/ScenarioContents.vue'
 import { useScenarioDetailStore } from '@/stores/scenarioDetail'
-import { formatDateTime, formatUtc } from '@/utils/format'
 
 // The scenario ID from the URL (/scenarios/:scenarioId), passed in by the router.
 const props = defineProps<{ scenarioId: string }>()
@@ -28,9 +28,6 @@ const store = useScenarioDetailStore()
 // storeToRefs keeps the state reactive when it is pulled out of the store.
 const { detail, loading, error, notFound, checkedAt, starting, startError } = storeToRefs(store)
 const router = useRouter()
-
-// The scenario's environment settings as [name, value] pairs, in the order the API sends them.
-const settings = computed(() => Object.entries(detail.value?.scenario.environment_config ?? {}))
 
 // Load when the page opens and whenever the scenario ID in the URL changes, since Vue reuses this
 // page when going from one scenario straight to another.
@@ -106,57 +103,7 @@ async function run() {
       The run wasn't started. {{ startError }}
     </Message>
 
-    <dl class="scenario-fields">
-      <div>
-        <dt>ID</dt>
-        <dd class="wrap">{{ detail.scenario.scenario_id }}</dd>
-      </div>
-      <div>
-        <dt>Target template</dt>
-        <dd>{{ detail.scenario.target_template }}</dd>
-      </div>
-      <div>
-        <dt>Vulnerability</dt>
-        <dd>
-          {{ detail.scenario.vulnerability.name }} {{ detail.scenario.vulnerability.version }}
-          <span v-if="detail.scenario.vulnerability.id" class="muted">{{ detail.scenario.vulnerability.id }}</span>
-        </dd>
-      </div>
-      <!-- Who decided and when, in the viewer's local time with the exact UTC time on hover. -->
-      <div class="wide-field">
-        <dt>Decision</dt>
-        <dd v-if="detail.approval.decided_by">
-          {{ detail.approval.approval_status === 'rejected' ? 'Rejected' : 'Approved' }} by
-          {{ detail.approval.decided_by }},
-          <span :title="formatUtc(detail.approval.decided_at)">{{ formatDateTime(detail.approval.decided_at) }}</span>
-          <template v-if="detail.approval.reason">: {{ detail.approval.reason }}</template>
-        </dd>
-        <dd v-else-if="detail.approval.approval_status === 'pending_approval'">
-          Waiting for a person to approve or reject it.
-        </dd>
-        <dd v-else>Approved when it was saved, since a person wrote it.</dd>
-      </div>
-      <div v-if="detail.scenario.description" class="wide-field">
-        <dt>Description</dt>
-        <dd>{{ detail.scenario.description }}</dd>
-      </div>
-      <div class="wide-field">
-        <dt>Environment settings</dt>
-        <dd>
-          <ul v-if="settings.length > 0" class="settings">
-            <li v-for="[name, value] in settings" :key="name">{{ name }} = {{ value }}</li>
-          </ul>
-          <template v-else>None</template>
-        </dd>
-      </div>
-    </dl>
-
-    <h2>Test cases</h2>
-    <DataTable :value="detail.scenario.test_cases" data-key="test_case_id">
-      <Column field="test_case_id" header="ID" class="nowrap" />
-      <Column field="action" header="Action" />
-      <Column field="expected_outcome" header="Expected outcome" />
-    </DataTable>
+    <ScenarioContents :detail="detail" />
   </template>
 </template>
 
@@ -187,58 +134,6 @@ async function run() {
 .start-error {
   margin-top: 0.5rem;
   overflow-wrap: anywhere;
-}
-
-/* Fields side by side, wrapping onto more rows in narrow windows. Styled like the run detail page. */
-.scenario-fields {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
-  gap: 1rem 2rem;
-  margin: 0.5rem 0 1rem;
-  padding: 1rem 1.25rem;
-  background: var(--p-content-background);
-  border: 1px solid var(--p-content-border-color);
-  border-radius: var(--p-content-border-radius);
-}
-
-.scenario-fields dt {
-  font-size: 0.875rem;
-  color: var(--p-text-muted-color);
-  margin-bottom: 0.25rem;
-}
-
-.scenario-fields dd {
-  margin: 0;
-}
-
-/* Longer fields get a row of their own. */
-.wide-field {
-  grid-column: 1 / -1;
-}
-
-.wrap,
-.settings {
-  overflow-wrap: anywhere;
-}
-
-.muted {
-  display: block;
-  font-size: 0.875rem;
-  color: var(--p-text-muted-color);
-}
-
-.settings {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-h2 {
-  font-size: 1.125rem;
-}
-
-:deep(.nowrap) {
-  white-space: nowrap;
 }
 
 .loading {

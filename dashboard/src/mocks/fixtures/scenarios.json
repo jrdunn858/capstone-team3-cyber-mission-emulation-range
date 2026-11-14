@@ -33,5 +33,12 @@
     "target_template": "linux-basic",
     "approval_status": "rejected",
     "run_count": 0
+  },
+  {
+    "scenario_id": "scn-f",
+    "scenario_name": "Scenario F",
+    "target_template": "linux-basic",
+    "approval_status": "pending_approval",
+    "run_count": 0
   }
 ]

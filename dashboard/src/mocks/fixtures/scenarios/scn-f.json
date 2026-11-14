@@ -1,0 +1,36 @@
+{
+  "scenario": {
+    "scenario_format_version": "1.0",
+    "scenario_id": "scn-f",
+    "scenario_name": "Scenario F",
+    "description": "Placeholder description",
+    "target_template": "linux-basic",
+    "vulnerability": {
+      "id": "VULN-F",
+      "name": "Placeholder vulnerability F",
+      "version": "1.0"
+    },
+    "environment_config": {
+      "setting_1": "value_d"
+    },
+    "test_cases": [
+      {
+        "test_case_id": "tc-01",
+        "action": "Placeholder action 1",
+        "expected_outcome": "Placeholder expected outcome 1"
+      },
+      {
+        "test_case_id": "tc-02",
+        "action": "Placeholder action 2",
+        "expected_outcome": "Placeholder expected outcome 2"
+      }
+    ]
+  },
+  "approval": {
+    "scenario_id": "scn-f",
+    "approval_status": "pending_approval",
+    "decided_by": null,
+    "decided_at": null,
+    "reason": null
+  }
+}
