@@ -1,0 +1,5 @@
+{
+  "files": [],
+  "processes": [],
+  "artifacts": ["/target-data/*", "/tmp/*"]
+}
