@@ -1,5 +1,6 @@
 import json
 import subprocess
+import threading
 from pathlib import Path
 
 import psycopg
@@ -106,16 +107,22 @@ def api_client(conn):
 
 DAEMON_DOWN = "Cannot connect to the Docker daemon"
 
+# What docker stats reports for a target that only runs sleep, as measured on real Docker.
+IDLE_USAGE = ("0.00%", "412KiB / 15.18GiB")
+
 
 class FakeDocker:
     """Stands in for subprocess.run, answering the lifecycle's Docker commands from a small state.
 
     With it the real DockerComposeRangeLifecycle runs in a test without Docker, through the docker
-    and lifecycle fixtures below.
+    and lifecycle fixtures below. Sean's resource monitor asks it too (docker stats).
 
     Commands are named like "ps", "network ls" or "compose up". Those in hang time out and those in
     fail exit with an error. A function in after[command] runs as that command is called, to change
-    what the following commands do.
+    what the following commands do. usage[container] is what docker stats reports for a running
+    container, as (CPU, memory) in Docker's wording; IDLE_USAGE by default.
+
+    It can be called from several threads at once, as by the pipeline and its monitor.
     """
 
     def __init__(self):
@@ -125,18 +132,27 @@ class FakeDocker:
         self.hang = set()
         self.fail = set()
         self.after = {}
+        self.usage = {}
         self.calls = []
+        self._lock = threading.Lock()
 
     def __call__(self, cmd, **kwargs):
         command = self._name(cmd)
-        self.calls.append((command, kwargs.get("timeout")))
+        with self._lock:
+            self.calls.append((command, kwargs.get("timeout")))
+        # Outside the lock, so a function here can wait for another thread that calls Docker.
         if command in self.after:
             self.after[command]()
-        if command in self.hang:
-            raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout"))
-        if command in self.fail:
-            return subprocess.CompletedProcess(cmd, 1, "", DAEMON_DOWN)
-        return subprocess.CompletedProcess(cmd, *self._answer(command, cmd))
+        with self._lock:
+            if command in self.hang:
+                raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout"))
+            if command in self.fail:
+                result = subprocess.CompletedProcess(cmd, 1, "", DAEMON_DOWN)
+            else:
+                result = subprocess.CompletedProcess(cmd, *self._answer(command, cmd))
+        if kwargs.get("check"):  # as subprocess.run does; the monitor asks for this, the lifecycle doesn't
+            result.check_returncode()
+        return result
 
     @staticmethod
     def _name(cmd):
@@ -157,6 +173,17 @@ class FakeDocker:
         if command == "network ls":
             wanted = cmd[cmd.index("--filter") + 1].removeprefix("name=")
             return 0, "".join(f"{name}\n" for name in self.networks if wanted in name), ""
+        if command == "stats":
+            names = cmd[cmd.index("--format") + 2:]
+            missing = [name for name in names if self.containers.get(name) != "running"]
+            if missing:
+                return 1, "", f"Error response from daemon: No such container: {missing[0]}"
+            rows = (
+                {"Name": name, "CPUPerc": cpu, "MemUsage": memory}
+                for name in names
+                for cpu, memory in [self.usage.get(name, IDLE_USAGE)]
+            )
+            return 0, "".join(f"{json.dumps(row)}\n" for row in rows), ""
         if command == "network rm":
             self.networks.discard(cmd[3])
         elif command == "rm":

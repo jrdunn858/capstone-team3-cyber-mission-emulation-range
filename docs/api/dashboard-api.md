@@ -105,11 +105,15 @@ kill record are fields on `RunDetail` rather than nested objects. The only nesti
 **Measurements** use Docker's own numbers (`docker stats`). `peak_cpu_percent` is percent of one
 CPU core, added up across the run's containers at each sample, and the highest total during the
 run, so it can exceed 100: 200 means two full cores. `peak_memory_mb` is the highest combined
-memory use, in MB. Both are 0 or more.
+memory use, in MB. Both are 0 or more. The run pipeline measures a run from when its environment
+is up until the run is finished (5.14.2). A run started from the dashboard has its peaks saved as
+they rise, so an active run can show them already. A sample that can't be taken is skipped, and
+the peaks stay as they were.
 *Jacob (2.1.4): the run table's 0–100 check on `peak_cpu_percent` should be "0 or more".*
 
 **Missing data is `null`, not `0`.** `peak_cpu_percent`, `peak_memory_mb` and `cleanup_status`
-are null when they were not recorded, so the dashboard can show "Not recorded".
+are null when they were not recorded, so the dashboard can show "Not recorded" (or "Not measured
+yet" and "Not checked yet" while the run is active).
 `killed_by`, `killed_at` and `kill_reason` are null unless the run was killed or is being killed.
 The kill endpoint saves them before it tears the environment down, so a `pending` or `running`
 run has them for the few seconds a kill takes. If the environment can't be reached, they're
@@ -154,8 +158,9 @@ A test case's `result` is `pass`, `fail`, `error` or `not_run`; `EVALUATION_RESU
 Evaluation Framework's `PASS`, `FAIL` and `INTERRUPTED`. Results can be recorded only while the run
 is `running`, and recording a test case again replaces its result. `finish_run` marks any test case
 still `pending` as `not_run`. `record_metrics` can be called at any time, including after the run
-ends, and `RunResourceMonitor.summary()` (4.2) has the two values it takes; a stored peak only goes
-up. `record_cleanup` takes `verified`, or `failed` with a required `error` saying what was left
+ends, and a stored peak only goes up. The run pipeline calls it with each sample from
+`RunResourceMonitor` (4.2) as it's taken, and with the monitor's `summary()` when measuring stops.
+`record_cleanup` takes `verified`, or `failed` with a required `error` saying what was left
 behind. `finish_run` takes an `error_reason` only with `error`: one line saying why the run
 couldn't be carried out, which `describe_failure` builds from an exception.
 
@@ -181,6 +186,15 @@ pending run with its test plan (`build_test_plan`, 2.3.3) and does these steps i
 
 Until 2.6.3 executes test cases, every run the pipeline finishes is `failed` with its test cases
 `not_run`.
+
+**Measuring.** From Provision until just before Finish, the Epic 4 resource monitor
+(`RunResourceMonitor`, 4.2) samples the run's containers with `docker stats`. The pipeline saves
+the peaks with `record_metrics` when it stops the monitor. A run started with `start_pipeline` also
+saves each sample as it's taken, on a database connection of its own. One sample takes about 2
+seconds, so before finishing, the pipeline waits up to 10 seconds for the one in progress. That way
+a run whose test cases take no time, as every run does until 2.6.3, still gets a measurement.
+Nothing about measuring can stop a run: a sample that can't be taken is skipped, and peaks that
+can't be saved are left out.
 
 **When a step can't be done:**
 

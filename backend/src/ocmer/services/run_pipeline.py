@@ -10,6 +10,11 @@ run_pipeline does everything after that, in this order:
     tear down   remove the environment, check that nothing is left and       tear_down_environment,
                 record the result. This step always runs.                    record_cleanup
 
+From when the environment is up until the run is finished, the run's CPU and memory are measured
+with the Epic 4 resource monitor (RunResourceMonitor, 4.2), and the peaks are saved on the run with
+record_metrics (5.14.2). A sample that can't be taken is skipped, and nothing about measuring can
+stop a run.
+
 When a step can't be done:
 
 - The environment can't be created or started: the run ends as error with the reason, and the
@@ -37,6 +42,7 @@ Left for later tasks:
 
 import logging
 import threading
+from collections.abc import Callable
 from typing import Any, Protocol
 
 import psycopg
@@ -52,6 +58,7 @@ from ocmer.db.runs import (
     overall_result,
     provision_environment,
     record_cleanup,
+    record_metrics,
 )
 from ocmer.db.setup import with_timeout
 from ocmer.services.kill_switch import Cleanup, cleanup_result, named_leftovers
@@ -62,8 +69,17 @@ from ocmer.services.range_lifecycle import (
     RangeLifecycle,
     setup_lifecycle_logging,
 )
+from ocmer.services.resource_monitor import RunResourceMonitor
 
 logger = logging.getLogger("ocmer.lifecycle")
+
+# How long the monitor waits between samples, in seconds. A sample itself takes about 2 seconds,
+# because docker stats measures CPU over an interval.
+MONITOR_INTERVAL_SECONDS = 1.0
+
+# How long the pipeline waits for a sample in progress before it finishes the run. Waiting means
+# even a run whose test cases take no time gets the sample that began when its environment came up.
+MONITOR_STOP_SECONDS = 10
 
 
 class PipelineLifecycle(RangeLifecycle, Protocol):
@@ -78,6 +94,8 @@ def run_pipeline(
     conn: psycopg.Connection,
     test_plan: TestPlan,
     lifecycle: PipelineLifecycle | None = None,
+    *,
+    save_each_sample: bool = False,
 ) -> None:
     """Carry a pending run to its end, then tear its environment down and record the cleanup.
 
@@ -90,6 +108,12 @@ def run_pipeline(
     failure is raised, after the run is saved as error and its environment removed. lifecycle is
     for tests; by default it's the Docker Compose lifecycle, with its operations logged to
     lifecycle.log.
+
+    The run's peak CPU and memory are saved when measuring stops, just before the run is finished.
+    With save_each_sample, each sample is also saved as it's taken, on a database connection of its
+    own (settings.database_url), so the dashboard shows the peaks while the run is still going.
+    start_pipeline does this; a caller whose connection is the only way to the run, as a test's
+    is, doesn't.
     """
     run_key = test_plan.run_key
     if lifecycle is None:
@@ -104,6 +128,7 @@ def run_pipeline(
     logger.info("range_id=%s op=pipeline event=begin scenario=%s", run_key, test_plan.scenario.scenario_id)
     outcome = "provisioning_failed"  # for the log; the run record says how the run ended
     remove = True
+    monitor = None
     try:
         try:
             environment = provision_environment(conn, test_plan, lifecycle, start=True)
@@ -112,8 +137,12 @@ def run_pipeline(
             # already existed under this ID isn't this run's to remove.
             remove = not isinstance(error, DuplicateRangeError)
             return
+        monitor = _start_monitor(run_key, lifecycle, save_each_sample)
         mark_run_started(conn, run_key)
         execute_test_cases(conn, test_plan, environment)
+        # Measured while the run is active, so stopped before it's finished.
+        _stop_monitor(conn, run_key, monitor)
+        monitor = None
         with conn.transaction():
             outcome = overall_result(conn, run_key)
             finish_run(conn, run_key, outcome)
@@ -126,6 +155,8 @@ def run_pipeline(
         _end_as_error(conn, run_key, describe_failure(what_failed, error))
         raise
     finally:
+        # A kill or a failure skipped the stop above. Measuring ends before the teardown.
+        _stop_monitor(conn, run_key, monitor)
         cleanup = tear_down_environment(run_key, lifecycle, remove=remove)
         record_cleanup(conn, run_key, cleanup.status, cleanup.error)
         logger.info(
@@ -240,11 +271,62 @@ def _end_as_error(conn: psycopg.Connection, run_key: str, reason: str) -> None:
         pass
 
 
+def _start_monitor(
+    run_key: str, lifecycle: PipelineLifecycle, save_each_sample: bool
+) -> RunResourceMonitor | None:
+    """Start measuring the run's environment (5.14.2). Returns None if the monitor can't start,
+    which only means the run isn't measured."""
+    try:
+        monitor = RunResourceMonitor(
+            run_key,
+            run_key,  # the run's environment is the range with the run's ID
+            lifecycle,
+            interval_seconds=MONITOR_INTERVAL_SECONDS,
+            on_sample=_save_sample(run_key) if save_each_sample else None,
+        )
+        monitor.start()
+    except Exception as error:
+        logger.warning("range_id=%s op=pipeline event=not_measured error=%s", run_key, error)
+        return None
+    return monitor
+
+
+def _stop_monitor(conn: psycopg.Connection, run_key: str, monitor: RunResourceMonitor | None) -> None:
+    """Stop measuring and save the run's peaks on it. Never raises: a run whose peaks can't be
+    saved carries on without them."""
+    if monitor is None:
+        return
+    if not monitor.stop(timeout=MONITOR_STOP_SECONDS):
+        logger.warning(
+            "range_id=%s op=pipeline event=sample_unfinished after_seconds=%s", run_key, MONITOR_STOP_SECONDS
+        )
+    peaks = monitor.summary()
+    try:
+        record_metrics(
+            conn, run_key, peak_cpu_percent=peaks["peak_cpu_percent"], peak_memory_mb=peaks["peak_memory_mb"]
+        )
+    except Exception as error:
+        logger.warning("range_id=%s op=pipeline event=peaks_not_saved error=%s", run_key, error)
+
+
+def _save_sample(run_key: str) -> Callable[[dict[str, Any]], None]:
+    """Save each sample on the run as the monitor takes it, on a database connection of its own, so
+    the dashboard shows the peaks during the run. record_metrics keeps only the highest."""
+
+    def save(sample: dict[str, Any]) -> None:
+        with psycopg.connect(with_timeout(settings.database_url), autocommit=True) as conn:
+            record_metrics(
+                conn, run_key, peak_cpu_percent=sample["cpu_percent"], peak_memory_mb=sample["memory_mb"]
+            )
+
+    return save
+
+
 def _run_in_background(test_plan: TestPlan, lifecycle: PipelineLifecycle | None) -> None:
     try:
         # Autocommit, so each step is saved as it happens.
         with psycopg.connect(with_timeout(settings.database_url), autocommit=True) as conn:
-            run_pipeline(conn, test_plan, lifecycle)
+            run_pipeline(conn, test_plan, lifecycle, save_each_sample=True)
     except Exception:
         # Nothing waits for this thread, so the log is the only place left to report to. Whatever
         # the pipeline could save is already on the run record.

@@ -10,6 +10,7 @@ Needs a running PostgreSQL (see README). Skipped if it can't connect.
 import json
 import sys
 import threading
+import time
 from pathlib import Path
 
 import psycopg
@@ -481,6 +482,201 @@ def test_a_failure_in_the_background_goes_to_the_log(saved_plan, empty_database_
     assert run.status == "error"
     assert run.error_reason == "The run stopped before it could finish (RuntimeError): no route to the target"
     assert run.cleanup_status == "verified"
+
+
+# ---- Peak CPU and memory (5.14.2).
+
+
+def stats_calls(docker):
+    """How many times the resource monitor has asked Docker for a sample."""
+    return sum(1 for name, _ in docker.calls if name == "stats")
+
+
+def wait_for(condition, what):
+    deadline = time.monotonic() + WAIT
+    while not condition():
+        assert time.monotonic() < deadline, f"timed out waiting for {what}"
+        time.sleep(0.01)
+
+
+@pytest.fixture
+def quick_monitor(monkeypatch):
+    """The monitor samples one after another instead of a second apart."""
+    monkeypatch.setattr(pipeline, "MONITOR_INTERVAL_SECONDS", 0.01)
+
+
+def usage_in_turn(docker, *usages):
+    """Each docker stats call reports the next usage of the run's container, then keeps the last."""
+    remaining = list(usages)
+
+    def next_usage():
+        docker.usage[CONTAINER] = remaining.pop(0) if len(remaining) > 1 else remaining[0]
+
+    docker.after["stats"] = next_usage
+
+
+def test_the_runs_peak_cpu_and_memory_are_recorded(conn, plan, docker, lifecycle, monkeypatch, quick_monitor):
+    usage_in_turn(
+        docker,
+        ("20.00%", "64MiB / 15.18GiB"),
+        ("150.00%", "32MiB / 15.18GiB"),
+        ("40.00%", "128MiB / 15.18GiB"),
+    )
+
+    def execute(conn, plan, environment):
+        wait_for(lambda: stats_calls(docker) >= 3, "three samples")
+        pass_every_test_case(conn, plan, environment)
+
+    monkeypatch.setattr(pipeline, "execute_test_cases", execute)
+
+    pipeline.run_pipeline(conn, plan, lifecycle)
+
+    run = the_run(conn)
+    assert run.status == "passed"
+    # The highest of each, though they came from different samples. 150 is one and a half cores.
+    assert run.peak_cpu_percent == 150.0
+    assert run.peak_memory_mb == pytest.approx(134.218)  # 128 MiB in MB
+
+
+def test_a_run_whose_test_cases_take_no_time_still_gets_a_measurement(conn, plan, docker, lifecycle, monkeypatch):
+    # Until 2.6.3 this is every run: the environment is up for a moment, and a sample takes about
+    # 2 seconds on real Docker. The pipeline waits for the one that began when it came up.
+    monkeypatch.setattr(pipeline, "execute_test_cases", lambda conn, plan, environment: None)
+
+    pipeline.run_pipeline(conn, plan, lifecycle)
+
+    run = the_run(conn)
+    assert run.status == "failed"
+    # A target that only runs sleep, as Docker reports it: no CPU and 412 KiB.
+    assert (run.peak_cpu_percent, run.peak_memory_mb) == (0.0, pytest.approx(0.422))
+
+
+def test_measuring_stops_before_the_run_is_finished(conn, plan, docker, lifecycle, monkeypatch):
+    statuses = []
+    real_record_metrics = pipeline.record_metrics
+
+    def record_metrics(conn, run_key, **peaks):
+        statuses.append(the_run(conn).status)
+        real_record_metrics(conn, run_key, **peaks)
+
+    monkeypatch.setattr(pipeline, "record_metrics", record_metrics)
+    monkeypatch.setattr(pipeline, "execute_test_cases", pass_every_test_case)
+
+    pipeline.run_pipeline(conn, plan, lifecycle)
+
+    assert statuses == ["running"]
+    assert the_run(conn).status == "passed"
+
+
+def test_a_sample_that_cant_be_taken_leaves_the_run_and_its_measurement_as_they_were(
+    conn, plan, docker, lifecycle, monkeypatch, quick_monitor
+):
+    docker.usage[CONTAINER] = ("30.00%", "100MiB / 15.18GiB")
+
+    def docker_stats_stops_answering():
+        if stats_calls(docker) >= 2:
+            docker.fail.add("stats")
+
+    docker.after["stats"] = docker_stats_stops_answering
+
+    def execute(conn, plan, environment):
+        wait_for(lambda: stats_calls(docker) >= 4, "samples after the first")
+        pass_every_test_case(conn, plan, environment)
+
+    monkeypatch.setattr(pipeline, "execute_test_cases", execute)
+
+    pipeline.run_pipeline(conn, plan, lifecycle)
+
+    run = the_run(conn)
+    assert (run.status, run.cleanup_status) == ("passed", "verified")
+    assert (run.peak_cpu_percent, run.peak_memory_mb) == (30.0, pytest.approx(104.858))
+
+
+def test_a_measurement_that_cant_be_saved_doesnt_affect_the_run(conn, plan, docker, lifecycle, monkeypatch):
+    def database_unavailable(*args, **kwargs):
+        raise psycopg.OperationalError("the database is not reachable")
+
+    logged = []
+    monkeypatch.setattr(pipeline, "record_metrics", database_unavailable)
+    monkeypatch.setattr(pipeline, "execute_test_cases", pass_every_test_case)
+    monkeypatch.setattr(pipeline.logger, "warning", lambda message, *args: logged.append(message % args))
+
+    pipeline.run_pipeline(conn, plan, lifecycle)
+
+    run = the_run(conn)
+    assert (run.status, run.cleanup_status) == ("passed", "verified")
+    assert run.peak_cpu_percent is None
+    assert logged == [f"range_id={RUN} op=pipeline event=peaks_not_saved error=the database is not reachable"]
+
+
+def test_a_stuck_sample_doesnt_hold_up_the_run(conn, plan, docker, lifecycle, monkeypatch):
+    release = threading.Event()
+    docker.after["stats"] = lambda: release.wait(WAIT)
+    monkeypatch.setattr(pipeline, "MONITOR_STOP_SECONDS", 0.2)
+    monkeypatch.setattr(pipeline, "execute_test_cases", pass_every_test_case)
+    logged = []
+    monkeypatch.setattr(pipeline.logger, "warning", lambda message, *args: logged.append(message % args))
+
+    started = time.monotonic()
+    try:
+        pipeline.run_pipeline(conn, plan, lifecycle)
+    finally:
+        release.set()
+
+    assert time.monotonic() - started < 5
+    run = the_run(conn)
+    assert (run.status, run.cleanup_status) == ("passed", "verified")
+    assert run.peak_cpu_percent is None  # its only sample never finished
+    assert logged == [f"range_id={RUN} op=pipeline event=sample_unfinished after_seconds=0.2"]
+
+
+def test_a_killed_runs_peaks_are_kept(conn, plan, docker, lifecycle, monkeypatch, quick_monitor):
+    docker.usage[CONTAINER] = ("12.50%", "8MiB / 15.18GiB")
+
+    def killed_after_a_sample(conn, plan, environment):
+        wait_for(lambda: stats_calls(docker) >= 1, "a sample")
+        kill(conn)
+        record_test_result(conn, RUN, "tc-01", "pass")  # refused, since the run is killed
+
+    monkeypatch.setattr(pipeline, "execute_test_cases", killed_after_a_sample)
+
+    pipeline.run_pipeline(conn, plan, lifecycle)
+
+    run = the_run(conn)
+    assert run.status == "killed"
+    assert (run.peak_cpu_percent, run.peak_memory_mb) == (12.5, pytest.approx(8.389))
+
+
+def test_nothing_is_measured_when_the_environment_doesnt_come_up(conn, plan, docker, lifecycle):
+    docker.fail.add("compose up")
+
+    pipeline.run_pipeline(conn, plan, lifecycle)
+
+    assert "stats" not in [name for name, _ in docker.calls]
+    assert the_run(conn).peak_cpu_percent is None
+
+
+def test_peaks_are_saved_on_the_run_while_it_is_going(
+    saved_plan, empty_database_url, docker, lifecycle, monkeypatch, quick_monitor
+):
+    docker.usage[CONTAINER] = ("75.00%", "50MiB / 15.18GiB")
+    seen = {}
+
+    def execute(conn, plan, environment):
+        # Another connection, such as the dashboard's, sees the peak before the run is finished.
+        wait_for(lambda: read_run(empty_database_url).peak_cpu_percent is not None, "the peak on the run")
+        seen["run"] = read_run(empty_database_url)
+        pass_every_test_case(conn, plan, environment)
+
+    monkeypatch.setattr(pipeline, "execute_test_cases", execute)
+
+    thread = pipeline.start_pipeline(saved_plan, lifecycle)
+    thread.join(WAIT)
+
+    assert not thread.is_alive()
+    assert seen["run"].status == "running"
+    assert (seen["run"].peak_cpu_percent, seen["run"].peak_memory_mb) == (75.0, pytest.approx(52.429))
+    assert read_run(empty_database_url).status == "passed"
 
 
 # ---- From the command line: scripts/run_scenario.py --pipeline.

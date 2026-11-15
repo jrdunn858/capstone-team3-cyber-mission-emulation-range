@@ -16,7 +16,8 @@
 // - Timestamps are UTC ISO 8601 strings, for example "2026-10-05T14:02:11Z". They stay strings;
 //   convert them to Date objects only where a page needs to format or compare them.
 // - Durations are in seconds.
-// - A null measurement means it was not recorded, not zero, so pages show "Not recorded".
+// - A null measurement means it was not recorded, not zero, so pages show "Not recorded" (or
+//   "Not measured yet" while the run is active).
 //
 // A "run" is one execution of an approved scenario against a target environment: the Testing
 // Center creates the environment from a target template, executes the scenario's test cases,
