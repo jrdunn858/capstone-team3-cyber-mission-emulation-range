@@ -149,3 +149,34 @@ def test_a_lifecycle_that_cant_start_means_nothing_was_stopped(monkeypatch):
 
     with pytest.raises(TeardownUnavailable, match="Compose file not found"):
         tear_down_run("run-0001")
+
+
+# ---- A kill ends within its minute (5.14.3).
+
+
+def test_a_removal_that_ran_out_of_time_isnt_tried_again():
+    report = kill_report(containers=["ocmer-run-0001-linux-target-1"])
+    report["removal_timed_out"] = True
+    lifecycle = FakeLifecycle(kill=report)
+
+    assert tear_down_run("run-0001", lifecycle) == Cleanup(
+        "failed", "Still present after teardown: container ocmer-run-0001-linux-target-1."
+    )
+    assert lifecycle.calls == [("kill", "run-0001")]  # no destroy, and no second kill
+
+
+def test_a_kill_ends_inside_its_minute_when_docker_stops_removing_things(docker, lifecycle):
+    # On the real lifecycle: every removal waits out its time limit. Before, the leftovers went
+    # through destroy and a second kill as well, 6 time limits in all, about a minute.
+    docker.containers["ocmer-run-0001-linux-target-1"] = "running"
+    docker.networks.add("ocmer-run-0001-network")
+    docker.hang.update({"rm", "network rm"})
+
+    cleanup = tear_down_run("run-0001", lifecycle)
+
+    timed_out = [name for name, _ in docker.calls if name in docker.hang]
+    assert timed_out == ["rm", "network rm"]  # 20 seconds of time limits
+    assert cleanup == Cleanup(
+        "failed",
+        "Still present after teardown: container ocmer-run-0001-linux-target-1, network ocmer-run-0001-network.",
+    )

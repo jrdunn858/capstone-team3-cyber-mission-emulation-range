@@ -19,8 +19,11 @@ import pytest
 from conftest import DAEMON_DOWN
 from ocmer.api.schemas.scenarios import Scenario
 from ocmer.config import settings
+from ocmer.db import runs as run_records
 from ocmer.db.run_queries import get_run_detail
 from ocmer.db.runs import (
+    STALE_KILL_SECONDS,
+    InvalidRunTransition,
     build_test_plan,
     claim_kill,
     finish_kill,
@@ -28,12 +31,13 @@ from ocmer.db.runs import (
     overall_result,
     provision_environment,
     record_test_result,
+    release_kill,
     run_scenario,
 )
 from ocmer.db.scenarios import save_scenario
 from ocmer.db.setup import prepare_database
 from ocmer.services import run_pipeline as pipeline
-from ocmer.services.kill_switch import Cleanup
+from ocmer.services.kill_switch import Cleanup, TeardownUnavailable
 from ocmer.services.range_lifecycle import RangeOperationError
 
 # The Evaluation Framework (Epic 4) is a top-level package outside the backend.
@@ -75,11 +79,34 @@ def pass_every_test_case(conn, plan, environment):
 
 
 def kill(conn, *, finish=True):
-    """What the kill endpoint does to the run record: claim the kill, then finish it."""
+    """What the kill endpoint does to the run record: claim the kill, then finish it. Returns the claim."""
     claim = claim_kill(conn, RUN, "operator", "Taking too long")
     if finish:
         # The kill found nothing left of the environment.
         finish_kill(conn, RUN, claim, "verified")
+    return claim
+
+
+def age_claim(conn, seconds=STALE_KILL_SECONDS + 1):
+    """Make the run's kill claim this much older, as if its request had never finished."""
+    conn.execute(
+        "UPDATE ocmer.scenario_executions SET killed_at = killed_at - make_interval(secs => %s)"
+        " WHERE run_key = %s",
+        (seconds, RUN),
+    )
+
+
+@pytest.fixture
+def while_killing(monkeypatch):
+    """What happens while the pipeline waits out a kill: each pause runs the next of these functions."""
+    steps = []
+
+    def pause(seconds):
+        assert steps, "the pipeline waited for a kill longer than the test expected"
+        steps.pop(0)()
+
+    monkeypatch.setattr(run_records, "_pause_while_killing", pause)
+    return steps
 
 
 # ---- A run that goes well.
@@ -329,26 +356,171 @@ def test_a_run_with_nothing_left_is_only_checked(docker, lifecycle):
 # ---- An operator kills the run meanwhile.
 
 
-@pytest.mark.parametrize("kill_finished", [True, False])
+@pytest.mark.parametrize("kill_ends", ["at once", "while the pipeline waits", "never"])
 def test_a_kill_while_the_environment_is_created_stops_the_run_and_removes_what_was_created(
-    conn, plan, docker, lifecycle, monkeypatch, kill_finished
+    conn, plan, docker, lifecycle, monkeypatch, while_killing, kill_ends
 ):
     executed = []
     monkeypatch.setattr(pipeline, "execute_test_cases", lambda *args: executed.append(args))
-    # The kill arrives as Docker starts creating the environment, so it finds nothing to remove.
-    docker.after["compose up"] = lambda: kill(conn, finish=kill_finished)
+    claim = {}
+
+    def kill_arrives():
+        # The kill arrives as Docker starts creating the environment, so it finds nothing to remove.
+        claim["claim"] = kill(conn, finish=kill_ends == "at once")
+
+    docker.after["compose up"] = kill_arrives
+    if kill_ends == "while the pipeline waits":
+        while_killing.append(lambda: finish_kill(conn, RUN, claim["claim"], "verified"))
+    elif kill_ends == "never":
+        # Its request never finishes, so after a minute the pipeline finishes the kill itself.
+        while_killing.append(lambda: age_claim(conn))
 
     pipeline.run_pipeline(conn, plan, lifecycle)
 
     run = the_run(conn)
+    assert while_killing == []
     assert executed == []
-    assert run.status == ("killed" if kill_finished else "pending")
+    assert run.status == "killed"
     assert (run.killed_by, run.kill_reason) == ("operator", "Taking too long")
     assert run.started_at is None
     assert run.error_reason is None
     # The environment the pipeline created after the kill looked is gone too.
     assert docker.containers == {}
     assert docker.networks == set()
+    assert run.cleanup_status == "verified"
+
+
+def test_the_pipeline_doesnt_tear_down_while_a_kill_is_in_progress(
+    conn, plan, docker, lifecycle, monkeypatch, while_killing
+):
+    claim = {}
+
+    def killed_between_test_cases(conn, plan, environment):
+        record_test_result(conn, RUN, "tc-01", "pass")
+        claim["claim"] = kill(conn, finish=False)
+        record_test_result(conn, RUN, "tc-02", "pass")  # refused while the kill is in progress
+
+    def the_kill_tears_down_and_finishes():
+        # While the pipeline waits, only the kill removes anything.
+        assert [name for name, _ in docker.calls if name in ("rm", "network rm")] == []
+        docker.containers.clear()
+        docker.networks.clear()
+        finish_kill(conn, RUN, claim["claim"], "verified")
+
+    monkeypatch.setattr(pipeline, "execute_test_cases", killed_between_test_cases)
+    while_killing.append(the_kill_tears_down_and_finishes)
+
+    pipeline.run_pipeline(conn, plan, lifecycle)
+
+    run = the_run(conn)
+    assert while_killing == []
+    assert run.status == "killed"
+    assert [case.result for case in run.test_cases] == ["pass", "not_run"]
+    # The pipeline only checked what the kill had left: nothing.
+    assert [name for name, _ in docker.calls if name in ("rm", "network rm")] == []
+    assert run.cleanup_status == "verified"
+
+
+@pytest.mark.parametrize("kill_arrives", ["while starting", "while executing", "while finishing"])
+def test_a_kill_that_fails_lets_the_run_carry_on(conn, plan, docker, lifecycle, monkeypatch, while_killing, kill_arrives):
+    claim = {}
+    executed = []
+
+    def claimed():
+        claim["claim"] = kill(conn, finish=False)
+
+    def execute(conn, plan, environment):
+        executed.append([case.test_case_id for case in plan.scenario.test_cases])
+        for case in plan.scenario.test_cases:
+            if kill_arrives == "while executing" and case.test_case_id == "tc-02" and len(executed) == 1:
+                claimed()
+            record_test_result(conn, RUN, case.test_case_id, "pass")
+        if kill_arrives == "while finishing":
+            claimed()
+
+    if kill_arrives == "while starting":
+        docker.after["start"] = claimed
+    monkeypatch.setattr(pipeline, "execute_test_cases", execute)
+    # The kill can't stop the environment (502), so it's released and the run is active again.
+    while_killing.append(lambda: release_kill(conn, RUN, claim["claim"]))
+
+    pipeline.run_pipeline(conn, plan, lifecycle)
+
+    run = the_run(conn)
+    assert while_killing == []
+    assert (run.status, run.killed_by, run.killed_at) == ("passed", None, None)
+    assert [case.result for case in run.test_cases] == ["pass", "pass"]
+    # A refused result is tried again: only the test cases with no result yet are executed again.
+    if kill_arrives == "while executing":
+        assert executed == [["tc-01", "tc-02"], ["tc-02"]]
+    else:
+        assert executed == [["tc-01", "tc-02"]]
+    assert run.cleanup_status == "verified"
+
+
+def test_a_step_cut_short_by_the_kill_is_recorded_as_not_run(conn, plan, docker, lifecycle, monkeypatch, while_killing):
+    claim = {}
+
+    def execute(conn, plan, environment):
+        record_test_result(conn, RUN, "tc-01", "pass")
+        claim["claim"] = kill(conn, finish=False)
+        # The kill removes the target, which ends the step running in it, and the step looks failed.
+        docker.containers.clear()
+        docker.networks.clear()
+        record_test_result(conn, RUN, "tc-02", "fail", actual_outcome="exit status 137")
+
+    monkeypatch.setattr(pipeline, "execute_test_cases", execute)
+    while_killing.append(lambda: finish_kill(conn, RUN, claim["claim"], "verified"))
+
+    pipeline.run_pipeline(conn, plan, lifecycle)
+
+    run = the_run(conn)
+    assert run.status == "killed"
+    assert [(case.result, case.actual_outcome) for case in run.test_cases] == [("pass", None), ("not_run", None)]
+
+
+@pytest.mark.parametrize("kill_ends", ["finished", "released"])
+def test_a_failure_while_a_kill_is_in_progress_waits_for_the_kill(
+    conn, plan, docker, lifecycle, monkeypatch, while_killing, kill_ends
+):
+    claim = {}
+
+    def fails_during_a_kill(conn, plan, environment):
+        claim["claim"] = kill(conn, finish=False)
+        raise RuntimeError("no route to the target")
+
+    monkeypatch.setattr(pipeline, "execute_test_cases", fails_during_a_kill)
+    if kill_ends == "finished":
+        while_killing.append(lambda: finish_kill(conn, RUN, claim["claim"], "verified"))
+    else:
+        while_killing.append(lambda: release_kill(conn, RUN, claim["claim"]))
+
+    with pytest.raises(RuntimeError):
+        pipeline.run_pipeline(conn, plan, lifecycle)
+
+    run = the_run(conn)
+    if kill_ends == "finished":
+        assert (run.status, run.error_reason, run.killed_by) == ("killed", None, "operator")
+    else:
+        # Not left running with nothing carrying it out.
+        assert (run.status, run.killed_by) == ("error", None)
+        assert run.error_reason == "The run stopped before it could finish (RuntimeError): no route to the target"
+    assert run.cleanup_status == "verified"
+
+
+def test_a_failed_creation_is_recorded_once_a_kill_in_progress_fails(
+    conn, plan, docker, lifecycle, while_killing
+):
+    claim = {}
+    docker.fail.add("compose up")
+    docker.after["compose up"] = lambda: claim.update(claim=kill(conn, finish=False))
+    while_killing.append(lambda: release_kill(conn, RUN, claim["claim"]))
+
+    pipeline.run_pipeline(conn, plan, lifecycle)
+
+    run = the_run(conn)
+    assert (run.status, run.killed_by) == ("error", None)
+    assert run.error_reason.startswith("The environment couldn't be created: creation of range")
     assert run.cleanup_status == "verified"
 
 
@@ -481,6 +653,104 @@ def test_a_failure_in_the_background_goes_to_the_log(saved_plan, empty_database_
     run = read_run(empty_database_url)
     assert run.status == "error"
     assert run.error_reason == "The run stopped before it could finish (RuntimeError): no route to the target"
+    assert run.cleanup_status == "verified"
+
+
+@pytest.fixture
+def kill_endpoint(saved_plan, empty_database_url, monkeypatch):
+    """POST /api/runs/{run_id}/kill, on the database the background pipeline uses, with its real
+    teardown on the fake Docker. The pipeline checks a kill's progress often, so tests are quick."""
+    from fastapi.testclient import TestClient
+
+    from ocmer.api.app import app
+    from ocmer.api.deps import get_conn
+
+    def connection():
+        with psycopg.connect(empty_database_url) as conn:
+            yield conn
+
+    monkeypatch.setattr(run_records, "KILL_CHECK_SECONDS", 0.01)
+    app.dependency_overrides[get_conn] = connection
+    yield lambda: TestClient(app).post(f"/api/runs/{RUN}/kill", json={"reason": "Taking too long"})
+    app.dependency_overrides.pop(get_conn, None)
+
+
+def test_a_step_in_progress_ends_when_the_kill_removes_its_target(
+    saved_plan, empty_database_url, docker, lifecycle, kill_endpoint, monkeypatch
+):
+    ready = threading.Event()
+    ended = {}
+
+    def execute(conn, plan, environment):
+        record_test_result(conn, RUN, "tc-01", "pass")
+        ready.set()
+        # The next step runs in the target, as docker exec does, so it lasts until the target goes.
+        wait_for(lambda: CONTAINER not in docker.containers, "the kill to remove the target")
+        ended["at"] = time.monotonic()
+        record_test_result(conn, RUN, "tc-02", "fail", actual_outcome="exit status 137")  # refused
+
+    monkeypatch.setattr(pipeline, "execute_test_cases", execute)
+
+    thread = pipeline.start_pipeline(saved_plan, lifecycle)
+    assert ready.wait(WAIT)
+    requested = time.monotonic()
+    response = kill_endpoint()
+    thread.join(WAIT)
+
+    assert (response.status_code, response.json()["status"]) == (202, "killed")
+    assert ended["at"] - requested < 10  # within the kill's time limit (5.4.1)
+    assert not thread.is_alive()
+    run = read_run(empty_database_url)
+    assert (run.status, run.killed_by, run.kill_reason) == ("killed", "operator", "Taking too long")
+    assert [case.result for case in run.test_cases] == ["pass", "not_run"]
+    assert run.cleanup_status == "verified"
+    assert (docker.containers, docker.networks) == ({}, set())
+
+
+def test_a_kill_that_fails_with_502_lets_the_background_run_carry_on(
+    saved_plan, empty_database_url, docker, lifecycle, kill_endpoint, monkeypatch
+):
+    from ocmer.api.app import app
+    from ocmer.api.deps import get_tear_down
+
+    ready, claimed, refused = threading.Event(), threading.Event(), threading.Event()
+    executed = []
+
+    def execute(conn, plan, environment):
+        executed.append([case.test_case_id for case in plan.scenario.test_cases])
+        if len(executed) > 1:
+            pass_every_test_case(conn, plan, environment)
+            return
+        record_test_result(conn, RUN, "tc-01", "pass")
+        ready.set()
+        assert claimed.wait(WAIT)
+        try:
+            record_test_result(conn, RUN, "tc-02", "pass")  # refused while the kill is in progress
+        finally:
+            refused.set()
+
+    def docker_cant_be_reached(run_id):
+        claimed.set()
+        assert refused.wait(WAIT)
+        raise TeardownUnavailable("Cannot connect to the Docker daemon")
+
+    monkeypatch.setattr(pipeline, "execute_test_cases", execute)
+    app.dependency_overrides[get_tear_down] = lambda: docker_cant_be_reached
+    try:
+        thread = pipeline.start_pipeline(saved_plan, lifecycle)
+        assert ready.wait(WAIT)
+        response = kill_endpoint()
+    finally:
+        app.dependency_overrides.pop(get_tear_down, None)
+    thread.join(WAIT)
+
+    assert response.status_code == 502
+    assert not thread.is_alive()
+    # The run is still carried out, as the 502 says, from the test case whose result was refused.
+    assert executed == [["tc-01", "tc-02"], ["tc-02"]]
+    run = read_run(empty_database_url)
+    assert (run.status, run.killed_by) == ("passed", None)
+    assert [case.result for case in run.test_cases] == ["pass", "pass"]
     assert run.cleanup_status == "verified"
 
 

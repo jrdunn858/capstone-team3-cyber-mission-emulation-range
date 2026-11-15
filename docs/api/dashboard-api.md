@@ -25,11 +25,13 @@ Each run has its own environment: a range in the target environment lifecycle (1
 Compose project `ocmer-run-0007` and network `ocmer-run-0007-network`, so the lifecycle log,
 the cleanup check (1.4) and the dashboard all name the run the same way. Run IDs therefore
 follow the lifecycle's range ID rule: lowercase letters, digits, `-` and `_`, starting with a
-letter or digit. Killing a run tears its environment down with the lifecycle's `destroy`,
-which force-removes the containers, so the run ends within 5.4.1's 10 seconds; `stop` can
-wait 10 seconds for the targets to shut down. The teardown result becomes the run's cleanup
-fields: `verified` when nothing is left (including a pending run killed before its
-environment was created), or `failed` with `cleanup_error` listing what remains.
+letter or digit. Killing a run tears its environment down with the lifecycle's `kill` (the
+kill switch, 1.5), which force-removes the containers and network with no stop step, so the
+run ends within 5.4.1's 10 seconds; `stop` can wait 10 seconds for the targets to shut down.
+Anything the kill leaves behind goes through the lifecycle's `destroy` (1.5.4). The teardown
+result becomes the run's cleanup fields: `verified` when nothing is left (including a pending
+run killed before its environment was created), or `failed` with `cleanup_error` listing what
+remains.
 
 ## Endpoints
 
@@ -130,11 +132,13 @@ ago is from a request that never finished, so a new request takes it over. If bo
 both get 202 with the saved record (the newer request's), and the run keeps the cleanup result of
 whichever finished last. A finished run gets 409. If the environment can't be reached (for
 example, Docker isn't running or has stopped responding), nothing is recorded, the run stays
-active and the answer is **502**, within a minute, so the operator can try again. `requested_by`
-defaults to `operator` until the system has user accounts, and spaces at either end of `reason`
-and `requested_by` are removed. The teardown is `tear_down_run` in
-`backend/src/ocmer/services/kill_switch.py`, which for now only calls `destroy`; the kill switch
-(1.5) replaces it with the full stop.
+active and the answer is **502**, within a minute, so the operator can try again. The run's
+pipeline then carries on with the run (5.14.3). `requested_by` defaults to `operator` until the
+system has user accounts, and spaces at either end of `reason` and `requested_by` are removed.
+The teardown is `tear_down_run` in `backend/src/ocmer/services/kill_switch.py`: the lifecycle's
+`kill` (1.5), then `destroy` for anything left behind (1.5.4). If Docker runs out of time on a
+removal, it isn't tried again, and what's left is the failed cleanup, so a kill always ends
+within its minute.
 
 **Attacker events** come from the run's JSON Lines log (4.4). Each event has `timestamp`,
 `run_id`, optional `test_case_id`, `action` and optional `detail`. See
@@ -166,10 +170,13 @@ couldn't be carried out, which `describe_failure` builds from an exception.
 
 **When an operator kills a run**, the kill endpoint records it with `claim_kill` before tearing the
 environment down, and with `finish_kill` afterwards. While the kill is in progress,
-`mark_run_started` and `finish_run` with any other status raise `InvalidRunTransition`, and once
-the run is killed, so do `record_test_result` and `finish_run`. The Testing Center should take
-that error to mean the run was killed: stop executing test cases, and if it was still creating
-the environment, destroy it.
+`mark_run_started`, `record_test_result` and `finish_run` with any other status raise
+`InvalidRunTransition`, and once the run is killed, so does any further change. Refusing results
+from the moment of the claim means a step cut short by the kill's teardown isn't recorded as how
+the target behaved: its test case is left `pending`, and the kill records it as `not_run`. The
+Testing Center should take that error to mean a kill is in progress and wait it out with
+`unless_killed` (or `wait_for_kill`), as the run pipeline does: stop if the kill finishes, and
+carry on if it fails and is released (5.14.3).
 
 ## The run pipeline
 
@@ -182,7 +189,7 @@ pending run with its test plan (`build_test_plan`, 2.3.3) and does these steps i
 | Start | `mark_run_started` | `status` `running`, `started_at` |
 | Execute | `execute_test_cases` executes the test cases and records each result. It does nothing until 2.6.3 is built. | `test_cases[]` |
 | Finish | `passed` if the run has at least one test case and every one passed, otherwise `failed` (`overall_result`, the Evaluation Framework's `evaluate_run` rule). | `status`, `ended_at` |
-| Tear down | The lifecycle's `destroy` removes the environment, and its `verify_teardown` report (1.4) is saved with `record_cleanup`. This step always runs. | `cleanup_status`, `cleanup_error` |
+| Tear down | The lifecycle's `destroy` removes the environment, and its `verify_teardown` report (1.4) is saved with `record_cleanup`. This step always runs, but never while a kill is in progress. | `cleanup_status`, `cleanup_error` |
 
 Until 2.6.3 executes test cases, every run the pipeline finishes is `failed` with its test cases
 `not_run`.
@@ -201,12 +208,25 @@ can't be saved are left out.
 - **The environment can't be created or started.** The run ends as `error`, and `error_reason`
   says which step failed and why, ending with Docker's own message. The teardown removes whatever
   was created. Such a run never started, so `started_at` and `duration_seconds` are null.
-- **An operator kills the run.** The pipeline's next change to the run is refused
-  (`InvalidRunTransition`), so it stops there and leaves the kill record as it is. It still tears
-  down and saves the check, because a kill that arrives while the environment is being created
-  finds nothing to remove.
+- **An operator kills the run (5.14.3).** From the moment the kill is claimed, the pipeline's
+  changes to the run are refused (`InvalidRunTransition`), test case results included. The
+  pipeline then waits for the kill to end, checking twice a second:
+  - **The kill finishes.** The pipeline stops and leaves the kill record as it is. Results recorded
+    before the kill are kept, and the rest are `not_run`.
+  - **The kill fails (502) and is released.** The run is still active, as the 502 tells the
+    operator, so the pipeline carries on. It makes the refused change again. If a test case's
+    result was refused, it executes the test cases that still have none, so that one runs again.
+  - **The kill's request never finishes** (its claim is over a minute old). The pipeline finishes
+    the kill with the operator's name and reason, and tears down itself.
+
+  The pipeline never tears down while a kill is in progress, so the two don't remove the
+  environment at once, and its check comes after the kill's. It still tears down after a kill,
+  because a kill that arrives while the environment is being created finds nothing to remove.
+  A step in progress at the kill ends when the kill removes the target, since 2.6.3's steps run
+  in it with `docker exec`. A step that runs anywhere else would have to watch for the kill
+  itself.
 - **Something unexpected fails.** The run ends as `error` with the exception as its
-  `error_reason`, and the environment is still removed.
+  `error_reason`, and the environment is still removed. A kill in progress is waited out first.
 
 **The cleanup result** is the teardown check's: `verified` when nothing of the run's is left, or
 `failed` with `cleanup_error` naming what is ("Still present after teardown: ..."). If Docker
@@ -222,9 +242,7 @@ before. `POST /api/scenarios/{scenario_id}/runs` (5.5.4) calls `start_pipeline(t
 runs the same steps in a background thread with a database connection of its own, so the request
 answers as soon as the run is created.
 
-**Not handled yet.** A kill that is still in progress when the pipeline tears down, and a kill
-that fails and is released, which leaves the run active with nothing carrying it out (5.14.3). A
-run cut short when the server stops stays `pending` or `running` (5.14.4).
+**Not handled yet.** A run cut short when the server stops stays `pending` or `running` (5.14.4).
 
 ## Writing a run's attacker events
 

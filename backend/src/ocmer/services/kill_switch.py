@@ -42,7 +42,9 @@ def tear_down_run(run_id: str, lifecycle=None) -> Cleanup:
     remove, so its cleanup is verified. Residue the instant removal leaves behind is routed through
     the lifecycle's destroy, which removes it and verifies nothing remains; only what destroy can't
     remove is reported, so the run's cleanup is recorded as failed and the residue can be removed
-    afterwards. Raises TeardownUnavailable when Docker can't be reached, so nothing was stopped.
+    afterwards. If the instant removal ran out of Docker's time limit, it isn't tried again: what's
+    left is reported at once, so the kill ends within its minute (5.14.3). Raises
+    TeardownUnavailable when Docker can't be reached, so nothing was stopped.
     lifecycle is for tests; by default it's the Docker Compose lifecycle, with its operations logged
     to lifecycle.log.
     """
@@ -58,6 +60,11 @@ def tear_down_run(run_id: str, lifecycle=None) -> Cleanup:
     except RangeOperationError as error:
         raise TeardownUnavailable(str(error).splitlines()[0]) from error
 
+    if report.get("removal_timed_out"):
+        # Docker took the whole time limit over a removal. Trying again through destroy would wait
+        # as long once more, and the kill would outlast the minute after which another request may
+        # take it over (STALE_KILL_SECONDS). What's left is recorded as a failed cleanup instead.
+        return cleanup_result(report["leftovers"])
     return clean_up_leftovers(run_id, report["leftovers"], lifecycle)
 
 
