@@ -44,12 +44,13 @@ environment was created), or `failed` with `cleanup_error` listing what remains.
 | GET | `/api/scenarios` | 200 array of `ScenarioSummary`, oldest first; `?approval_status=` lists one status | 422 for an unknown status, 503 | 5.5.5 |
 | GET | `/api/scenarios/{scenario_id}` | 200 `SavedScenarioDetail` | 404, 503 | 5.5.5 |
 | DELETE | `/api/scenarios/{scenario_id}` | 204, no body | 404, 409 if it has runs, 503 | 5.5.5 |
-| POST | `/api/scenarios` | 201 `SavedScenario` | 409 if the ID is already saved or the name is in use, 422 `ScenarioInvalid`, 503 | 5.5.1 |
+| POST | `/api/scenarios` | 201 `SavedScenario` | 409 if the ID is already saved or the name is in use, 422 `ScenarioInvalid` (also for an ID that names a page), 503 | 5.5.1 |
 | POST | `/api/scenarios/{scenario_id}/approve` | 200 `PlanDecision` | 404, 409 if rejected, 422, 503 | 5.5.1 |
 | POST | `/api/scenarios/{scenario_id}/reject` | 200 `PlanDecision` | 404, 409 if approved, 422, 503 | 5.5.1 |
 | POST | `/api/scenarios/{scenario_id}/runs` | 201 `RunSummary`, the new run, which is pending | 404, 409 if it isn't approved or its settings can't be used, 503 | 5.5.4 |
 | POST | `/api/scenarios/validate` | 200 `Scenario` | 422 `ScenarioInvalid` | 2.2.1 |
 | GET | `/api/scenarios/approval-counts` | 200 `ApprovalCounts` | 503 | 5.11.3 |
+| GET | `/api/scenarios/schema` | 200 the scenario format, the JSON Schema that saving checks a scenario against | 500 if its file is missing or isn't valid JSON | 5.5.2 |
 | GET | `/api/ollama/status` | 200 `OllamaStatus` | 502, 503, 504 | 3.1 |
 
 Errors use FastAPI's `{"detail": "..."}` shape. An invalid scenario's 422 also lists each problem
@@ -292,6 +293,25 @@ the template catalog is `unknown_target_template`. `POST /api/scenarios/validate
 way. A body that isn't JSON at all gets FastAPI's own 422, whose `detail` is a list, which the
 dashboard's client also shows. A scenario whose `scenario_id` is already saved, or whose
 `scenario_name` another scenario uses, gets **409**.
+
+**The scenario format and the New scenario form (5.5.2).** `GET /api/scenarios/schema` answers
+`data/scenario.schema.json` as it is: the JSON Schema the shared validator checks every scenario
+against, read from the data folder on each request, as the validator reads it, so the two always
+agree. The dashboard's New scenario form is drawn from it, so a field added to the format (such as
+2.6.1's steps) shows in the form once it's there. It answers **500** if the file is missing or isn't
+valid JSON. What the form relies on:
+
+- Each problem's `path` names its field the way the form does: `scenario_id`, `vulnerability.name`,
+  `test_cases[0].action`, and `environment_config.<name>` for one setting.
+- The format refuses `null` for the optional `description` and `vulnerability.id`, and an empty
+  `vulnerability.id`, so the form leaves an optional field out when it's empty.
+- Each text's `maxLength` is the size of the database column it's saved in, so a scenario that
+  passes the check always fits: an ID of at most 93 characters (its configuration is saved as
+  `<scenario_id> config`, in 100), a name of 150, a test case ID of 100, and a vulnerability ID,
+  name and version of 50, 150 and 50. Before these limits, a longer value got a 500.
+- `new`, `schema` and `approval-counts` can't be a `scenario_id`, in any mix of capitals: they name
+  pages (the dashboard's `/scenarios/new`, and the two GETs above), so a scenario saved under one
+  couldn't be opened. Saving one gets **422** at `scenario_id`, with type `reserved_scenario_id`.
 
 ### Listing, reading and deleting saved scenarios
 

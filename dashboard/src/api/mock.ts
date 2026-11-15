@@ -20,32 +20,45 @@
 //   GET  /api/scenarios               -> scenarios.json, filtered by ?approval_status= (see mockScenarioList)
 //   GET  /api/scenarios/{scenario_id} -> scenarios/{scenario_id}.json
 //   GET  /api/scenarios/approval-counts -> scenarios/approval-counts.json
+//   GET  /api/scenarios/schema        -> the repo's own data/scenario.schema.json (see SCENARIO_SCHEMA)
+//   POST /api/scenarios               -> checked and added to the fixtures (see mockSave)
 //   POST /api/scenarios/{scenario_id}/runs -> built from the scenario's fixture (see mockStartRun)
 //   POST /api/scenarios/{scenario_id}/approve and /reject -> recorded on the scenario's fixture (see mockDecide)
 //   GET  /api/ollama/status           -> ollama/status.json
 //
-// The only state the mock keeps is kills, started runs and decisions: a successful kill marks the
-// run killed and removes its range in memory (see markKilled), Run on a scenario adds a pending run
-// in memory (see addRun), and Approve or Reject records the decision in memory (see
-// recordDecision), so all three can be demonstrated. Reloading the page restores the fixture
-// files' data. To change the sample data, edit the fixture files and follow the rules in
-// src/mocks/fixtures/README.md.
+// The only state the mock keeps is kills, started runs, decisions and saved scenarios: a successful
+// kill marks the run killed and removes its range in memory (see markKilled), Run on a scenario adds
+// a pending run in memory (see addRun), Approve or Reject records the decision in memory (see
+// recordDecision), and Save on the New scenario page adds the scenario in memory (see addScenario),
+// so all four can be demonstrated. Reloading the page restores the fixture files' data. To change
+// the sample data, edit the fixture files and follow the rules in src/mocks/fixtures/README.md.
 
+// The scenario format: the same file the backend serves and checks scenarios against, so mock mode
+// never offers a field the backend wouldn't accept. Vite serves it although it's outside dashboard/,
+// because this module imports it.
+import scenarioSchemaFile from '../../../data/scenario.schema.json'
+import { checkValue, repeatedTestCaseIds } from '@/utils/scenarioFormat'
 import { ApiError } from './client'
 import type {
   ApprovalCounts,
   ApprovalStatus,
   ApproveRequest,
+  FieldError,
   KillRequest,
   KillResponse,
   PlanDecision,
   RangeSummary,
   RunDetail,
   RunSummary,
+  SavedScenario,
   SavedScenarioDetail,
   Scenario,
+  ScenarioSchema,
   ScenarioSummary,
 } from './types'
+
+/** The scenario format, as GET /api/scenarios/schema answers it. */
+const SCENARIO_SCHEMA = scenarioSchemaFile as ScenarioSchema
 
 /**
  * Every fixture file, loaded when this module loads. Vite's import.meta.glob finds the files at
@@ -104,10 +117,29 @@ const RUN_UNAVAILABLE_SCENARIOS = new Set(['scn-c'])
 const DECISION_UNAVAILABLE_SCENARIOS = new Set(['scn-f'])
 
 /**
+ * Scenario IDs whose save fails, as when the database can't be reached, so mock mode can show the New
+ * scenario page's error message (5.5.2). Nothing is saved.
+ */
+const SAVE_UNAVAILABLE_IDS = new Set(['scn-unavailable'])
+
+/**
  * The backend's message for those 503s: DATABASE_UNAVAILABLE in
  * backend/src/ocmer/api/schemas/run_examples.py.
  */
 const DATABASE_UNAVAILABLE = 'The database is not reachable.'
+
+/**
+ * The target templates a scenario can name, as the backend checks them (EPIC1_TEMPLATE_CATALOG in
+ * backend/src/ocmer/services/scenario_validation.py). scn-c's linux-hardened isn't one, so saving a
+ * scenario with it shows a problem only the backend finds.
+ */
+const TARGET_TEMPLATES = ['linux-basic']
+
+/**
+ * Scenario IDs that name a page, which saving refuses in any mix of capitals (RESERVED_SCENARIO_IDS in
+ * backend/src/ocmer/api/routes/scenarios.py).
+ */
+const RESERVED_SCENARIO_IDS = new Set(['new', 'schema', 'approval-counts'])
 
 /**
  * Answer one API request from the fixtures. Called by request() in client.ts in place of fetch,
@@ -146,6 +178,12 @@ export async function mockRequest(method: string, path: string, body?: unknown):
   const [pathname = path, query = ''] = path.split('?')
   if (method === 'GET' && pathname === '/api/scenarios') {
     return mockScenarioList(new URLSearchParams(query).get('approval_status'))
+  }
+  if (method === 'GET' && pathname === '/api/scenarios/schema') {
+    return structuredClone(SCENARIO_SCHEMA)
+  }
+  if (method === 'POST' && pathname === '/api/scenarios') {
+    return mockSave(body)
   }
 
   // Map the API path to its fixture file: drop the "/api/" prefix and add ".json", so
@@ -258,6 +296,107 @@ function addRun(scenario: Scenario): RunSummary {
   if (listed) listed.run_count += 1
   // A copy, so a caller that changes it can't change the runs list's entry.
   return structuredClone(summary)
+}
+
+/**
+ * Answer a request to save a scenario (POST /api/scenarios), checking in the same order as the
+ * backend, so the same scenario gets the same answer in both modes:
+ *
+ * 1. 503 for a scenario_id in SAVE_UNAVAILABLE_IDS, as the backend answers when it can't reach its
+ *    database, which it opens before it reads the scenario. Nothing is saved.
+ * 2. 422 when the body isn't a JSON object.
+ * 3. 422 for the scenario format's rules, checked by the New scenario form's own checks
+ *    (utils/scenarioFormat.ts), and for test cases that share an ID, as the backend's validator does.
+ *    The paths and types are the backend's; the format's messages are the form's.
+ * 4. 422 for a target template the backend doesn't have (see TARGET_TEMPLATES).
+ * 5. 422 for an ID that names a page (see RESERVED_SCENARIO_IDS).
+ * 6. 409 when another scenario has the name, or a scenario has the ID.
+ * 7. Otherwise the saved scenario, approved. Like the backend, the mock keeps it (addScenario), so it
+ *    shows in the Scenarios list and the System page's counts, its page opens, and Run works on it.
+ */
+function mockSave(body: unknown): SavedScenario {
+  const fields = typeof body === 'object' && body !== null && !Array.isArray(body) ? (body as Record<string, unknown>) : null
+  if (fields && SAVE_UNAVAILABLE_IDS.has(String(fields.scenario_id))) {
+    throw new ApiError(503, DATABASE_UNAVAILABLE)
+  }
+  if (!fields) {
+    throw scenarioInvalid([{ path: '<root>', message: 'Scenario must be a JSON object.', type: 'model_type' }])
+  }
+  const problems = checkValue(SCENARIO_SCHEMA, fields)
+  const repeated = [...repeatedTestCaseIds(fields).keys()]
+  if (repeated.length > 0) {
+    problems.push({
+      path: 'test_cases',
+      message: `Value error, Duplicate test_case_id: ${repeated.join(', ')}. Each test case needs a unique ID.`,
+      type: 'value_error',
+    })
+  }
+  if (problems.length > 0) throw scenarioInvalid(problems)
+
+  const scenario = fields as unknown as Scenario
+  if (!TARGET_TEMPLATES.includes(scenario.target_template)) {
+    throw scenarioInvalid([
+      {
+        path: 'target_template',
+        message: `Unknown target_template '${scenario.target_template}'; expected one of: ${TARGET_TEMPLATES.join(', ')}.`,
+        type: 'unknown_target_template',
+      },
+    ])
+  }
+  if (RESERVED_SCENARIO_IDS.has(scenario.scenario_id.toLowerCase())) {
+    throw scenarioInvalid([
+      {
+        path: 'scenario_id',
+        message: `'${scenario.scenario_id}' is the name of a page, so a scenario with this ID couldn't be opened. Choose another ID.`,
+        type: 'reserved_scenario_id',
+      },
+    ])
+  }
+  const listed = fixtures['../mocks/fixtures/scenarios.json'] as ScenarioSummary[]
+  const named = listed.find(
+    (entry) => entry.scenario_name === scenario.scenario_name && entry.scenario_id !== scenario.scenario_id,
+  )
+  if (named) {
+    throw new ApiError(409, `Scenario name '${scenario.scenario_name}' is already used by '${named.scenario_id}'`)
+  }
+  if (listed.some((entry) => entry.scenario_id === scenario.scenario_id)) {
+    throw new ApiError(409, `Scenario '${scenario.scenario_id}' is already saved`)
+  }
+  return addScenario(scenario)
+}
+
+/** The backend's 422 for an invalid scenario: every problem on one line, and each with its field. */
+function scenarioInvalid(problems: FieldError[]): ApiError {
+  const summary = problems.map((problem) => `${problem.path}: ${problem.message}`).join('; ')
+  return new ApiError(422, `Scenario validation failed (${problems.length} error(s)): ${summary}`, problems)
+}
+
+/**
+ * Add a saved scenario to the fixtures, in memory, as the backend saves one: approved, with nobody's
+ * decision, last in the Scenarios list (which is oldest first), with no runs, and counted on the
+ * System page. Reloading the page undoes this.
+ */
+function addScenario(scenario: Scenario): SavedScenario {
+  const { scenario_id, scenario_name, target_template } = scenario
+  const saved: SavedScenarioDetail = {
+    // As the backend reads it back: an optional field that wasn't sent is null.
+    scenario: {
+      ...structuredClone(scenario),
+      description: scenario.description ?? null,
+      vulnerability: { ...scenario.vulnerability, id: scenario.vulnerability.id ?? null },
+    },
+    approval: { scenario_id, approval_status: 'approved', decided_by: null, decided_at: null, reason: null },
+  }
+  fixtures[`../mocks/fixtures/scenarios/${scenario_id}.json`] = saved
+  ;(fixtures['../mocks/fixtures/scenarios.json'] as ScenarioSummary[]).push({
+    scenario_id,
+    scenario_name,
+    target_template,
+    approval_status: 'approved',
+    run_count: 0,
+  })
+  ;(fixtures['../mocks/fixtures/scenarios/approval-counts.json'] as ApprovalCounts).approved += 1
+  return { scenario_id, scenario_name, approval_status: 'approved' }
 }
 
 /** A decision on a scenario, named as its approval_status is once the decision is made. */

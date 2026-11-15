@@ -31,6 +31,9 @@ from ocmer.config import settings
 # Epic 1 target template catalog (ticket 1.1 / 0002_seed_linux_basic_template.sql).
 EPIC1_TEMPLATE_CATALOG: frozenset[str] = frozenset({"linux-basic"})
 
+# The shared scenario format (2.1.1), in the data folder.
+SCENARIO_SCHEMA_FILE = "scenario.schema.json"
+
 # Matches a Markdown code block like ```json ... ``` or ``` ... ``` so raw LLM
 # output with code blocks can be read before parsing it as JSON.
 _CODE_FENCE_PATTERN = re.compile(
@@ -147,6 +150,19 @@ def _build_error(issues: list[ValidationIssue]) -> ScenarioValidationError:
     )
 
 
+def load_scenario_schema() -> dict[str, Any] | None:
+    """The shared scenario format (data/scenario.schema.json), or None when the file isn't there.
+
+    Read from the data folder on every call, so a change to the file applies at once. validate_scenario
+    checks scenarios against it, and GET /api/scenarios/schema serves it to the dashboard's New scenario
+    form (5.5.2), so the two always use the same file. A file that isn't valid JSON raises ValueError.
+    """
+    path = (settings.data_dir / SCENARIO_SCHEMA_FILE).resolve()
+    if not path.is_file():
+        return None
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
 def _strip_code_fence(raw: str) -> str:
     """Strip optional ```json ... ``` markdown fences from AI planner output."""
     # If the entire string is wrapped in a Markdown code fence, extract only the inner JSON text.
@@ -224,9 +240,8 @@ def validate_scenario(
 
     try:
         # Check against data/scenario.schema.json first when the schema file is available.
-        shared_path = (settings.data_dir / "scenario.schema.json").resolve()
-        if shared_path.is_file():
-            shared_schema = json.loads(shared_path.read_text(encoding="utf-8-sig"))
+        shared_schema = load_scenario_schema()
+        if shared_schema is not None:
             Draft202012Validator.check_schema(shared_schema)
             schema_validator = Draft202012Validator(shared_schema)
             schema_errors = list(schema_validator.iter_errors(dict(data)))

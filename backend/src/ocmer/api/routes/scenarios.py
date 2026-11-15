@@ -1,4 +1,4 @@
-"""Scenario endpoints (tickets 2.2.1, 5.5.1, 5.5.4, 5.5.5 and 5.11.3).
+"""Scenario endpoints (tickets 2.2.1, 5.5.1, 5.5.2, 5.5.4, 5.5.5 and 5.11.3).
 
 Exposes the shared scenario validator (``ocmer.services.scenario_validation``)
 to the API (Epic 5) and AI planner (Epic 3) so scenarios and candidate
@@ -6,7 +6,9 @@ scenarios are checked against the shared schema before a run can start.
 
 Saving a scenario and approving or rejecting its plan (5.5.1) use the same
 validator. An invalid scenario gets a 422 that lists each problem and its field
-(ScenarioInvalid; the handler is in ocmer.api.app). Saved scenarios can be listed,
+(ScenarioInvalid; the handler is in ocmer.api.app). The dashboard's New scenario
+form (5.5.2) is drawn from the format the validator checks against, which
+GET /api/scenarios/schema serves. Saved scenarios can be listed,
 read and, until they're run, deleted (5.5.5). An approved one can be run (5.5.4):
 its run is created here and carried out in the background by the run pipeline
 (ocmer.services.run_pipeline). The System page counts saved scenarios by approval
@@ -61,6 +63,7 @@ from ocmer.db.scenarios import (
 from ocmer.services.scenario_validation import (
     ScenarioValidationError,
     ValidationIssue,
+    load_scenario_schema,
     validate_scenario,
 )
 
@@ -85,6 +88,12 @@ DATABASE_UNAVAILABLE = example_response(
 SCENARIO_BODY = {
     "requestBody": {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/Scenario"}}}}
 }
+
+# Scenario IDs that name a page: the dashboard's /scenarios/new is the New scenario form, and
+# GET /api/scenarios/schema and /approval-counts answer something else. A scenario saved under one
+# could never be opened, so saving refuses them. The dashboard's router ignores case, so they're
+# compared in lower case.
+RESERVED_SCENARIO_IDS = frozenset({"new", "schema", "approval-counts"})
 
 
 def _invalid(path: str, message: str, error_type: str) -> ScenarioValidationError:
@@ -144,6 +153,45 @@ def get_approval_counts(conn: Annotated[psycopg.Connection, Depends(get_conn)]) 
     return ApprovalCounts(**count_plans_by_approval(conn))
 
 
+# Keep this above GET /{scenario_id} too, for the same reason.
+@router.get(
+    "/schema",
+    response_model=dict[str, Any],
+    summary="Get the scenario format",
+    responses={
+        200: example_response(
+            "The scenario format: the JSON Schema (2020-12) that saving a scenario checks it against.",
+            scenario_examples.SCENARIO_SCHEMA,
+        ),
+        500: example_response(
+            "The format's file is missing from the server or isn't valid JSON.",
+            scenario_examples.SCHEMA_UNAVAILABLE,
+            ErrorResponse,
+        ),
+    },
+)
+def get_scenario_schema() -> dict[str, Any]:
+    """The scenario format, data/scenario.schema.json, as it is (5.5.2).
+
+    It's the file the shared validator checks every scenario against, read on each request as the
+    validator reads it, so the two always agree. The dashboard's New scenario form is drawn from it, so
+    a field added to the format shows in the form.
+    """
+    try:
+        schema = load_scenario_schema()
+    except (OSError, ValueError) as error:
+        logger.error("The scenario format can't be read: %s", error)
+        raise HTTPException(
+            status.HTTP_500_INTERNAL_SERVER_ERROR, detail="The scenario format on the server can't be read"
+        ) from None
+    if schema is None:
+        logger.error("The scenario format is missing from the data folder")
+        raise HTTPException(
+            status.HTTP_500_INTERNAL_SERVER_ERROR, detail="The scenario format is missing from the server"
+        )
+    return schema
+
+
 @router.post(
     "/validate",
     response_model=Scenario,
@@ -187,12 +235,20 @@ def save_scenario_endpoint(
     The scenario is checked with the shared validator first, so an invalid one is never saved and
     gets a 422 listing each problem and its field. A scenario saved here is approved. AI-drafted
     scenarios are saved waiting for approval by the AI planner handoff (2.5.2) instead. This can't
-    change a saved scenario, and two scenarios can't share a scenario_name, so both get a 409.
+    change a saved scenario, and two scenarios can't share a scenario_name, so both get a 409. The
+    IDs new, schema and approval-counts name pages, so they get a 422.
     """
     # Only a JSON object goes to the validator: it reads text as raw AI planner output.
     if not isinstance(payload, dict):
         raise _invalid("<root>", "Scenario must be a JSON object.", "model_type")
     scenario = validate_scenario(payload)
+    if scenario.scenario_id.lower() in RESERVED_SCENARIO_IDS:
+        raise _invalid(
+            "scenario_id",
+            f"{scenario.scenario_id!r} is the name of a page, so a scenario with this ID couldn't be opened. "
+            "Choose another ID.",
+            "reserved_scenario_id",
+        )
     try:
         save_scenario(conn, scenario)
     except UnknownTargetTemplate as error:

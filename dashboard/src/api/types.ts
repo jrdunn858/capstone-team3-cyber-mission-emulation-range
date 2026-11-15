@@ -359,6 +359,69 @@ export interface SavedScenarioDetail {
 }
 
 /**
+ * The scenario that was just saved. Returned by POST /api/scenarios (client saveScenario) when the
+ * New scenario form (5.5.2) saves a scenario. A scenario a person wrote is saved approved.
+ */
+export interface SavedScenario {
+  scenario_id: string
+  scenario_name: string
+  approval_status: ApprovalStatus
+}
+
+/**
+ * One problem with a scenario, and its field. The API's 422 for an invalid scenario (ScenarioInvalid)
+ * lists one per problem; the client puts them on ApiError.errors.
+ */
+export interface FieldError {
+  /** The field, e.g. "test_cases[0].action" or "environment_config.profile"; "<root>" for the whole scenario. */
+  path: string
+  message: string
+  /** The kind of problem, e.g. missing, string_too_short or unknown_target_template. */
+  type: string
+}
+
+/**
+ * One part of the scenario format, in JSON Schema (2020-12). Only the keywords the New scenario form
+ * reads are listed. A part that uses any other keyword that shapes what it holds (oneOf, for example)
+ * is one the form can't draw yet.
+ */
+export interface SchemaNode {
+  /** A reference to another part, e.g. "#/$defs/test_case". */
+  $ref?: string
+  type?: string | string[]
+  title?: string
+  /** Shown as the field's help text. */
+  description?: string
+  properties?: Record<string, SchemaNode>
+  required?: string[]
+  additionalProperties?: boolean | SchemaNode
+  items?: SchemaNode
+  minItems?: number
+  maxItems?: number
+  minLength?: number
+  maxLength?: number
+  pattern?: string
+  const?: unknown
+  enum?: unknown[]
+  minimum?: number
+  maximum?: number
+  default?: unknown
+  /** The first one is shown as the field's hint. */
+  examples?: unknown[]
+  [keyword: string]: unknown
+}
+
+/**
+ * The scenario format, data/scenario.schema.json: what a scenario can hold, and the rules saving
+ * checks it against. Returned by GET /api/scenarios/schema (client getScenarioSchema). The New
+ * scenario form (5.5.2) is drawn from it.
+ */
+export interface ScenarioSchema extends SchemaNode {
+  /** Parts that others refer to with $ref, e.g. test_case. */
+  $defs?: Record<string, SchemaNode>
+}
+
+/**
  * Whether the AI planner's Ollama service answered. Returned by GET /api/ollama/status (client
  * getOllamaStatus). When Ollama can't be reached, the API answers with an error instead.
  */

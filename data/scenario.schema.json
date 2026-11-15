@@ -2,6 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "OCMER Scenario",
   "description": "Shared JSON scenario format for the Scenario Builder, Testing Center, Evaluation Framework, and dashboard API.",
+  "$comment": "Each maxLength matches its database column (0001_initial_schema.sql), so a scenario that passes this check also fits the database. scenario_id is 93, not 100, because its configuration is saved as \"<scenario_id> config\" in a 100-character column.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -22,12 +23,14 @@
     "scenario_id": {
       "type": "string",
       "minLength": 1,
+      "maxLength": 93,
       "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
       "description": "Stable identifier for the scenario."
     },
     "scenario_name": {
       "type": "string",
       "minLength": 1,
+      "maxLength": 150,
       "pattern": "\\S",
       "description": "Human-readable scenario name."
     },
@@ -51,17 +54,20 @@
         "id": {
           "type": "string",
           "minLength": 1,
+          "maxLength": 50,
           "pattern": "\\S",
           "description": "Optional CVE or project-specific vulnerability identifier."
         },
         "name": {
           "type": "string",
           "minLength": 1,
+          "maxLength": 150,
           "pattern": "\\S"
         },
         "version": {
           "type": "string",
           "minLength": 1,
+          "maxLength": 50,
           "pattern": "\\S",
           "description": "Version of the vulnerability definition or capability under test."
         }
@@ -98,6 +104,7 @@
         "test_case_id": {
           "type": "string",
           "minLength": 1,
+          "maxLength": 100,
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
           "description": "Stable identifier, unique within the scenario. Run results, evaluation results and attacker events (Epic 4) reference the test case by this ID, so keep it unchanged when the test case is edited.",
           "examples": [
