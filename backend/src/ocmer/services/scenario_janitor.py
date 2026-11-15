@@ -3,30 +3,41 @@
 Task 1.6.3 implements **baseline verification** — checking whether a target
 currently matches the defined baseline — and nothing else yet. Verification is
 read-only: it inspects files, processes and artifacts inside the running
-containers through ``docker exec`` and reports the differences; it never
-modifies anything. The in-place cleanup, the restore phases and the janitor
-pipeline (tasks 1.6.4+) are not implemented yet; until then, the 1.3 reset
-(``reset_range.py``) is what cleans a dirty environment.
+containers through ``docker exec``, and each container's file changes through
+``docker diff``, and reports the differences; it never modifies anything. The
+in-place cleanup, the restore phases and the janitor pipeline (tasks 1.6.4+)
+are not implemented yet; until then, the 1.3 reset (``reset_range.py``) is what
+cleans a dirty environment.
 
 What "clean" means is defined in ``Documentation/1.6-Scenario-Janitor.md``
 (*What a clean target is*): a target is clean when it is indistinguishable
 from a freshly created target of the same profile, in everything a scenario
 can touch. The checks, derived from the profile's baseline manifest
 (``config/<profile>/baseline/manifest.json``, task 1.6.2's definition
-serialized):
+serialized) and from the profile's config:
 
 - **files** — byte-identical to the baseline copy (sha256), with the declared
   owner and mode when given;
+- **profile config** — every file the lifecycle copied into ``/etc/ocmer/config``
+  when it created the environment is byte-identical to the host's
+  ``config/<profile>/``. The copies are writable, so they're checked, not trusted;
 - **processes** — every ``expect: running`` entry is running, every
   ``expect: absent`` entry is not, and — the default from the definition —
   any process other than PID 1 and the declared ones is residue;
-- **artifacts** — nothing matching the manifest's patterns remains.
+- **artifacts** — nothing matching the manifest's patterns remains;
+- **filesystem** — nothing else was added, changed or deleted since the image
+  (``docker diff``), apart from the copied profile config.
+
+A check that can't be made is an error, never a pass. Every script run inside
+a target exits 0 once it has looked, whatever it found, so any other exit (the
+container stopped, was paused or removed, or Docker can't be asked) raises
+``RangeOperationError``.
 
 Process checks read ``/proc/<pid>/cmdline`` directly: the target image
 (ubuntu:24.04 + ``sleep infinity``) doesn't ship procps, so there is no
 ``pgrep``/``ps`` to call. The snapshot runs as one shell pass whose glob is
-expanded before any child spawns, excluding PID 1 and the snapshot's own
-shell, so the check never sees itself.
+expanded before any child spawns, and it reports its own PID first, so PID 1
+and the snapshot itself are left out and its children are never seen.
 """
 
 from __future__ import annotations
@@ -37,7 +48,7 @@ import re
 import shlex
 import subprocess
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Literal
 
 from pydantic import BaseModel, field_validator
@@ -52,6 +63,16 @@ from ocmer.services.range_lifecycle import (
 
 MANIFEST_NAME = "manifest.json"
 """The manifest file inside a profile's ``baseline/`` directory."""
+
+CONFIG_TARGET = "/etc/ocmer/config"
+"""Where the lifecycle copies the profile's config directory in every target
+(``DockerComposeRangeLifecycle._copy_profile_config``)."""
+
+SHOWN_CHANGES = 10
+"""How many unexpected file changes the filesystem check names in its detail; ``changes`` lists all."""
+
+_CHANGE_KINDS = {"A": "added", "C": "changed", "D": "deleted"}
+"""``docker diff``'s letters, as the report words them."""
 
 
 class BaselineError(Exception):
@@ -117,13 +138,14 @@ class BaselineManifest(BaseModel):
 
 @dataclass(frozen=True)
 class ManagedFile:
-    """A manifest file with its baseline copy resolved and hashed on the host."""
+    """A file inside the targets, checked against a copy on the host that's hashed there."""
 
-    source: Path  # absolute host path of the baseline copy
+    source: Path  # absolute host path of the copy it's compared with
     target: str
     owner: str | None
     mode: str | None
     sha256: str
+    label: str = "the baseline copy"  # how the report names the host copy
 
 
 @dataclass(frozen=True)
@@ -135,23 +157,30 @@ class Baseline:
     files: list[ManagedFile]
     processes: list[BaselineProcess]
     artifacts: list[str]
+    config_dir: Path | None  # the profile's config directory on the host; None for an unknown profile
+    config_files: list[ManagedFile]  # every file in it, as copied under CONFIG_TARGET
 
 
 def load_baseline(profile: str, manifest_path: str | Path | None = None) -> Baseline:
-    """Load and validate a profile's baseline manifest.
+    """Load and validate a profile's baseline manifest, and list the profile's config.
 
     By default the manifest is the profile's ``config/<profile>/baseline/manifest.json``
-    under the repository root (the same config tree the lifecycle mounts into targets);
+    under the repository root (the config tree the lifecycle copies into targets);
     ``manifest_path`` overrides where it is read from, for tests and for developing
-    baselines. Raises ``BaselineError`` when the profile is unknown, the manifest is
-    missing or doesn't validate, or a file's baseline copy is missing or escapes the
-    baseline directory.
+    baselines. Every file in the profile's config directory becomes a check of its copy
+    under ``/etc/ocmer/config``, with nothing to declare: the lifecycle copies the whole
+    directory. With ``manifest_path`` and a profile that isn't known, there is no config
+    to compare, so those checks are left out. Raises ``BaselineError`` when the profile
+    is unknown (without ``manifest_path``), the manifest is missing or doesn't validate,
+    a file's baseline copy is missing or escapes the baseline directory, or the
+    profile's config directory is missing.
     """
+    config_dir = _profile_config_dir(profile)
     if manifest_path is None:
-        if profile not in PROFILE_CONFIG_DIRS:
+        if config_dir is None:
             known = ", ".join(sorted(PROFILE_CONFIG_DIRS))
             raise BaselineError(f"unknown profile {profile!r} (known profiles: {known})")
-        path = Path(settings.compose_file).parent / "config" / PROFILE_CONFIG_DIRS[profile] / "baseline" / MANIFEST_NAME
+        path = config_dir / "baseline" / MANIFEST_NAME
     else:
         path = Path(manifest_path)
     if not path.is_file():
@@ -189,7 +218,36 @@ def load_baseline(profile: str, manifest_path: str | Path | None = None) -> Base
         files=files,
         processes=manifest.processes,
         artifacts=manifest.artifacts,
+        config_dir=config_dir,
+        config_files=_config_files(profile, config_dir),
     )
+
+
+def _profile_config_dir(profile: str) -> Path | None:
+    """The profile's config directory on the host, the one the lifecycle copies; None if unknown."""
+    if profile not in PROFILE_CONFIG_DIRS:
+        return None
+    return Path(settings.compose_file).parent / "config" / PROFILE_CONFIG_DIRS[profile]
+
+
+def _config_files(profile: str, config_dir: Path | None) -> list[ManagedFile]:
+    """Every file in the profile's config directory, as the lifecycle copies it into each target."""
+    if config_dir is None:
+        return []
+    if not config_dir.is_dir():
+        raise BaselineError(f"config directory for profile {profile!r} not found: {config_dir}")
+    repo_root = Path(settings.compose_file).parent
+    return [
+        ManagedFile(
+            source=source,
+            target=f"{CONFIG_TARGET}/{source.relative_to(config_dir).as_posix()}",
+            owner=None,
+            mode=None,
+            sha256=_sha256_file(source),
+            label=source.relative_to(repo_root).as_posix(),
+        )
+        for source in sorted(path for path in config_dir.rglob("*") if path.is_file())
+    ]
 
 
 def _sha256_file(path: Path) -> str:
@@ -200,88 +258,172 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-# ---- Inspecting a container (read-only; every check runs through docker exec)
+# ---- Inspecting a container (read-only)
 
 
-def _docker_exec(container: str, script: str) -> tuple[int, str]:
-    """Run a shell script inside a container and answer (exit code, stdout).
+def _docker(container: str, args: list[str]) -> str:
+    """Run a quick Docker command about one container and answer its output.
 
-    A command that fails inside the container is an answer, not an error — the
-    checks read the exit code. Only Docker itself failing raises: exit code 125
-    (container not running, daemon unreachable) and timeouts, as
-    ``RangeOperationError`` like every other Docker call in the lifecycle.
+    Any failure raises ``RangeOperationError``, like every other Docker call in the
+    lifecycle: a non-zero exit, a timeout, or Docker not starting. ``docker exec``
+    exits 1 for a missing, paused or stopped container, the same code a command
+    inside can exit with, so the scripts run here exit 0 whenever they have looked.
     """
     try:
         result = subprocess.run(
-            ["docker", "exec", container, "sh", "-c", script],
+            ["docker", *args],
             capture_output=True,
             text=True,
             timeout=DOCKER_TIMEOUT_SECONDS,
         )
     except subprocess.TimeoutExpired as exc:
         raise RangeOperationError(
-            f"docker exec in {container} timed out after {DOCKER_TIMEOUT_SECONDS} seconds"
+            f"docker {args[0]} in {container} timed out after {DOCKER_TIMEOUT_SECONDS} seconds"
         ) from exc
     except OSError as exc:
-        raise RangeOperationError(f"docker exec in {container} failed to start: {exc}") from exc
-    if result.returncode == 125:  # Docker's own failure code
-        detail = (result.stderr or "unknown Docker error").splitlines()[0]
-        raise RangeOperationError(f"cannot check container {container}: {detail}")
-    return result.returncode, result.stdout
+        raise RangeOperationError(f"docker {args[0]} in {container} failed to start: {exc}") from exc
+    if result.returncode != 0:
+        lines = (result.stderr or "").strip().splitlines()
+        reason = lines[0] if lines else f"docker {args[0]} exited with {result.returncode}"
+        raise RangeOperationError(f"cannot check container {container}: {reason}")
+    return result.stdout
+
+
+def _docker_exec(container: str, script: str) -> str:
+    """Run a shell script inside a container and answer its output; see ``_docker`` for failures."""
+    return _docker(container, ["exec", container, "sh", "-c", script])
+
+
+def _unexpected_answer(container: str, what: str, output: str) -> RangeOperationError:
+    return RangeOperationError(
+        f"cannot check {what} in container {container}: unexpected answer {output.strip()[:80]!r}"
+    )
 
 
 def _process_snapshot(container: str) -> dict[int, str]:
     """Map PID -> command line for every process except PID 1 and this snapshot's own shell.
 
-    The glob in ``/proc/[0-9]*/cmdline`` expands before the loop body runs, so the
-    children each iteration spawns (``tr``) are never enumerated; PID 1 is the
-    container itself (``sleep infinity``) and ``$$`` is the snapshot shell.
+    The script reports its own PID first (``self <pid>``), then every process in
+    ``/proc``. The glob in ``/proc/[0-9]*/cmdline`` expands before the loop body
+    runs, so the children each iteration spawns (``tr``) are never listed. PID 1
+    is the container itself (``sleep infinity``). An answer without the ``self``
+    line isn't a snapshot, so it raises instead of reading as "no processes".
     """
     script = (
+        'echo "self $$"; '
         "for f in /proc/[0-9]*/cmdline; do "
         "pid=${f#/proc/}; pid=${pid%/cmdline}; "
-        'if [ "$pid" != 1 ] && [ "$pid" != "$$" ]; then '
         'printf "%s " "$pid"; '
-        "tr '\\000' ' ' < \"$f\" 2>/dev/null; echo; fi; done"
+        "tr '\\000' ' ' < \"$f\" 2>/dev/null; echo; done"
     )
-    _, output = _docker_exec(container, script)
+    output = _docker_exec(container, script)
+    lines = output.splitlines()
+    if not lines or not re.fullmatch(r"self \d+", lines[0].strip()):
+        raise _unexpected_answer(container, "processes", output)
+    own_pid = lines[0].split()[1]
     snapshot: dict[int, str] = {}
-    for line in output.splitlines():
+    for line in lines[1:]:
         pid, _, command = line.partition(" ")
-        # PID 1 is the container itself; the script skips it, the parser double-checks.
-        if pid.isdigit() and pid != "1" and command.strip():
+        if pid.isdigit() and pid not in ("1", own_pid) and command.strip():
             snapshot[int(pid)] = command.strip()
     return snapshot
 
 
 def _file_digest(container: str, target: str) -> str | None:
-    """sha256 of a file inside a container, or None when it is missing."""
-    code, output = _docker_exec(container, f"sha256sum {shlex.quote(target)}")
+    """sha256 of a regular file inside a container, or None when it is missing."""
+    quoted = shlex.quote(target)
+    output = _docker_exec(container, f"if [ -f {quoted} ]; then sha256sum {quoted}; else echo missing; fi")
     fields = output.split()
-    if code != 0 or not fields:
+    if fields == ["missing"]:
         return None
-    return fields[0]
+    if fields and re.fullmatch(r"[0-9a-f]{64}", fields[0]):
+        return fields[0]
+    raise _unexpected_answer(container, target, output)
 
 
 def _file_owner_mode(container: str, target: str) -> tuple[str, str] | None:
-    """A file's 'owner:group' and octal mode inside a container, or None when missing."""
-    code, output = _docker_exec(container, f"stat -c '%U:%G %a' {shlex.quote(target)}")
+    """A regular file's 'owner:group' and octal mode inside a container, or None when missing."""
+    quoted = shlex.quote(target)
+    output = _docker_exec(
+        container, f"if [ -f {quoted} ]; then stat -c '%U:%G %a' {quoted}; else echo missing; fi"
+    )
     fields = output.split()
-    if code != 0 or len(fields) != 2:
+    if fields == ["missing"]:
         return None
-    return fields[0], fields[1]
+    if len(fields) == 2 and ":" in fields[0] and re.fullmatch(r"[0-7]{3,4}", fields[1]):
+        return fields[0], fields[1]
+    raise _unexpected_answer(container, target, output)
 
 
 def _glob(container: str, pattern: str) -> list[str]:
     """Paths inside a container matching a pattern; no match is an empty list.
 
     The pattern comes from the baseline manifest (trusted configuration, like
-    the rest of the config tree) and is expanded by the container's shell.
+    the rest of the config tree) and is expanded by the container's shell. A
+    pattern that matches nothing stays as written, so only paths that exist are
+    listed. As in the shell, ``*`` doesn't match names starting with a dot; the
+    filesystem check reports those.
     """
-    code, output = _docker_exec(container, f"ls -d {pattern}")
-    if code != 0:
-        return []
+    script = f'for p in {pattern}; do if [ -e "$p" ] || [ -L "$p" ]; then printf "%s\\n" "$p"; fi; done'
+    output = _docker_exec(container, script)
     return [line.strip() for line in output.splitlines() if line.strip()]
+
+
+def _filesystem_changes(container: str) -> list[tuple[str, str]]:
+    """Every path added, changed or deleted in a container since its image, as (change, path).
+
+    ``docker diff`` reads the container's own file layer from the host, so it needs
+    nothing inside the target. It doesn't see memory-backed folders such as ``/dev/shm``.
+    """
+    changes = []
+    for line in _docker(container, ["diff", container]).splitlines():
+        kind, _, path = line.partition(" ")
+        if kind in _CHANGE_KINDS and path.startswith("/"):
+            changes.append((_CHANGE_KINDS[kind], path))
+    return changes
+
+
+def _copied_config_paths(baseline: Baseline) -> set[str] | None:
+    """Every path the lifecycle's config copy adds to a target; None when the profile is unknown."""
+    if baseline.config_dir is None:
+        return None
+    paths = {str(PurePosixPath(CONFIG_TARGET).parent), CONFIG_TARGET}
+    paths.update(
+        f"{CONFIG_TARGET}/{path.relative_to(baseline.config_dir).as_posix()}"
+        for path in baseline.config_dir.rglob("*")
+    )
+    return paths
+
+
+def _unexpected_changes(
+    changes: list[tuple[str, str]], baseline: Baseline, already_named: list[str]
+) -> list[tuple[str, str]]:
+    """The file changes a fresh target of the profile doesn't have, each named once.
+
+    A fresh target differs from its image only by the profile config the lifecycle
+    copied in, and the folders above it. A changed folder is left out when a change
+    inside it is listed, so each change is named at the path that changed. Paths
+    another check covers (declared files, and what an artifact check named, with
+    anything under it) are left out too: a declared file stays "changed" after it's
+    restored, and its content is what counts. When the profile is unknown, whatever
+    is under ``/etc/ocmer`` is left out, since what was copied in can't be known.
+    """
+    listed = {path for _, path in changes}
+    folders_above = {str(parent) for path in listed for parent in PurePosixPath(path).parents}
+    copied = _copied_config_paths(baseline)
+    config_root = str(PurePosixPath(CONFIG_TARGET).parent)
+    unexpected = []
+    for change, path in changes:
+        if path in folders_above:
+            continue
+        if copied is None and (path == config_root or path.startswith(f"{config_root}/")):
+            continue
+        if copied is not None and path in copied:
+            continue
+        if any(path == named or path.startswith(f"{named.rstrip('/')}/") for named in already_named):
+            continue
+        unexpected.append((change, path))
+    return unexpected
 
 
 # ---- Verification (task 1.6.3)
@@ -291,18 +433,22 @@ def _check(check: str, status: str, detail: str | None = None, **fields: object)
     return {"check": check, "status": status, "detail": detail, **fields}
 
 
+def _content_check(container: str, file: ManagedFile, check: str) -> dict:
+    """Whether a file in the container is byte-identical to its copy on the host."""
+    digest = _file_digest(container, file.target)
+    if digest is None:
+        return _check(check, "fail", "missing from the target", target=file.target)
+    if digest != file.sha256:
+        return _check(check, "fail", f"content differs from {file.label}", target=file.target)
+    return _check(check, "pass", target=file.target)
+
+
 def _check_container(baseline: Baseline, container: str) -> dict:
     """Run every baseline check inside one container, read-only, and report them."""
     checks: list[dict] = []
 
     for file in baseline.files:
-        digest = _file_digest(container, file.target)
-        if digest is None:
-            checks.append(_check("file", "fail", "missing from the target", target=file.target))
-        elif digest != file.sha256:
-            checks.append(_check("file", "fail", "content differs from the baseline copy", target=file.target))
-        else:
-            checks.append(_check("file", "pass", target=file.target))
+        checks.append(_content_check(container, file, "file"))
 
         if file.owner is not None or file.mode is not None:
             found = _file_owner_mode(container, file.target)
@@ -319,6 +465,9 @@ def _check_container(baseline: Baseline, container: str) -> dict:
                     checks.append(_check("file_metadata", "fail", "; ".join(problems), target=file.target))
                 else:
                     checks.append(_check("file_metadata", "pass", target=file.target))
+
+    for file in baseline.config_files:
+        checks.append(_content_check(container, file, "config_file"))
 
     snapshot = _process_snapshot(container)
     for process in baseline.processes:
@@ -347,12 +496,26 @@ def _check_container(baseline: Baseline, container: str) -> dict:
     else:
         checks.append(_check("stray_processes", "pass", "no processes beyond the baseline"))
 
+    named: list[str] = []
     for pattern in baseline.artifacts:
         found = _glob(container, pattern)
+        named.extend(found)
         if found:
             checks.append(_check("artifact", "fail", ", ".join(found), pattern=pattern))
         else:
             checks.append(_check("artifact", "pass", pattern=pattern))
+
+    # The definition's other default: nothing else on disk differs from a fresh target.
+    covered = [file.target for file in baseline.files] + named
+    unexpected = _unexpected_changes(_filesystem_changes(container), baseline, covered)
+    if unexpected:
+        detail = ", ".join(f"{path} ({change})" for change, path in unexpected[:SHOWN_CHANGES])
+        if len(unexpected) > SHOWN_CHANGES:
+            detail += f", and {len(unexpected) - SHOWN_CHANGES} more"
+        changes = [{"path": path, "change": change} for change, path in unexpected]
+        checks.append(_check("filesystem", "fail", detail, changes=changes))
+    else:
+        checks.append(_check("filesystem", "pass", "nothing else changed since the image"))
 
     failed = sum(1 for check in checks if check["status"] == "fail")
     return {
@@ -374,11 +537,12 @@ def verify_baseline(
 
     Read-only: reports the differences, never fixes them. Every check comes from
     the range's profile baseline manifest (or ``manifest_path``, which overrides
-    where it is read from — for tests and baseline development). Raises
-    ``RangeNotFoundError`` for an unknown range, ``RangeOperationError`` when a
-    container isn't running or Docker can't be asked, and ``BaselineError`` when
-    the manifest itself is the problem. ``lifecycle`` is for tests; by default
-    it's the Docker Compose lifecycle.
+    where it is read from — for tests and baseline development), the profile's
+    config and the target image. Raises ``RangeNotFoundError`` for an unknown
+    range, ``RangeOperationError`` when a container isn't running, stops during
+    the check, or Docker can't be asked, and ``BaselineError`` when the manifest
+    itself is the problem. ``lifecycle`` is for tests; by default it's the Docker
+    Compose lifecycle.
     """
     if lifecycle is None:
         from ocmer.services.range_lifecycle import DockerComposeRangeLifecycle

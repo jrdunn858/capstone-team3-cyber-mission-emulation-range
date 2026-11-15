@@ -2,11 +2,13 @@
 
 Runs the story 1.6 baseline verification (task 1.6.3) against a range:
 read-only checks inside each running target — managed files against their
-baseline copies, declared processes, undeclared (stray) processes, and
-scenario artifact patterns — and reports the differences without changing
-anything. The baseline is the range's profile manifest
-(``config/<profile>/baseline/manifest.json``); ``--manifest`` points the
-check at any other manifest (developing a baseline, demos, tests).
+baseline copies, the copied profile config against ``config/<profile>/``,
+declared processes, undeclared (stray) processes, scenario artifact
+patterns, and anything else changed since the image — and reports the
+differences without changing anything. The baseline is the range's profile
+manifest (``config/<profile>/baseline/manifest.json``); ``--manifest``
+points the check at any other manifest (developing a baseline, demos,
+tests).
 
 Usage, from the ``backend/`` directory:
 
@@ -14,8 +16,9 @@ Usage, from the ``backend/`` directory:
     uv run python scripts/verify_baseline.py range-001 --manifest path/to/manifest.json
 
 Exit codes: 0 when the environment matches the baseline, 1 when it does
-not (so scripts can gate on it), and 1 with ``error: <message>`` when the
-check itself fails.
+not (so scripts can gate on it), and 2 with ``error: <message>`` when the
+check can't be made: the range is unknown or not running, a target stopped
+during the check, Docker can't be asked, or the manifest is invalid.
 
 The in-place cleanup (story 1.6, tasks 1.6.4+) is not implemented yet;
 until it is, clean a dirty environment with the 1.3 reset:
@@ -57,7 +60,7 @@ def main() -> int:
         result = verify_baseline(args.range_id, lifecycle=lifecycle, manifest_path=args.manifest)
     except (RangeError, BaselineError) as exc:
         print(f"error: {exc}", file=sys.stderr)
-        return 1
+        return 2
 
     print(json.dumps(result, indent=2))
     if result["status"] == "dirty":

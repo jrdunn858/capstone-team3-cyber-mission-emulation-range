@@ -143,11 +143,13 @@ uv run python scripts/verify_teardown.py range-001
 Check whether a running environment still matches its baseline (story
 1.6, task 1.6.3) — read-only checks inside each target (managed files
 against the profile's baseline copies in
-`config/<profile>/baseline/`, declared and stray processes, scenario
-artifact patterns); it reports the differences without changing
-anything, exits 0 when clean and 1 when not, and points at
-`reset_range.py` for cleaning up (in-place cleanup, tasks 1.6.4+, is
-not implemented yet) — with:
+`config/<profile>/baseline/`, the copied profile config against
+`config/<profile>/`, declared and stray processes, scenario artifact
+patterns, and anything else changed since the image); it reports the
+differences without changing anything, exits 0 when clean, 1 when not
+and 2 when the check can't be made, and points at `reset_range.py`
+for cleaning up (in-place cleanup, tasks 1.6.4+, is not implemented
+yet) — with:
 
 ```bash
 uv run python scripts/verify_baseline.py range-001
