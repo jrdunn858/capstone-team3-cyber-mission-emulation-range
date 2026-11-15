@@ -315,18 +315,21 @@ def test_cli_list_scenarios_command_shows_name_template_and_approval_status(caps
                 "scenario_name": "SSH Password Authentication Check",
                 "target_template": "linux-basic",
                 "approval_status": "approved",
+                "run_count": 2,
             },
             {
                 "scenario_id": "scn-02",
                 "scenario_name": "Draft Target Check",
                 "target_template": "linux-basic",
                 "approval_status": "pending_approval",
+                "run_count": 0,
             },
             {
                 "scenario_id": "scn-03",
                 "scenario_name": "Rejected Target Check",
                 "target_template": "linux-basic",
                 "approval_status": "rejected",
+                "run_count": 0,
             },
         ]
     )
@@ -337,18 +340,21 @@ def test_cli_list_scenarios_command_shows_name_template_and_approval_status(caps
             scenario_name="SSH Password Authentication Check",
             target_template="linux-basic",
             approval_status="approved",
+            run_count=2,
         ),
         ScenarioSummary(
             scenario_id="scn-02",
             scenario_name="Draft Target Check",
             target_template="linux-basic",
             approval_status="pending_approval",
+            run_count=0,
         ),
         ScenarioSummary(
             scenario_id="scn-03",
             scenario_name="Rejected Target Check",
             target_template="linux-basic",
             approval_status="rejected",
+            run_count=0,
         ),
     ]
 
@@ -361,18 +367,21 @@ def test_cli_list_scenarios_command_shows_name_template_and_approval_status(caps
                 "scenario_name": "SSH Password Authentication Check",
                 "target_template": "linux-basic",
                 "approval_status": "approved",
+                "run_count": 2,
             },
             {
                 "scenario_id": "scn-02",
                 "scenario_name": "Draft Target Check",
                 "target_template": "linux-basic",
                 "approval_status": "pending_approval",
+                "run_count": 0,
             },
             {
                 "scenario_id": "scn-03",
                 "scenario_name": "Rejected Target Check",
                 "target_template": "linux-basic",
                 "approval_status": "rejected",
+                "run_count": 0,
             },
         ],
         "count": 3,
@@ -448,6 +457,7 @@ def test_cli_run_scenario_creates_run_record_and_hands_test_plan_to_lifecycle(
         def __init__(self, approval_status="approved"):
             self.approval_status = approval_status
             self.created_runs = []
+            self.provisioning_settings = []
             self.finished_runs = []
 
         def execute(self, _sql, params=()):
@@ -493,10 +503,19 @@ def test_cli_run_scenario_creates_run_record_and_hands_test_plan_to_lifecycle(
 
     monkeypatch.setattr(runs_module, "create_run", fake_create_run)
     monkeypatch.setattr(runs_module, "load_scenario", lambda _conn, _key: scenario)
+    # 4.5.1 saves the resolved profile and replicas on the pending run before provisioning.
+    monkeypatch.setattr(
+        runs_module,
+        "record_provisioning_settings",
+        lambda conn, run_key, *, profile, replicas: conn.provisioning_settings.append((run_key, profile, replicas)),
+    )
     monkeypatch.setattr(
         runs_module,
         "finish_run",
-        lambda conn, run_key, status: conn.finished_runs.append((run_key, status)),
+        # 5.14.1: an error run is finished with the reason.
+        lambda conn, run_key, status, *, error_reason=None: conn.finished_runs.append(
+            (run_key, status, error_reason)
+        ),
     )
 
     # 1. Running an approved scenario creates a run record and hands the test plan to the lifecycle interface.
@@ -517,6 +536,7 @@ def test_cli_run_scenario_creates_run_record_and_hands_test_plan_to_lifecycle(
     assert len(out["test_cases"]) == len(scenario.test_cases)
     assert out["environment"]["status"] == "running"
     assert approved_conn.created_runs == [("plan-1", "run-20261107-120000-000001")]
+    assert approved_conn.provisioning_settings == [("run-20261107-120000-000001", "lab", 2)]
     assert lifecycle.calls == [
         ("create", "run-20261107-120000-000001", "lab", 2),
         ("start", "run-20261107-120000-000001"),
@@ -553,7 +573,9 @@ def test_cli_run_scenario_creates_run_record_and_hands_test_plan_to_lifecycle(
             lifecycle=FakeLifecycle(fail_on_create=True),  # type: ignore[arg-type]
             run_key="run-20261107-120000-000002",
         )
-    assert failing_conn.finished_runs == [("run-20261107-120000-000002", "error")]
+    assert failing_conn.finished_runs == [
+        ("run-20261107-120000-000002", "error", "The environment couldn't be created: docker daemon unavailable")
+    ]
 
     # 4. Invalid run key, unknown scenario, or unreachable database exits with code 1.
     assert run_scenario_script.main([scenario.scenario_id, "--run-key", "bad-key"], conn=approved_conn) == 1  # type: ignore[arg-type]

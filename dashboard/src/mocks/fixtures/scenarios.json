@@ -1,0 +1,44 @@
+[
+  {
+    "scenario_id": "scn-a",
+    "scenario_name": "Scenario A",
+    "target_template": "linux-basic",
+    "approval_status": "approved",
+    "run_count": 3
+  },
+  {
+    "scenario_id": "scn-b",
+    "scenario_name": "Scenario B",
+    "target_template": "linux-basic",
+    "approval_status": "approved",
+    "run_count": 2
+  },
+  {
+    "scenario_id": "scn-c",
+    "scenario_name": "Scenario C",
+    "target_template": "linux-hardened",
+    "approval_status": "approved",
+    "run_count": 1
+  },
+  {
+    "scenario_id": "scn-d",
+    "scenario_name": "Scenario D",
+    "target_template": "linux-basic",
+    "approval_status": "pending_approval",
+    "run_count": 0
+  },
+  {
+    "scenario_id": "scn-e",
+    "scenario_name": "Scenario E",
+    "target_template": "linux-basic",
+    "approval_status": "rejected",
+    "run_count": 0
+  },
+  {
+    "scenario_id": "scn-f",
+    "scenario_name": "Scenario F",
+    "target_template": "linux-basic",
+    "approval_status": "pending_approval",
+    "run_count": 0
+  }
+]

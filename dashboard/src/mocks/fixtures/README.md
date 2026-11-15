@@ -11,6 +11,8 @@ and the file layout mirrors the API paths so mock mode (5.1.4) can map a request
 | `runs/<run_id>/events.json` | `GET /api/runs/{run_id}/events` (oldest first) |
 | `ranges.json` | `GET /api/ranges` (flagged first, then by ID) |
 | `ranges/<range_id>.json` | `GET /api/ranges/{range_id}` |
+| `scenarios.json` | `GET /api/scenarios` (oldest first); `src/api/mock.ts` applies `?approval_status=` |
+| `scenarios/<scenario_id>.json` | `GET /api/scenarios/{scenario_id}` |
 | `scenarios/approval-counts.json` | `GET /api/scenarios/approval-counts` |
 | `ollama/status.json` | `GET /api/ollama/status` |
 
@@ -19,6 +21,18 @@ responses are built by the mock client, not stored here, and `run-0006`'s kill f
 `KILL_UNAVAILABLE_RUNS` in `src/api/mock.ts`). A range ID with no file also returns 404, except
 `run-0006`, whose details fail with 502 (see `UNREACHABLE_RANGES` in the same file). A successful
 kill removes the run's range until the page is reloaded.
+
+Run on an approved scenario (5.5.4) is answered by the mock client too. It adds a pending run in
+memory, `run-0007` first, which shows in the runs list and can be opened and killed. Nothing carries
+a mock run out, so it stays pending until the page is reloaded, which also removes it. `scn-c`'s run
+can't be started (see `RUN_UNAVAILABLE_SCENARIOS` in `src/api/mock.ts`), so its page shows the error
+message.
+
+Approve and Reject on a draft's review page (5.5.3) are answered by the mock client as well. The
+decision changes the scenario, its row on the Scenarios page and the System page's counts in memory,
+until the page is reloaded, so `scn-d` can be approved and then run, or rejected. Deciding on `scn-f`
+fails (see `DECISION_UNAVAILABLE_SCENARIOS` in `src/api/mock.ts`), so the review page shows the error
+message.
 
 All text values are placeholders ("Placeholder action 1", `event_a`, `setting_1`). Replace them
 with realistic scenario wording when it is available; keep the structure and edge cases.
@@ -30,7 +44,7 @@ with realistic scenario wording when it is available; keep the structure and edg
 | `run-0006` | pending | Not started; all 5 test cases `pending`; no events (5.3.7 "No events recorded"); measurements not recorded (5.3.6 "Not recorded"); kill button shown (5.4.2), but the kill fails with 502 as if Docker weren't running, and the run stays pending (5.4.3). |
 | `run-0005` | running | No end time; first test case passed, the rest `pending`; kill button shown (5.4.2). |
 | `run-0004` | killed | `killed_by`, `killed_at` and `kill_reason` set, shown in the kill record; results up to the kill, the rest `not_run` (5.4.3). |
-| `run-0003` | error | Environment could not be created; every test case `not_run`; no events. |
+| `run-0003` | error | Environment could not be created, with the reason in `error_reason` (5.14.1); never started, so no start time or duration; every test case `not_run`; no events. |
 | `run-0002` | failed | 5 test cases, 2 fail (5.3.5); cleanup failed with leftover resources (5.3.6); peak memory not recorded. Differs from `run-0001` only in `setting_1`, for run comparison (5.8). |
 | `run-0001` | passed | Every test case passed; all measurements recorded; cleanup verified. |
 
@@ -54,11 +68,26 @@ states of the whole page can't be shown from fixtures; check them with `npm run 
 `model_available` to false. "Not available" comes from an error, so check it with `npm run dev:api`
 while Ollama isn't running.
 
+## Scenarios and what each one covers
+
+| Scenario | Approval | Covers |
+|---|---|---|
+| `scn-a` | approved | A scenario a person saved, so nobody decided it; 3 runs; a description and 5 test cases, as in its runs. Run starts a new run and opens it (5.5.4). |
+| `scn-b` | approved | An AI draft someone approved, with who, when and a note; 2 runs; no vulnerability ID. Run works here too. |
+| `scn-c` | approved | The `linux-hardened` template; 1 run. Run fails with 503 as if the database were down, and no run is created (5.5.4). |
+| `scn-d` | pending_approval | An AI draft waiting for approval, so it offers Review; no runs. Approve and Reject work on its review page (5.5.3). |
+| `scn-e` | rejected | Rejected, with who, when and why; no environment settings; no runs. |
+| `scn-f` | pending_approval | A second AI draft waiting for approval; no runs. Approve and Reject fail with 503 as if the database were down, and nothing changes (5.5.3). |
+
+`scenarios/approval-counts.json` counts these six. Every status has a scenario, so the Scenarios
+page's empty states can't be shown from fixtures; check them with `npm run dev:api`.
+
 ## Changing the fixtures
 
 Keep them consistent with the contract: field names and enum values from
-`backend/src/ocmer/api/schemas/runs.py` and `ranges.py`, each `runs.json` and `ranges.json` entry
-matching its detail file, a range's `run_status` matching its run's `status`,
-`duration_seconds` equal to `ended_at` minus `started_at`, and no `pending` test cases on a
-finished run. A scenario names one target template (scenario schema, 2.1.1), so every run of
-the same `scenario_id` uses the same `target_template`.
+`backend/src/ocmer/api/schemas/runs.py`, `ranges.py` and `saved_scenarios.py`, each `runs.json`,
+`ranges.json` and `scenarios.json` entry matching its detail file, a range's `run_status` matching
+its run's `status`, `duration_seconds` equal to `ended_at` minus `started_at`, and no `pending` test
+cases on a finished run. A scenario names one target template (scenario schema, 2.1.1), so every run
+of the same `scenario_id` uses the same `target_template`, and a scenario's `run_count` is how many
+runs in `runs.json` have its `scenario_id`.

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // Scenario counts panel (task 5.11.3), on the System page: how many saved scenarios are approved,
-// waiting for approval and rejected.
+// waiting for approval and rejected. Each count opens the Scenarios page showing those scenarios
+// (5.5.6).
 //
 // Usage:
 //   <ScenarioCountsPanel :counts="approvalCounts" :loading="approvalCountsLoading"
@@ -8,8 +9,22 @@
 //
 // The counts load separately from the rest of the page (see stores/system.ts). The page loads them;
 // this component only shows them and reports Try again.
-import type { ApprovalCounts } from '@/api/types'
+import type { RouteLocationRaw } from 'vue-router'
+
+import type { ApprovalCounts, ApprovalStatus } from '@/api/types'
 import ErrorMessage from '@/components/ErrorMessage.vue'
+
+/** The Scenarios page, showing only the scenarios with this approval status. */
+function scenariosWith(status: ApprovalStatus): RouteLocationRaw {
+  return { name: 'scenarios', query: { approval_status: status } }
+}
+
+/** What a count's link does, for screen readers, e.g. "Show the 1 rejected scenario". */
+function linkLabel(count: number, status: ApprovalStatus): string {
+  const scenarios = count === 1 ? 'scenario' : 'scenarios'
+  if (status === 'pending_approval') return `Show the ${count} ${scenarios} waiting for approval`
+  return `Show the ${count} ${status} ${scenarios}`
+}
 
 defineProps<{
   /** The counts, or null before they load and after a failed load. */
@@ -38,15 +53,30 @@ const emit = defineEmits<{
     <dl v-else-if="counts" class="counts">
       <div>
         <dt>Approved</dt>
-        <dd>{{ counts.approved }}</dd>
+        <dd>
+          <RouterLink :to="scenariosWith('approved')" :aria-label="linkLabel(counts.approved, 'approved')">
+            {{ counts.approved }}
+          </RouterLink>
+        </dd>
       </div>
       <div>
         <dt>Waiting for approval</dt>
-        <dd>{{ counts.pending_approval }}</dd>
+        <dd>
+          <RouterLink
+            :to="scenariosWith('pending_approval')"
+            :aria-label="linkLabel(counts.pending_approval, 'pending_approval')"
+          >
+            {{ counts.pending_approval }}
+          </RouterLink>
+        </dd>
       </div>
       <div>
         <dt>Rejected</dt>
-        <dd>{{ counts.rejected }}</dd>
+        <dd>
+          <RouterLink :to="scenariosWith('rejected')" :aria-label="linkLabel(counts.rejected, 'rejected')">
+            {{ counts.rejected }}
+          </RouterLink>
+        </dd>
       </div>
     </dl>
 

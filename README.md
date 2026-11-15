@@ -250,8 +250,9 @@ docker exec ocmer-backend docker-entrypoint.sh python /repo/backend/scripts/seed
 Running it again replaces the sample runs (their IDs start with `run-demo-`) and leaves other runs
 alone. They have test case results, measurements, cleanup results and attacker events.
 The script also saves `scn-demo-draft`, a scenario waiting for approval as an AI draft would be.
-Approve or reject it at <http://127.0.0.1:8000/docs> with `POST /api/scenarios/{scenario_id}/approve`
-or `/reject`; running the script again puts it back to waiting.
+Approve or reject it in the dashboard: open it from the Scenarios page and select **Review**. Or use
+`POST /api/scenarios/{scenario_id}/approve` or `/reject` at <http://127.0.0.1:8000/docs>. Running the
+script again puts it back to waiting.
 In Git Bash, start the command with `MSYS_NO_PATHCONV=1`, or Git Bash turns `/repo/...` into a
 Windows path and the script isn't found.
 
@@ -263,6 +264,22 @@ switch on a real one, create and start an environment for the running sample run
 docker exec ocmer-backend docker-entrypoint.sh python /repo/backend/scripts/create_range.py run-demo-0005
 docker exec ocmer-backend docker-entrypoint.sh python /repo/backend/scripts/start_range.py run-demo-0005
 ```
+
+#### A real run
+
+To run a saved, approved scenario from start to finish, select **Run** on its page in the dashboard
+(`npm run dev:api`, then Scenarios), which opens the new run. Or from the command line, for example
+with one of the sample scenarios:
+
+```powershell
+docker exec ocmer-backend docker-entrypoint.sh python /repo/backend/scripts/run_scenario.py scn-demo-a --pipeline
+```
+
+The run pipeline (5.14.1) creates the run and its environment, starts the environment, finishes the
+run, removes the environment and records the cleanup check. The run shows in the dashboard
+meanwhile (its page has a Refresh button), and the command prints it when it's over. Nothing executes test cases yet (2.6.3), so
+for now every run ends as failed with its test cases not run. Without `--pipeline` the command
+stops once the environment is created, and leaves it there.
 
 #### Without the script
 

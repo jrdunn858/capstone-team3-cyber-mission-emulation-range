@@ -565,6 +565,204 @@
         }
       }
     },
+    "/api/scenarios": {
+      "get": {
+        "tags": [
+          "scenarios"
+        ],
+        "summary": "List saved scenarios",
+        "description": "Every saved scenario, oldest first, with its target template, approval status and number of runs (5.5.5).\n\nThe System page's counts open this list for one approval status (5.5.6).",
+        "operationId": "list_scenarios_endpoint_api_scenarios_get",
+        "parameters": [
+          {
+            "name": "approval_status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ApprovalStatus"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "List only the scenarios with this approval status.",
+              "title": "Approval Status"
+            },
+            "description": "List only the scenarios with this approval status."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Every saved scenario, oldest first.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ScenarioSummary"
+                  },
+                  "title": "Response List Scenarios Endpoint Api Scenarios Get"
+                },
+                "example": [
+                  {
+                    "scenario_id": "scn-ssh-password-auth-check",
+                    "scenario_name": "SSH password authentication configuration check",
+                    "target_template": "linux-basic",
+                    "approval_status": "approved",
+                    "run_count": 2
+                  },
+                  {
+                    "scenario_id": "scn-ai-draft-0001",
+                    "scenario_name": "Linux OS release check",
+                    "target_template": "linux-basic",
+                    "approval_status": "pending_approval",
+                    "run_count": 0
+                  }
+                ]
+              }
+            }
+          },
+          "503": {
+            "description": "The database can't be reached.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "The database is not reachable."
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "scenarios"
+        ],
+        "summary": "Save a scenario",
+        "description": "Save a scenario a person wrote, so it can be run (5.5.1).\n\nThe scenario is checked with the shared validator first, so an invalid one is never saved and\ngets a 422 listing each problem and its field. A scenario saved here is approved. AI-drafted\nscenarios are saved waiting for approval by the AI planner handoff (2.5.2) instead. This can't\nchange a saved scenario, and two scenarios can't share a scenario_name, so both get a 409.",
+        "operationId": "save_scenario_endpoint_api_scenarios_post",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "title": "Payload",
+                "$ref": "#/components/schemas/Scenario"
+              },
+              "examples": {
+                "scenario": {
+                  "value": {
+                    "scenario_format_version": "1.0",
+                    "scenario_id": "scn-ssh-password-auth-check",
+                    "scenario_name": "SSH password authentication configuration check",
+                    "target_template": "linux-basic",
+                    "vulnerability": {
+                      "id": "OCMER-SSH-001",
+                      "name": "SSH password authentication enabled",
+                      "version": "1.0"
+                    },
+                    "environment_config": {
+                      "os_version": "ubuntu-22.04",
+                      "ssh_password_auth": "yes"
+                    },
+                    "test_cases": [
+                      {
+                        "test_case_id": "tc-01",
+                        "action": "Read the SSH password-authentication setting from the target configuration.",
+                        "expected_outcome": "The setting is enabled."
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The scenario is saved and approved.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedScenario"
+                },
+                "example": {
+                  "scenario_id": "scn-ssh-password-auth-check",
+                  "scenario_name": "SSH password authentication configuration check",
+                  "approval_status": "approved"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A scenario with this scenario_id is already saved, or another scenario uses this scenario_name.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Scenario 'scn-ssh-password-auth-check' is already saved"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The scenario isn't valid, so nothing was saved. Each problem is listed with its field.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Scenario validation failed (2 error(s)): target_template: Field required; test_cases[0].action: String should have at least 1 character",
+                  "errors": [
+                    {
+                      "path": "target_template",
+                      "message": "Field required",
+                      "type": "missing"
+                    },
+                    {
+                      "path": "test_cases[0].action",
+                      "message": "String should have at least 1 character",
+                      "type": "string_too_short"
+                    }
+                  ]
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ScenarioInvalid"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The database can't be reached.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "The database is not reachable."
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/scenarios/approval-counts": {
       "get": {
         "tags": [
@@ -656,121 +854,6 @@
                       "type": "string_too_short"
                     }
                   ]
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/scenarios": {
-      "post": {
-        "tags": [
-          "scenarios"
-        ],
-        "summary": "Save a scenario",
-        "description": "Save a scenario a person wrote, so it can be run (5.5.1).\n\nThe scenario is checked with the shared validator first, so an invalid one is never saved and\ngets a 422 listing each problem and its field. A scenario saved here is approved. AI-drafted\nscenarios are saved waiting for approval by the AI planner handoff (2.5.2) instead. This can't\nchange a saved scenario, and two scenarios can't share a scenario_name, so both get a 409.",
-        "operationId": "save_scenario_endpoint_api_scenarios_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/Scenario",
-                "title": "Payload"
-              },
-              "examples": {
-                "scenario": {
-                  "value": {
-                    "scenario_format_version": "1.0",
-                    "scenario_id": "scn-ssh-password-auth-check",
-                    "scenario_name": "SSH password authentication configuration check",
-                    "target_template": "linux-basic",
-                    "vulnerability": {
-                      "id": "OCMER-SSH-001",
-                      "name": "SSH password authentication enabled",
-                      "version": "1.0"
-                    },
-                    "environment_config": {
-                      "os_version": "ubuntu-22.04",
-                      "ssh_password_auth": "yes"
-                    },
-                    "test_cases": [
-                      {
-                        "test_case_id": "tc-01",
-                        "action": "Read the SSH password-authentication setting from the target configuration.",
-                        "expected_outcome": "The setting is enabled."
-                      }
-                    ]
-                  }
-                }
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "201": {
-            "description": "The scenario is saved and approved.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SavedScenario"
-                },
-                "example": {
-                  "scenario_id": "scn-ssh-password-auth-check",
-                  "scenario_name": "SSH password authentication configuration check",
-                  "approval_status": "approved"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "A scenario with this scenario_id is already saved, or another scenario uses this scenario_name.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                },
-                "example": {
-                  "detail": "Scenario 'scn-ssh-password-auth-check' is already saved"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The scenario isn't valid, so nothing was saved. Each problem is listed with its field.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ScenarioInvalid"
-                },
-                "example": {
-                  "detail": "Scenario validation failed (2 error(s)): target_template: Field required; test_cases[0].action: String should have at least 1 character",
-                  "errors": [
-                    {
-                      "path": "target_template",
-                      "message": "Field required",
-                      "type": "missing"
-                    },
-                    {
-                      "path": "test_cases[0].action",
-                      "message": "String should have at least 1 character",
-                      "type": "string_too_short"
-                    }
-                  ]
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "The database can't be reached.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                },
-                "example": {
-                  "detail": "The database is not reachable."
                 }
               }
             }
@@ -966,6 +1049,265 @@
               "application/json": {
                 "example": {
                   "detail": "Scenario scn-ai-draft-0001 is approved; only a scenario waiting for approval can be rejected"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The database can't be reached.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "The database is not reachable."
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scenarios/{scenario_id}": {
+      "get": {
+        "tags": [
+          "scenarios"
+        ],
+        "summary": "Get a saved scenario and its approval decision",
+        "description": "A saved scenario's environment settings, test cases and approval decision (5.5.5).\n\nThe scenario is looked up by its scenario_id, never by its name.",
+        "operationId": "get_scenario_api_scenarios__scenario_id__get",
+        "parameters": [
+          {
+            "name": "scenario_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Scenario Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The scenario as saved, and its approval decision.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedScenarioDetail"
+                },
+                "example": {
+                  "scenario": {
+                    "scenario_format_version": "1.0",
+                    "scenario_id": "scn-ssh-password-auth-check",
+                    "scenario_name": "SSH password authentication configuration check",
+                    "target_template": "linux-basic",
+                    "vulnerability": {
+                      "id": "OCMER-SSH-001",
+                      "name": "SSH password authentication enabled",
+                      "version": "1.0"
+                    },
+                    "environment_config": {
+                      "os_version": "ubuntu-22.04",
+                      "ssh_password_auth": "yes"
+                    },
+                    "test_cases": [
+                      {
+                        "test_case_id": "tc-01",
+                        "action": "Read the SSH password-authentication setting from the target configuration.",
+                        "expected_outcome": "The setting is enabled."
+                      }
+                    ]
+                  },
+                  "approval": {
+                    "scenario_id": "scn-ssh-password-auth-check",
+                    "approval_status": "approved"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No saved scenario has this ID.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Scenario scn-unknown not found"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The database can't be reached.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "The database is not reachable."
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "scenarios"
+        ],
+        "summary": "Delete a saved scenario that has never been run",
+        "description": "Delete a saved scenario that has never been run, whatever its approval status (5.5.5).\n\nA rejected draft's scenario_id can then be saved again. A scenario with runs can't be deleted\n(409), so every run keeps the scenario it ran.",
+        "operationId": "delete_scenario_endpoint_api_scenarios__scenario_id__delete",
+        "parameters": [
+          {
+            "name": "scenario_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Scenario Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The scenario, its test cases and its configuration are deleted."
+          },
+          "404": {
+            "description": "No saved scenario has this ID.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Scenario scn-unknown not found"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The scenario has runs, so nothing was deleted.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Scenario scn-ssh-password-auth-check has 2 runs, so it can't be deleted"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The database can't be reached.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "The database is not reachable."
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scenarios/{scenario_id}/runs": {
+      "post": {
+        "tags": [
+          "scenarios"
+        ],
+        "summary": "Run an approved scenario",
+        "description": "Start a run of an approved scenario and answer with the new run, which is pending (5.5.4).\n\nThe run pipeline (5.14.1) carries the run out in the background: it creates and starts the run's\nenvironment, finishes the run and removes the environment. The answer doesn't wait for any of\nthat, so read the run (GET /api/runs/{run_id}) to follow it. If the environment can't be created\nor started, the run ends as error and says why.\n\nThe scenario is looked up by its scenario_id, never by its name. One that is waiting for approval\nor rejected can't be run (409), and nothing is created.",
+        "operationId": "run_scenario_endpoint_api_scenarios__scenario_id__runs_post",
+        "parameters": [
+          {
+            "name": "scenario_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Scenario Id"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "The run is created and is being carried out.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunSummary"
+                },
+                "example": {
+                  "run_id": "run-20261005-141530-123456",
+                  "scenario_id": "scn-ssh-weak-creds",
+                  "scenario_name": "SSH weak credentials",
+                  "target_template": "linux-basic",
+                  "status": "pending"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No saved scenario has this ID.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Scenario scn-unknown not found"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The scenario is waiting for approval or rejected, or its settings can't be used, so no run was created.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Scenario scn-ai-draft-0001 is waiting for approval; only approved scenarios can be run"
                 },
                 "schema": {
                   "$ref": "#/components/schemas/ErrorResponse"
@@ -1734,6 +2076,18 @@
             ],
             "title": "Kill Reason"
           },
+          "error_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Reason",
+            "description": "Why the run ended as error, for example that its environment couldn't be started. Null for every other status, and for an error run that recorded no reason."
+          },
           "test_cases": {
             "items": {
               "$ref": "#/components/schemas/TestCaseResult"
@@ -1761,6 +2115,7 @@
           "killed_by",
           "killed_at",
           "kill_reason",
+          "error_reason",
           "test_cases"
         ],
         "title": "RunDetail",
@@ -1879,6 +2234,25 @@
         "title": "SavedScenario",
         "description": "The scenario that was just saved."
       },
+      "SavedScenarioDetail": {
+        "properties": {
+          "scenario": {
+            "$ref": "#/components/schemas/Scenario",
+            "description": "The scenario as saved, in the shape POST /api/scenarios takes."
+          },
+          "approval": {
+            "$ref": "#/components/schemas/PlanDecision",
+            "description": "Its approval status and decision, as approve and reject return them."
+          }
+        },
+        "type": "object",
+        "required": [
+          "scenario",
+          "approval"
+        ],
+        "title": "SavedScenarioDetail",
+        "description": "A saved scenario's contents and its approval decision (5.5.5)."
+      },
       "Scenario": {
         "properties": {
           "scenario_format_version": {
@@ -1977,6 +2351,42 @@
         ],
         "title": "ScenarioInvalid",
         "description": "Body of the 422 for a scenario that isn't valid. Nothing was saved."
+      },
+      "ScenarioSummary": {
+        "properties": {
+          "scenario_id": {
+            "type": "string",
+            "title": "Scenario Id"
+          },
+          "scenario_name": {
+            "type": "string",
+            "title": "Scenario Name"
+          },
+          "target_template": {
+            "type": "string",
+            "title": "Target Template",
+            "description": "Target template from the Epic 1 catalog, e.g. linux-basic."
+          },
+          "approval_status": {
+            "$ref": "#/components/schemas/ApprovalStatus"
+          },
+          "run_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Run Count",
+            "description": "How many runs it has had. Only a scenario with none can be deleted."
+          }
+        },
+        "type": "object",
+        "required": [
+          "scenario_id",
+          "scenario_name",
+          "target_template",
+          "approval_status",
+          "run_count"
+        ],
+        "title": "ScenarioSummary",
+        "description": "One saved scenario as shown when listing scenarios (2.3.2, and GET /api/scenarios in 5.5.5)."
       },
       "TestCase": {
         "properties": {

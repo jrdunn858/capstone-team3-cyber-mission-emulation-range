@@ -75,7 +75,7 @@ def clean_up_leftovers(run_id: str, leftovers: dict, lifecycle) -> Cleanup:
     what remains. The run was already stopped, so this is a failed cleanup, never a
     TeardownUnavailable.
     """
-    if not _named(leftovers):
+    if not named_leftovers(leftovers):
         return Cleanup("verified")
 
     try:
@@ -95,15 +95,29 @@ def _what_remains(run_id: str, leftovers: dict, lifecycle) -> Cleanup:
         leftovers = lifecycle.kill(run_id)["leftovers"]
     except RangeError:
         pass
-    left = _named(leftovers)
+    return cleanup_result(leftovers)
+
+
+def cleanup_result(leftovers: dict) -> Cleanup:
+    """The cleanup a leftover report amounts to: verified when it names nothing, otherwise failed,
+    listing what is still there. The run pipeline's teardown (5.14.1) records its check this way too.
+    """
+    left = named_leftovers(leftovers)
     if not left:
         return Cleanup("verified")
     return Cleanup("failed", f"Still present after teardown: {', '.join(left)}.")
 
 
-def _named(leftovers: dict) -> list[str]:
-    """The resources a leftover report names, the way a run's cleanup error lists them."""
-    left = [f"container {name}" for name in leftovers["leftover_containers"]]
+def named_leftovers(leftovers: dict) -> list[str]:
+    """The resources a leftover report names, the way a run's cleanup error lists them.
+
+    Takes either of the lifecycle's reports: the kill's leftovers, which give each container's name,
+    or verify_teardown's, which give its name and state.
+    """
+    left = [
+        f"container {container if isinstance(container, str) else container['name']}"
+        for container in leftovers["leftover_containers"]
+    ]
     if leftovers["leftover_network"]:
         left.append(f"network {leftovers['leftover_network']}")
     return left

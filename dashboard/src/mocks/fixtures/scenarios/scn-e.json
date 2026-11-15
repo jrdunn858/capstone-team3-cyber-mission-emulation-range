@@ -1,0 +1,29 @@
+{
+  "scenario": {
+    "scenario_format_version": "1.0",
+    "scenario_id": "scn-e",
+    "scenario_name": "Scenario E",
+    "description": null,
+    "target_template": "linux-basic",
+    "vulnerability": {
+      "id": null,
+      "name": "Placeholder vulnerability E",
+      "version": "1.0"
+    },
+    "environment_config": {},
+    "test_cases": [
+      {
+        "test_case_id": "tc-01",
+        "action": "Placeholder action 1",
+        "expected_outcome": "Placeholder expected outcome 1"
+      }
+    ]
+  },
+  "approval": {
+    "scenario_id": "scn-e",
+    "approval_status": "rejected",
+    "decided_by": "operator",
+    "decided_at": "2026-10-05T16:00:00Z",
+    "reason": "Placeholder rejection reason"
+  }
+}

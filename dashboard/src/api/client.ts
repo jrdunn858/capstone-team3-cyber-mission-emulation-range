@@ -16,14 +16,20 @@
 
 import type {
   ApprovalCounts,
+  ApprovalStatus,
+  ApproveRequest,
   AttackerEvent,
   KillRequest,
   KillResponse,
   OllamaStatus,
+  PlanDecision,
   RangeDetail,
   RangeSummary,
+  RejectRequest,
   RunDetail,
   RunSummary,
+  SavedScenarioDetail,
+  ScenarioSummary,
 } from './types'
 
 /**
@@ -152,6 +158,72 @@ export function getRange(rangeId: string): Promise<RangeDetail> {
  */
 export function getApprovalCounts(): Promise<ApprovalCounts> {
   return request('GET', '/api/scenarios/approval-counts')
+}
+
+/**
+ * Get every saved scenario, oldest first, with its target template, approval status and number of
+ * runs (GET /api/scenarios). Given an approval status, only the scenarios with that status.
+ *
+ * Used by the scenarios store's fetchScenarios action (task 5.5.6) for the Scenarios page. Resolves
+ * with an empty array when there are none.
+ */
+export function listScenarios(approvalStatus?: ApprovalStatus): Promise<ScenarioSummary[]> {
+  const query = approvalStatus ? `?approval_status=${encodeURIComponent(approvalStatus)}` : ''
+  return request('GET', `/api/scenarios${query}`)
+}
+
+/**
+ * Get one saved scenario: its settings and test cases as saved, and its approval decision
+ * (GET /api/scenarios/{scenarioId}).
+ *
+ * Used by the scenario detail store's fetchScenario action (task 5.5.6) when a scenario's page
+ * opens. Rejects with ApiError status 404 when no saved scenario has this ID.
+ */
+export function getScenario(scenarioId: string): Promise<SavedScenarioDetail> {
+  return request('GET', `/api/scenarios/${encodeURIComponent(scenarioId)}`)
+}
+
+/**
+ * Start a run of an approved saved scenario (POST /api/scenarios/{scenarioId}/runs) and get the
+ * new run, which is pending.
+ *
+ * Used by the scenario detail store's startRun action when the operator selects Run on a
+ * scenario's page (task 5.5.4). The backend carries the run out in the background, so open the
+ * run's page (getRun) to follow it. Rejects with ApiError status 404 when no saved scenario has
+ * this ID, and 409 when the scenario is waiting for approval or rejected, or its settings can't be
+ * used for a run.
+ */
+export function startRun(scenarioId: string): Promise<RunSummary> {
+  return request('POST', `/api/scenarios/${encodeURIComponent(scenarioId)}/runs`)
+}
+
+/**
+ * Approve a saved scenario that is waiting for approval, so it can be run
+ * (POST /api/scenarios/{scenarioId}/approve). The backend records who approved it and when, with an
+ * optional note, and logs it.
+ *
+ * Used by the scenario detail store when the operator selects Approve on the scenario's review page
+ * (task 5.5.3). Resolves with the decision as recorded: if the scenario was already approved, that is
+ * the first approval, unchanged. Rejects with ApiError status 404 when no saved scenario has this ID,
+ * 409 when it was rejected, and 422 when the name or note is empty or too long.
+ */
+export function approveScenario(scenarioId: string, body: ApproveRequest = {}): Promise<PlanDecision> {
+  return request('POST', `/api/scenarios/${encodeURIComponent(scenarioId)}/approve`, body)
+}
+
+/**
+ * Reject a saved scenario that is waiting for approval, so it can never be run
+ * (POST /api/scenarios/{scenarioId}/reject). The backend records who rejected it, when and why, and
+ * logs it.
+ *
+ * Used by the scenario detail store when the operator confirms Reject on the scenario's review page
+ * (task 5.5.3). Resolves with the decision as recorded: if the scenario was already rejected, that is
+ * the first rejection, unchanged. Rejects with ApiError status 404 when no saved scenario has this ID,
+ * 409 when it was approved, and 422 when the reason is missing, or the reason or name is empty or too
+ * long.
+ */
+export function rejectScenario(scenarioId: string, body: RejectRequest): Promise<PlanDecision> {
+  return request('POST', `/api/scenarios/${encodeURIComponent(scenarioId)}/reject`, body)
 }
 
 /**

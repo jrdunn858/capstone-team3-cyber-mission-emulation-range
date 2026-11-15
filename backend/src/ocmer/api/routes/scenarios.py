@@ -1,4 +1,4 @@
-"""Scenario endpoints (tickets 2.2.1, 5.5.1 and 5.11.3).
+"""Scenario endpoints (tickets 2.2.1, 5.5.1, 5.5.4, 5.5.5 and 5.11.3).
 
 Exposes the shared scenario validator (``ocmer.services.scenario_validation``)
 to the API (Epic 5) and AI planner (Epic 3) so scenarios and candidate
@@ -6,31 +6,58 @@ scenarios are checked against the shared schema before a run can start.
 
 Saving a scenario and approving or rejecting its plan (5.5.1) use the same
 validator. An invalid scenario gets a 422 that lists each problem and its field
-(ScenarioInvalid; the handler is in ocmer.api.app). The System page counts saved
-scenarios by approval status (5.11.3).
+(ScenarioInvalid; the handler is in ocmer.api.app). Saved scenarios can be listed,
+read and, until they're run, deleted (5.5.5). An approved one can be run (5.5.4):
+its run is created here and carried out in the background by the run pipeline
+(ocmer.services.run_pipeline). The System page counts saved scenarios by approval
+status (5.11.3).
 """
 
 import logging
+import threading
+from collections.abc import Callable
 from datetime import UTC
 from typing import Annotated, Any
 
 import psycopg
-from fastapi import APIRouter, Body, Depends, HTTPException, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response, status
 
-from ocmer.api.deps import get_conn
+from ocmer.api.deps import get_conn, get_start_pipeline
 from ocmer.api.schemas import run_examples, scenario_examples
 from ocmer.api.schemas.common import ErrorResponse, example_response
+from ocmer.api.schemas.runs import RunSummary
 from ocmer.api.schemas.saved_scenarios import (
     ApprovalCounts,
+    ApprovalStatus,
     ApproveRequest,
     PlanDecision,
     RejectRequest,
     SavedScenario,
+    SavedScenarioDetail,
     ScenarioInvalid,
+    ScenarioSummary,
 )
 from ocmer.api.schemas.scenarios import Scenario
-from ocmer.db.approvals import PlanAlreadyDecided, PlanNotFound, count_plans_by_approval, decide_plan
-from ocmer.db.scenarios import ScenarioAlreadyExists, UnknownTargetTemplate, save_scenario
+from ocmer.db import approvals
+from ocmer.db.approvals import PlanAlreadyDecided, PlanNotFound, count_plans_by_approval, decide_plan, get_plan_decision
+from ocmer.db.run_queries import get_run_detail
+from ocmer.db.runs import (
+    InvalidRunTransition,
+    PlanNotApproved,
+    TestPlan,
+    build_test_plan,
+    describe_failure,
+    finish_run,
+)
+from ocmer.db.scenarios import (
+    ScenarioAlreadyExists,
+    ScenarioHasRuns,
+    UnknownTargetTemplate,
+    delete_scenario,
+    list_saved_scenarios,
+    load_scenario,
+    save_scenario,
+)
 from ocmer.services.scenario_validation import (
     ScenarioValidationError,
     ValidationIssue,
@@ -66,7 +93,40 @@ def _invalid(path: str, message: str, error_type: str) -> ScenarioValidationErro
     return ScenarioValidationError(f"Scenario validation failed (1 error(s)): {path}: {message}", errors=[issue])
 
 
-# Keep this above any future GET /{scenario_id}, or this path would be read as a scenario ID.
+def _as_plan_decision(result: approvals.PlanDecision) -> PlanDecision:
+    """A plan's decision as the API answers it, with its time in UTC."""
+    return PlanDecision(
+        scenario_id=result.scenario_id,
+        approval_status=result.approval_status,
+        decided_by=result.decided_by,
+        decided_at=result.decided_at.astimezone(UTC) if result.decided_at is not None else None,
+        reason=result.reason,
+    )
+
+
+@router.get(
+    "",
+    response_model=list[ScenarioSummary],
+    summary="List saved scenarios",
+    responses={
+        200: example_response("Every saved scenario, oldest first.", scenario_examples.SCENARIO_LIST),
+        503: DATABASE_UNAVAILABLE,
+    },
+)
+def list_scenarios_endpoint(
+    conn: Annotated[psycopg.Connection, Depends(get_conn)],
+    approval_status: Annotated[
+        ApprovalStatus | None, Query(description="List only the scenarios with this approval status.")
+    ] = None,
+) -> list[ScenarioSummary]:
+    """Every saved scenario, oldest first, with its target template, approval status and number of runs (5.5.5).
+
+    The System page's counts open this list for one approval status (5.5.6).
+    """
+    return list_saved_scenarios(conn, approval_status.value if approval_status else None)
+
+
+# Keep this above GET /{scenario_id}, or this path would be read as a scenario ID.
 @router.get(
     "/approval-counts",
     response_model=ApprovalCounts,
@@ -154,13 +214,7 @@ def _decide(conn: psycopg.Connection, scenario_id: str, decision: str, request: 
         raise HTTPException(status.HTTP_409_CONFLICT, detail=str(error)) from None
     if result.decided:
         logger.info("Scenario %s %s by %s (%s)", scenario_id, decision, result.decided_by, result.reason or "no note")
-    return PlanDecision(
-        scenario_id=scenario_id,
-        approval_status=result.approval_status,
-        decided_by=result.decided_by,
-        decided_at=result.decided_at.astimezone(UTC) if result.decided_at is not None else None,
-        reason=result.reason,
-    )
+    return _as_plan_decision(result)
 
 
 @router.post(
@@ -211,3 +265,145 @@ def reject_scenario(
     rejection. An approved scenario can't be rejected (409).
     """
     return _decide(conn, scenario_id, "rejected", request)
+
+
+@router.get(
+    "/{scenario_id}",
+    response_model=SavedScenarioDetail,
+    summary="Get a saved scenario and its approval decision",
+    responses={
+        200: example_response("The scenario as saved, and its approval decision.", scenario_examples.SCENARIO_DETAIL),
+        404: SCENARIO_NOT_FOUND,
+        503: DATABASE_UNAVAILABLE,
+    },
+)
+def get_scenario(scenario_id: str, conn: Annotated[psycopg.Connection, Depends(get_conn)]) -> SavedScenarioDetail:
+    """A saved scenario's environment settings, test cases and approval decision (5.5.5).
+
+    The scenario is looked up by its scenario_id, never by its name.
+    """
+    decision = get_plan_decision(conn, scenario_id)
+    try:
+        # load_scenario also matches a name, but an exact ID always comes first, so once the ID is
+        # known to exist it returns that scenario. The ID check after it covers a delete in between.
+        scenario = load_scenario(conn, scenario_id) if decision is not None else None
+    except ScenarioValidationError as error:
+        # A saved scenario that no longer passes the check is the server's problem, not the request's,
+        # so it gets a 500 rather than the 422 an invalid submitted scenario gets.
+        logger.error("Saved scenario %s no longer passes the scenario check: %s", scenario_id, error)
+        raise HTTPException(
+            status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Saved scenario {scenario_id} no longer passes the scenario check"
+        ) from None
+    if scenario is None or scenario.scenario_id != scenario_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=f"Scenario {scenario_id} not found")
+    return SavedScenarioDetail(scenario=scenario, approval=_as_plan_decision(decision))
+
+
+@router.delete(
+    "/{scenario_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete a saved scenario that has never been run",
+    responses={
+        204: {"description": "The scenario, its test cases and its configuration are deleted."},
+        404: SCENARIO_NOT_FOUND,
+        409: example_response(
+            "The scenario has runs, so nothing was deleted.", scenario_examples.SCENARIO_HAS_RUNS, ErrorResponse
+        ),
+        503: DATABASE_UNAVAILABLE,
+    },
+)
+def delete_scenario_endpoint(scenario_id: str, conn: Annotated[psycopg.Connection, Depends(get_conn)]) -> Response:
+    """Delete a saved scenario that has never been run, whatever its approval status (5.5.5).
+
+    A rejected draft's scenario_id can then be saved again. A scenario with runs can't be deleted
+    (409), so every run keeps the scenario it ran.
+    """
+    try:
+        delete_scenario(conn, scenario_id)
+    except PlanNotFound as error:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(error)) from None
+    except ScenarioHasRuns as error:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=str(error)) from None
+    logger.info("Scenario %s deleted", scenario_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+def _new_run(conn: psycopg.Connection, scenario_id: str) -> TestPlan:
+    """Create a pending run for an approved scenario, or answer why it can't be run."""
+    # build_test_plan also matches a scenario's name, so the ID is checked first.
+    if get_plan_decision(conn, scenario_id) is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=f"Scenario {scenario_id} not found")
+    try:
+        return build_test_plan(conn, scenario_id)
+    except PlanNotFound as error:  # deleted since the check above
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(error)) from None
+    except PlanNotApproved as error:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=str(error)) from None
+    except ScenarioValidationError as error:
+        # As for a read (5.5.5): a saved scenario that no longer passes the check is the server's
+        # problem, so it gets a 500, and it isn't logged as a rejected submission.
+        logger.error("Saved scenario %s no longer passes the scenario check: %s", scenario_id, error)
+        raise HTTPException(
+            status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Saved scenario {scenario_id} no longer passes the scenario check"
+        ) from None
+    except ValueError as error:
+        # The scenario's own settings can't be used, for example a replicas value that isn't a number.
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, detail=f"Scenario {scenario_id} can't be run with its settings: {error}"
+        ) from None
+
+
+@router.post(
+    "/{scenario_id}/runs",
+    response_model=RunSummary,
+    status_code=status.HTTP_201_CREATED,
+    summary="Run an approved scenario",
+    responses={
+        201: example_response("The run is created and is being carried out.", run_examples.RUN_SUMMARY_PENDING),
+        404: SCENARIO_NOT_FOUND,
+        409: example_response(
+            "The scenario is waiting for approval or rejected, or its settings can't be used, so no run was created.",
+            scenario_examples.SCENARIO_NOT_APPROVED,
+            ErrorResponse,
+        ),
+        503: DATABASE_UNAVAILABLE,
+    },
+)
+def run_scenario_endpoint(
+    scenario_id: str,
+    conn: Annotated[psycopg.Connection, Depends(get_conn)],
+    start: Annotated[Callable[[TestPlan], threading.Thread], Depends(get_start_pipeline)],
+) -> RunSummary:
+    """Start a run of an approved scenario and answer with the new run, which is pending (5.5.4).
+
+    The run pipeline (5.14.1) carries the run out in the background: it creates and starts the run's
+    environment, finishes the run and removes the environment. The answer doesn't wait for any of
+    that, so read the run (GET /api/runs/{run_id}) to follow it. If the environment can't be created
+    or started, the run ends as error and says why.
+
+    The scenario is looked up by its scenario_id, never by its name. One that is waiting for approval
+    or rejected can't be run (409), and nothing is created.
+    """
+    # One transaction, and the first thing this request does with its connection, so the run is
+    # saved when the block ends. The pipeline looks for the run on a connection of its own.
+    with conn.transaction():
+        test_plan = _new_run(conn, scenario_id)
+        run = get_run_detail(conn, test_plan.run_key)
+
+    try:
+        start(test_plan)
+    except Exception as error:
+        # Nothing will carry the run out now, so it mustn't be left pending.
+        logger.exception("Run %s of scenario %s couldn't be started", test_plan.run_key, scenario_id)
+        try:
+            finish_run(
+                conn, test_plan.run_key, "error", error_reason=describe_failure("The run couldn't be started", error)
+            )
+        except InvalidRunTransition:
+            pass  # an operator has already killed it
+        raise HTTPException(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Run {test_plan.run_key} couldn't be started, so it was ended as error",
+        ) from None
+    logger.info("Run %s started for scenario %s", test_plan.run_key, scenario_id)
+    return run

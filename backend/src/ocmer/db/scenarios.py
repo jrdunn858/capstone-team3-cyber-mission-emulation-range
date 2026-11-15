@@ -1,4 +1,4 @@
-"""Save a scenario file into the database and read it back (2.3.2, 2.4.2, 2.4.3, 2.4.5).
+"""Save a scenario file into the database, read it back, list and delete it (2.3.2, 2.4.2, 2.4.3, 2.4.5, 5.5.5).
 
 A scenario file maps onto the spec's tables like this:
   scenario            -> one row in test_plans (scenario_id is saved as scenario_key)
@@ -10,7 +10,8 @@ A scenario file maps onto the spec's tables like this:
 The plan's approval_status says whether it can be run (ocmer.db.approvals, 5.5.1). Saving with
 update_existing=True replaces a saved scenario's contents in place, so its run history stays
 linked to the same plan (2.4.3). Changed contents haven't been reviewed, so an update never leaves
-a plan more approved than it was.
+a plan more approved than it was. Only a scenario that has never been run can be deleted, so a
+run's record always keeps the scenario it ran (5.5.5).
 """
 
 import json
@@ -23,7 +24,7 @@ from psycopg.rows import dict_row
 
 from ocmer.api.schemas.saved_scenarios import ScenarioSummary
 from ocmer.api.schemas.scenarios import Scenario
-from ocmer.db.approvals import PlanAlreadyDecided
+from ocmer.db.approvals import PlanAlreadyDecided, PlanNotFound
 from ocmer.services.scenario_validation import UnknownTargetTemplate, validate_scenario
 
 
@@ -31,16 +32,29 @@ class ScenarioAlreadyExists(ValueError):
     """A test plan with this scenario_id or scenario_name is already saved."""
 
 
+class ScenarioHasRuns(ValueError):
+    """The scenario has been run, so it can't be deleted: its runs' records point at it."""
+
+    def __init__(self, scenario_id: str, run_count: int) -> None:
+        self.scenario_id = scenario_id
+        self.run_count = run_count
+        runs = "1 run" if run_count == 1 else f"{run_count} runs"
+        super().__init__(f"Scenario {scenario_id} has {runs}, so it can't be deleted")
+
+
 # A scenario is saved ready to run, or waiting for a person to approve it. Only
 # ocmer.db.approvals.decide_plan rejects one, since a rejection records who and why.
 SAVED_APPROVAL_STATUSES = frozenset({"approved", "pending_approval"})
 
+# A null approval_status lists every scenario; otherwise only those with that status (5.5.5).
 _LIST_SCENARIOS = """
 SELECT p.scenario_key AS scenario_id, p.title AS scenario_name,
-       t.template_key AS target_template, p.approval_status
+       t.template_key AS target_template, p.approval_status,
+       (SELECT count(*) FROM ocmer.scenario_executions e WHERE e.plan_id = p.plan_id) AS run_count
 FROM ocmer.test_plans p
 JOIN ocmer.environment_configurations c ON c.config_id = p.config_id
 JOIN ocmer.target_templates t ON t.template_id = c.template_id
+WHERE %(approval_status)s::text IS NULL OR p.approval_status = %(approval_status)s
 ORDER BY p.created_at ASC, p.scenario_key ASC
 """
 
@@ -311,9 +325,50 @@ def list_scenarios(conn: psycopg.Connection) -> list[Scenario]:
     return scenarios
 
 
-def list_saved_scenarios(conn: psycopg.Connection) -> list[ScenarioSummary]:
-    """Return a summary of every saved scenario, oldest first (2.3.2)."""
+def list_saved_scenarios(conn: psycopg.Connection, approval_status: str | None = None) -> list[ScenarioSummary]:
+    """Return a summary of every saved scenario, oldest first, with how many runs each has had (2.3.2, 5.5.5).
+
+    Pass an approval_status (pending_approval, approved or rejected) to list only those scenarios.
+    """
     with conn.cursor(row_factory=dict_row) as cursor:
-        return [ScenarioSummary.model_validate(row) for row in cursor.execute(_LIST_SCENARIOS)]
+        rows = cursor.execute(_LIST_SCENARIOS, {"approval_status": approval_status})
+        return [ScenarioSummary.model_validate(row) for row in rows]
+
+
+def delete_scenario(conn: psycopg.Connection, scenario_id: str) -> None:
+    """Delete a saved scenario that has never been run, with its test cases and configuration (5.5.5).
+
+    Whatever its approval status, so a rejected draft's scenario_id can be saved again. Looks the
+    scenario up by its scenario_id only. Raises PlanNotFound for an unknown ID, and ScenarioHasRuns if
+    it has runs, in which case nothing is deleted. Everything happens in one transaction.
+
+    save_scenario gives every scenario its own test cases and configuration, so deleting them never
+    touches another scenario. The configuration is kept anyway if another plan uses it, since
+    deleting it would delete that plan too.
+    """
+    with conn.transaction():
+        # Locked so a save, a decision or a new run can't change the plan until it's gone.
+        row = conn.execute(
+            "SELECT plan_id, config_id FROM ocmer.test_plans WHERE scenario_key = %s FOR UPDATE",
+            (scenario_id,),
+        ).fetchone()
+        if row is None:
+            raise PlanNotFound(f"Scenario {scenario_id} not found")
+        plan_id, config_id = row
+        (run_count,) = conn.execute(
+            "SELECT count(*) FROM ocmer.scenario_executions WHERE plan_id = %s", (plan_id,)
+        ).fetchone()
+        if run_count:
+            raise ScenarioHasRuns(scenario_id, run_count)
+        _remove_plan_test_cases(conn, plan_id)
+        conn.execute("DELETE FROM ocmer.test_plans WHERE plan_id = %s", (plan_id,))
+        conn.execute(
+            """
+            DELETE FROM ocmer.environment_configurations c
+            WHERE c.config_id = %s
+              AND NOT EXISTS (SELECT 1 FROM ocmer.test_plans p WHERE p.config_id = c.config_id)
+            """,
+            (config_id,),
+        )
 
 

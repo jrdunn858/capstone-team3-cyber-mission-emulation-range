@@ -1,13 +1,16 @@
 """Dependencies shared by the API's endpoints."""
 
+import threading
 from collections.abc import Callable, Iterator
 
 import psycopg
 
 from ocmer.config import settings
+from ocmer.db.runs import TestPlan
 from ocmer.db.setup import with_timeout
 from ocmer.services.kill_switch import Cleanup, tear_down_run
 from ocmer.services.range_lifecycle import DockerComposeRangeLifecycle
+from ocmer.services.run_pipeline import start_pipeline
 
 
 def get_conn() -> Iterator[psycopg.Connection]:
@@ -26,6 +29,14 @@ def get_tear_down() -> Callable[[str], Cleanup]:
     Tests replace it, so they never touch Docker.
     """
     return tear_down_run
+
+
+def get_start_pipeline() -> Callable[[TestPlan], threading.Thread]:
+    """The step that carries a new run out in the background (see ocmer.services.run_pipeline).
+
+    Tests replace it, so they never touch Docker or start a thread.
+    """
+    return start_pipeline
 
 
 def get_lifecycle() -> DockerComposeRangeLifecycle:

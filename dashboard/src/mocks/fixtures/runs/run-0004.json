@@ -18,6 +18,7 @@
   "killed_by": "operator",
   "killed_at": "2026-10-05T14:32:20Z",
   "kill_reason": "Placeholder reason: stopped by operator",
+  "error_reason": null,
   "test_cases": [
     {
       "test_case_id": "tc-01",

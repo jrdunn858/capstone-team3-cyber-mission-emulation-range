@@ -6,7 +6,8 @@
 // doesn't have or forgets that a value can be null.
 //
 // They are written by hand to match the backend's schemas in
-// backend/src/ocmer/api/schemas (runs.py, ranges.py and saved_scenarios.py) and, for OllamaStatus,
+// backend/src/ocmer/api/schemas (runs.py, ranges.py, saved_scenarios.py and, for Scenario,
+// scenarios.py) and, for OllamaStatus,
 // backend/src/ocmer/api/routes/ollama.py, which are the source of truth; the contract and its
 // decisions are described in docs/api/dashboard-api.md. When the backend schemas change, update
 // these types and the mock fixtures (src/mocks/fixtures) to match.
@@ -130,6 +131,11 @@ export interface RunDetail extends RunSummary {
   killed_at: string | null
   /** Why the run was killed; null unless the run was killed or is being killed. */
   kill_reason: string | null
+  /**
+   * Why the run ended as error, e.g. that its environment couldn't be started. Null for every
+   * other status, and for an error run that recorded no reason.
+   */
+  error_reason: string | null
   test_cases: TestCaseResult[]
 }
 
@@ -250,6 +256,106 @@ export interface ApprovalCounts {
   approved: number
   pending_approval: number
   rejected: number
+}
+
+/**
+ * Whether a saved scenario can be run (5.5.1). Only an approved one can.
+ *
+ * - pending_approval: an AI draft waiting for a person to approve or reject it.
+ * - approved: can be run. A scenario a person wrote is approved when it's saved.
+ * - rejected: can never be run.
+ */
+export type ApprovalStatus = 'pending_approval' | 'approved' | 'rejected'
+
+/**
+ * One saved scenario as shown in the Scenarios list (5.5.6). Returned as an array, oldest first, by
+ * GET /api/scenarios (client listScenarios).
+ */
+export interface ScenarioSummary {
+  scenario_id: string
+  scenario_name: string
+  /** Target template the scenario's environment is created from, e.g. "linux-basic". */
+  target_template: string
+  approval_status: ApprovalStatus
+  /** How many runs it has had. Only a scenario with none can be deleted. */
+  run_count: number
+}
+
+/** One test case in a scenario: what to do, and what should happen. */
+export interface ScenarioTestCase {
+  /** Stable ID within the scenario, e.g. "tc-01"; a run's test case results use the same IDs. */
+  test_case_id: string
+  action: string
+  expected_outcome: string
+}
+
+/**
+ * A scenario as saved, in the scenario file format (2.1.1): the shape POST /api/scenarios takes.
+ * Part of SavedScenarioDetail.
+ */
+export interface Scenario {
+  scenario_format_version: string
+  scenario_id: string
+  scenario_name: string
+  description: string | null
+  target_template: string
+  vulnerability: {
+    /** Catalog ID, e.g. "OCMER-SSH-001"; null when the scenario names none. */
+    id: string | null
+    name: string
+    version: string
+  }
+  /** The environment settings the scenario asks for, as name-value pairs. */
+  environment_config: Record<string, string>
+  test_cases: ScenarioTestCase[]
+}
+
+/**
+ * A saved scenario's approval status, and who decided it, when and why (5.5.1). Part of
+ * SavedScenarioDetail; approving or rejecting a scenario answers the same shape.
+ */
+export interface PlanDecision {
+  scenario_id: string
+  approval_status: ApprovalStatus
+  /** null for a scenario a person wrote and saved, which is approved without a review. */
+  decided_by: string | null
+  /** When it was decided; null when decided_by is. */
+  decided_at: string | null
+  /** Why it was rejected, or the note left with an approval. */
+  reason: string | null
+}
+
+/**
+ * Body sent with POST /api/scenarios/{scenario_id}/approve (client approveScenario) when an operator
+ * approves a scenario on its review page (5.5.3). Both fields are optional. The backend removes
+ * spaces at either end, and answers 422 for a field that is then empty, so leave a field out rather
+ * than sending it empty.
+ */
+export interface ApproveRequest {
+  /** Who is approving, 1 to 100 characters; the backend uses "operator" when it's left out. */
+  decided_by?: string
+  /** A note to keep with the approval, 1 to 500 characters. */
+  reason?: string
+}
+
+/**
+ * Body sent with POST /api/scenarios/{scenario_id}/reject (client rejectScenario) when an operator
+ * rejects a scenario on its review page (5.5.3).
+ */
+export interface RejectRequest {
+  /** Who is rejecting, 1 to 100 characters; the backend uses "operator" when it's left out. */
+  decided_by?: string
+  /** Why the scenario is rejected; required, 1 to 500 characters. */
+  reason: string
+}
+
+/**
+ * One saved scenario with its approval decision. Returned by GET /api/scenarios/{scenario_id}
+ * (client getScenario).
+ */
+export interface SavedScenarioDetail {
+  scenario: Scenario
+  approval: PlanDecision
 }
 
 /**

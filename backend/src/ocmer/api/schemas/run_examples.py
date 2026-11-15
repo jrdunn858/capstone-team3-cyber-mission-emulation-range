@@ -22,6 +22,17 @@ RUN_SUMMARY_RUNNING = {
     "duration_seconds": 42.5,
 }
 
+RUN_SUMMARY_PENDING = {
+    "run_id": "run-20261005-141530-123456",
+    "scenario_id": "scn-ssh-weak-creds",
+    "scenario_name": "SSH weak credentials",
+    "target_template": "linux-basic",
+    "status": "pending",
+    "started_at": None,
+    "ended_at": None,
+    "duration_seconds": None,
+}
+
 RUN_LIST = [RUN_SUMMARY_RUNNING, RUN_SUMMARY_FAILED]
 
 RUN_DETAIL = {
@@ -34,6 +45,7 @@ RUN_DETAIL = {
     "killed_by": None,
     "killed_at": None,
     "kill_reason": None,
+    "error_reason": None,
     "test_cases": [
         {
             "test_case_id": "tc-01",

@@ -1,4 +1,4 @@
-"""Example requests and responses for the scenario endpoints (5.5.1), shown in /docs."""
+"""Example requests and responses for the scenario endpoints (5.5.1, 5.5.5), shown in /docs."""
 
 SCENARIO = {
     "scenario_format_version": "1.0",
@@ -69,4 +69,39 @@ ALREADY_REJECTED = {
 
 ALREADY_APPROVED = {
     "detail": "Scenario scn-ai-draft-0001 is approved; only a scenario waiting for approval can be rejected"
+}
+
+SCENARIO_LIST = [
+    {
+        "scenario_id": "scn-ssh-password-auth-check",
+        "scenario_name": "SSH password authentication configuration check",
+        "target_template": "linux-basic",
+        "approval_status": "approved",
+        "run_count": 2,
+    },
+    {
+        "scenario_id": "scn-ai-draft-0001",
+        "scenario_name": "Linux OS release check",
+        "target_template": "linux-basic",
+        "approval_status": "pending_approval",
+        "run_count": 0,
+    },
+]
+
+# A scenario a person wrote and saved: approved without a review, so it has no decision.
+SCENARIO_DETAIL = {
+    "scenario": SCENARIO,
+    "approval": {
+        "scenario_id": "scn-ssh-password-auth-check",
+        "approval_status": "approved",
+        "decided_by": None,
+        "decided_at": None,
+        "reason": None,
+    },
+}
+
+SCENARIO_HAS_RUNS = {"detail": "Scenario scn-ssh-password-auth-check has 2 runs, so it can't be deleted"}
+
+SCENARIO_NOT_APPROVED = {
+    "detail": "Scenario scn-ai-draft-0001 is waiting for approval; only approved scenarios can be run"
 }

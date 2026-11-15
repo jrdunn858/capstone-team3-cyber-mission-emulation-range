@@ -1,19 +1,20 @@
-"""The range lifecycle's Docker calls (5.4.5), with a fake Docker instead of the real one."""
+"""The range lifecycle's Docker calls (5.4.5), with a fake Docker instead of the real one.
+
+The fake and its docker and lifecycle fixtures are in conftest.py, so the run pipeline's tests use
+them too.
+"""
 
 import json
-import subprocess
 
 import pytest
 
-from ocmer.config import settings
+from conftest import DAEMON_DOWN
 from ocmer.db.runs import STALE_KILL_SECONDS
-from ocmer.services import range_lifecycle
 from ocmer.services.kill_switch import Cleanup, TeardownUnavailable, tear_down_run
 from ocmer.services.range_lifecycle import (
     DOCKER_BUILD_TIMEOUT_SECONDS,
     DOCKER_SLOW_TIMEOUT_SECONDS,
     DOCKER_TIMEOUT_SECONDS,
-    DockerComposeRangeLifecycle,
     RangeOperationError,
 )
 
@@ -21,90 +22,6 @@ RANGE = "run-0001"
 PROJECT = f"ocmer-{RANGE}"
 NETWORK = f"{PROJECT}-network"
 CONTAINER = f"{PROJECT}-linux-target-1"
-DAEMON_DOWN = "Cannot connect to the Docker daemon"
-
-
-class FakeDocker:
-    """Stands in for subprocess.run, answering the lifecycle's Docker commands from a small state.
-
-    Commands are named like "ps", "network ls" or "compose up". Those in hang time out and those in
-    fail exit with an error. A function in after[command] runs as that command is called, to change
-    what the following commands do.
-    """
-
-    def __init__(self):
-        self.containers = {}
-        self.networks = set()
-        self.image = True
-        self.hang = set()
-        self.fail = set()
-        self.after = {}
-        self.calls = []
-
-    def __call__(self, cmd, **kwargs):
-        command = self._name(cmd)
-        self.calls.append((command, kwargs.get("timeout")))
-        if command in self.after:
-            self.after[command]()
-        if command in self.hang:
-            raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout"))
-        if command in self.fail:
-            return subprocess.CompletedProcess(cmd, 1, "", DAEMON_DOWN)
-        return subprocess.CompletedProcess(cmd, *self._answer(command, cmd))
-
-    @staticmethod
-    def _name(cmd):
-        if cmd[1] == "compose":
-            return f"compose {next(arg for arg in cmd[2:] if arg in ('build', 'up'))}"
-        return " ".join(cmd[1:3]) if cmd[1] in ("network", "image") else cmd[1]
-
-    def _answer(self, command, cmd):
-        """The return code, stdout and stderr."""
-        if command == "ps":
-            output = cmd[cmd.index("--format") + 1]
-            if "Label" in output:
-                return 0, "".join(f"{PROJECT}\n" for _ in self.containers), ""
-            if "State" in output:
-                return 0, "".join(f"{name}\t{state}\n" for name, state in self.containers.items()), ""
-            return 0, "".join(f"{name}\n" for name in self.containers), ""
-        if command == "network ls":
-            wanted = cmd[cmd.index("--filter") + 1].removeprefix("name=")
-            return 0, "".join(f"{name}\n" for name in self.networks if wanted in name), ""
-        if command == "network rm":
-            self.networks.discard(cmd[3])
-        elif command == "rm":
-            for name in cmd[3:]:
-                self.containers.pop(name, None)
-        elif command in ("start", "stop"):
-            for name in cmd[2:]:
-                self.containers[name] = "running" if command == "start" else "exited"
-        elif command == "compose up":
-            project = cmd[cmd.index("-p") + 1]
-            self.containers[f"{project}-linux-target-1"] = "created"
-            self.networks.add(f"{project}-network")
-        elif command == "compose build":
-            self.image = True
-        elif command == "image inspect" and not self.image:
-            return 1, "", "No such image"
-        return 0, "", ""
-
-    def limits(self, command):
-        """The time limits the command was called with."""
-        return {timeout for name, timeout in self.calls if name == command}
-
-
-@pytest.fixture
-def docker(tmp_path, monkeypatch):
-    fake = FakeDocker()
-    monkeypatch.setattr(range_lifecycle.subprocess, "run", fake)
-    monkeypatch.setattr(range_lifecycle, "_ROLLBACK_RETRY_SECONDS", 0)
-    monkeypatch.setattr(settings, "data_dir", tmp_path)
-    return fake
-
-
-@pytest.fixture
-def lifecycle(docker):
-    return DockerComposeRangeLifecycle()
 
 
 def test_every_docker_call_has_a_time_limit_that_suits_it(docker, lifecycle):

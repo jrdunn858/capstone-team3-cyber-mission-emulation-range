@@ -15,7 +15,8 @@ that started also has attacker events, in its event log ``data/runs/<run_id>/eve
 (ocmer.services.event_log).
 
 It also saves ``scn-demo-draft`` as an AI draft waiting for approval, to try approving or rejecting
-at /docs. Running the script again puts it back to waiting.
+on its Review page in the dashboard (5.5.3) or at /docs. Running the script again puts it back to
+waiting.
 """
 
 from __future__ import annotations
@@ -66,6 +67,7 @@ class DemoRun:
     results: dict[str, tuple[str, str, float]] = field(default_factory=dict)
     peaks: tuple[float, float] | None = None  # peak CPU percent and memory MB
     cleanup: tuple[str, str | None] | None = None  # cleanup status, and what was left behind
+    error_reason: str | None = None  # why an error run couldn't be carried out (5.14.1)
     # Attacker events: (seconds after the run started, test case ID or None, action, detail or None).
     events: tuple[tuple[int, str | None, str, str | None], ...] = ()
 
@@ -101,6 +103,7 @@ DEMO_RUNS = [
         "0003", "scn-demo-c", "error", minutes_ago=180, seconds=12,
         results={"tc-01": ("error", "The target did not respond.", 10.0)},
         cleanup=("failed", "Network ocmer-run-demo-0003-network was still present after teardown."),
+        error_reason="The run stopped before it could finish (TimeoutError): the target did not respond",
         events=(JOINED_NETWORK,),
     ),
     # Over 100% CPU means more than one core, and over 1024 MB shows as GB.
@@ -169,7 +172,7 @@ def add_demo_run(conn, plan_id, run, now):
     if status == "killed":
         finish_run(conn, run_key, "killed", killed_by="operator", kill_reason="Stopped during a demo")
     elif status in ("passed", "failed", "error"):
-        finish_run(conn, run_key, status)
+        finish_run(conn, run_key, status, error_reason=run.error_reason)
     if run.cleanup is not None:
         record_cleanup(conn, run_key, *run.cleanup)
 
@@ -219,7 +222,10 @@ def main() -> int:
         write_demo_events(run, now)
         events = f"{len(run.events)} attacker event(s)"
         print(f"run-demo-{run.number}  {run.status:8}  {SCENARIOS[run.scenario_id]}, {events}")
-    print(f"{DRAFT_SCENARIO_ID}  waiting for approval  {DRAFT_SCENARIO_NAME}, approve or reject it at /docs")
+    print(
+        f"{DRAFT_SCENARIO_ID}  waiting for approval  {DRAFT_SCENARIO_NAME}, "
+        "approve or reject it on its Review page in the dashboard"
+    )
     return 0
 
 

@@ -141,15 +141,17 @@ class _InMemoryPersistenceConn:
             if run["run_key"] == run_key and run["killed_at"] is not None:
                 run["killed_at"] = run["killed_at"] - timedelta(seconds=seconds)
 
-    def execute_dict(self, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+    def execute_dict(self, sql: str, params: Any = ()) -> list[dict[str, Any]]:
         q = " ".join(sql.split())
         if "SELECT p.scenario_key AS scenario_id, p.title AS scenario_name" in q:
+            # 5.5.5: each scenario's run count, and an optional approval_status filter.
+            wanted = params.get("approval_status") if isinstance(params, dict) else None
             items = sorted(
-                self.plans.values(),
-                key=lambda p: (p["created_at"], p["scenario_key"]),
+                ((pid, p) for pid, p in self.plans.items() if wanted is None or p["approval_status"] == wanted),
+                key=lambda item: (item[1]["created_at"], item[1]["scenario_key"]),
             )
             result = []
-            for p in items:
+            for pid, p in items:
                 cfg = self.configs[p["config_id"]]
                 tpl_key = next(k for k, v in self.templates.items() if v == cfg["template_id"])
                 result.append(
@@ -158,6 +160,7 @@ class _InMemoryPersistenceConn:
                         "scenario_name": p["title"],
                         "target_template": tpl_key,
                         "approval_status": p["approval_status"],
+                        "run_count": sum(1 for r in self.runs.values() if r["plan_id"] == pid),
                     }
                 )
             return result
@@ -220,6 +223,7 @@ class _InMemoryPersistenceConn:
                             "killed_by": r["killed_by"],
                             "killed_at": r["killed_at"],
                             "kill_reason": r["kill_reason"],
+                            "error_reason": r["error_reason"],
                             "test_cases": tcs,
                         }
                     )
@@ -489,8 +493,22 @@ class _InMemoryPersistenceConn:
                 "killed_by": None,
                 "killed_at": None,
                 "kill_reason": None,
+                "error_reason": None,
             }
             return _FakeResult([(exec_id, "pending")])
+
+        # 4.5.1: build_test_plan saves the resolved profile and replicas in the pending run's
+        # snapshot before provisioning (record_provisioning_settings).
+        if "SET environment_settings_snapshot = environment_settings_snapshot || %s::jsonb" in q:
+            settings_json, run_key = params
+            for r in self.runs.values():
+                if r["run_key"] == run_key and r["status"] == "pending" and r["killed_at"] is None:
+                    r["environment_settings_snapshot"] = {
+                        **r["environment_settings_snapshot"],
+                        **json.loads(settings_json),
+                    }
+                    return _FakeResult([(run_key,)])
+            return _FakeResult([])
 
         if "INSERT INTO ocmer.execution_test_results" in q:
             exec_id, plan_id = params
@@ -538,6 +556,7 @@ class _InMemoryPersistenceConn:
                 ):
                     r["status"] = status
                     r["completed_at"] = r["completed_at"] or now
+                    r["error_reason"] = params["error_reason"]
                     if killed:
                         r["killed_by"] = r["killed_by"] or killed_by
                         r["killed_at"] = r["killed_at"] or now
@@ -670,12 +689,14 @@ def test_persistence_scenario_save_load_and_list_cases(example_data):
             scenario_name=original.scenario_name,
             target_template=original.target_template,
             approval_status="approved",
+            run_count=0,
         ),
         ScenarioSummary(
             scenario_id=minimal.scenario_id,
             scenario_name=minimal.scenario_name,
             target_template=minimal.target_template,
             approval_status="pending_approval",
+            run_count=0,
         ),
     ]
 
@@ -814,6 +835,9 @@ def test_persistence_run_status_transitions_and_test_result_cases(example_data):
     assert test_plan.status == "pending"
     assert test_plan.profile == "lab"
     assert test_plan.replicas == 2
+    # The resolved settings are saved on the run before provisioning (4.5.1).
+    snapshot = next(r for r in db.runs.values() if r["run_key"] == "run-0001")["environment_settings_snapshot"]
+    assert (snapshot["profile"], snapshot["replicas"]) == ("lab", "2")
 
     # Test case results cannot be recorded while the run is still pending.
     with pytest.raises(InvalidRunTransition):
@@ -1016,6 +1040,7 @@ def test_postgres_persistence_survives_across_connections(empty_database_url, ex
         summaries = list_saved_scenarios(conn2)
         assert len(summaries) == 1
         assert summaries[0].approval_status == "approved"
+        assert summaries[0].run_count == 2
         assert run_exists(conn2, "run-conn-01") is True
         assert get_run_statuses(conn2, ["run-conn-01", "run-conn-02"]) == {
             "run-conn-01": "pending",

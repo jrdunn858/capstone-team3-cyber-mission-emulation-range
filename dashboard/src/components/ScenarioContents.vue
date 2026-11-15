@@ -1,0 +1,135 @@
+<script setup lang="ts">
+// A saved scenario's contents (tasks 5.5.6 and 5.5.3): its ID, target template, vulnerability,
+// approval decision, description, environment settings and test cases. A scenario's page and its
+// review page both show a scenario this way, so they always agree on what it holds.
+//
+// Usage: <ScenarioContents :detail="detail" />, or :show-decision="false" to leave the Decision out,
+// as the review page does while the scenario is still waiting for one.
+import { computed } from 'vue'
+import Column from 'primevue/column'
+import DataTable from 'primevue/datatable'
+
+import type { SavedScenarioDetail } from '@/api/types'
+import { formatDateTime, formatUtc } from '@/utils/format'
+
+const props = withDefaults(
+  defineProps<{
+    /** The scenario and its approval decision, as GET /api/scenarios/{scenario_id} answers them. */
+    detail: SavedScenarioDetail
+    /** Whether to show the Decision field. */
+    showDecision?: boolean
+  }>(),
+  { showDecision: true },
+)
+
+// The scenario's environment settings as [name, value] pairs, in the order the API sends them.
+const settings = computed(() => Object.entries(props.detail.scenario.environment_config))
+</script>
+
+<template>
+  <dl class="scenario-fields">
+    <div>
+      <dt>ID</dt>
+      <dd class="wrap">{{ detail.scenario.scenario_id }}</dd>
+    </div>
+    <div>
+      <dt>Target template</dt>
+      <dd>{{ detail.scenario.target_template }}</dd>
+    </div>
+    <div>
+      <dt>Vulnerability</dt>
+      <dd>
+        {{ detail.scenario.vulnerability.name }} {{ detail.scenario.vulnerability.version }}
+        <span v-if="detail.scenario.vulnerability.id" class="muted">{{ detail.scenario.vulnerability.id }}</span>
+      </dd>
+    </div>
+    <!-- Who decided and when, in the viewer's local time with the exact UTC time on hover. -->
+    <div v-if="showDecision" class="wide-field">
+      <dt>Decision</dt>
+      <dd v-if="detail.approval.decided_by">
+        {{ detail.approval.approval_status === 'rejected' ? 'Rejected' : 'Approved' }} by
+        {{ detail.approval.decided_by }},
+        <span :title="formatUtc(detail.approval.decided_at)">{{ formatDateTime(detail.approval.decided_at) }}</span>
+        <template v-if="detail.approval.reason">: {{ detail.approval.reason }}</template>
+      </dd>
+      <dd v-else-if="detail.approval.approval_status === 'pending_approval'">
+        Waiting for a person to approve or reject it.
+      </dd>
+      <dd v-else>Approved when it was saved, since a person wrote it.</dd>
+    </div>
+    <div v-if="detail.scenario.description" class="wide-field">
+      <dt>Description</dt>
+      <dd>{{ detail.scenario.description }}</dd>
+    </div>
+    <div class="wide-field">
+      <dt>Environment settings</dt>
+      <dd>
+        <ul v-if="settings.length > 0" class="settings">
+          <li v-for="[name, value] in settings" :key="name">{{ name }} = {{ value }}</li>
+        </ul>
+        <template v-else>None</template>
+      </dd>
+    </div>
+  </dl>
+
+  <h2>Test cases</h2>
+  <DataTable :value="detail.scenario.test_cases" data-key="test_case_id">
+    <Column field="test_case_id" header="ID" class="nowrap" />
+    <Column field="action" header="Action" />
+    <Column field="expected_outcome" header="Expected outcome" />
+  </DataTable>
+</template>
+
+<style scoped>
+/* Fields side by side, wrapping onto more rows in narrow windows. Styled like the run detail page. */
+.scenario-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+  gap: 1rem 2rem;
+  margin: 0.5rem 0 1rem;
+  padding: 1rem 1.25rem;
+  background: var(--p-content-background);
+  border: 1px solid var(--p-content-border-color);
+  border-radius: var(--p-content-border-radius);
+}
+
+.scenario-fields dt {
+  font-size: 0.875rem;
+  color: var(--p-text-muted-color);
+  margin-bottom: 0.25rem;
+}
+
+.scenario-fields dd {
+  margin: 0;
+}
+
+/* Longer fields get a row of their own. */
+.wide-field {
+  grid-column: 1 / -1;
+}
+
+.wrap,
+.settings {
+  overflow-wrap: anywhere;
+}
+
+.muted {
+  display: block;
+  font-size: 0.875rem;
+  color: var(--p-text-muted-color);
+}
+
+.settings {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+h2 {
+  font-size: 1.125rem;
+}
+
+:deep(.nowrap) {
+  white-space: nowrap;
+}
+</style>
