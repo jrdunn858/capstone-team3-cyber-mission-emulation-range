@@ -1,64 +1,109 @@
 // Content of the Help page (task 5.10.1): a simple test from the user's side, following the test
-// lifecycle in the Design Document, how far the dashboard supports each step today, and the work
-// left on each, with its Jira tickets.
+// lifecycle in the Design Document, how far the dashboard supports each step today, the work each
+// step still waits on (with its Jira tickets), and what to do meanwhile.
 //
-// When a task finishes a step, change that step's status and details here, add its link, update
-// CHECKED_ON, and update the "For now" note in views/HelpView.vue. List only work that isn't on main
-// yet, and remove its row when it merges, whatever its Jira status says.
+// Keeping it current:
+// - Describe main as it is. Work in an open pull request is listed with its PR number.
+// - When a PR merges work listed here, delete its row. A row shown under two parts is a constant
+//   (EXECUTE_TEST_CASES), so delete that too. The row's "For now" line goes with it, and the part's
+//   status follows by itself (statusOf). When a step gets its page in the dashboard, give it a link,
+//   and say what the page does in its details.
+// - Rows carry no sprints or Jira statuses, because those change more often than the code: Jira has
+//   them. At the end of each sprint, open the page's link to its tickets in Jira, delete the rows
+//   whose work is on main, and update CHECKED_ON.
 
-/** How far a step is supported. */
-export type HelpStatus = 'available' | 'not-in-dashboard' | 'pending'
+/** How far a part of the diagram is supported. statusOf works it out. */
+export type HelpStatus = 'available' | 'partly-available' | 'not-in-dashboard' | 'pending'
 
 export const STATUS_LABELS: Record<HelpStatus, string> = {
   available: 'Available', // you can do it in the dashboard
-  'not-in-dashboard': 'Not in dashboard yet', // it works, but through the API docs or a script for now
+  'partly-available': 'Partly available', // in the dashboard, with gaps the "For now" list explains
+  'not-in-dashboard': 'Not in dashboard yet', // it works, but through the API docs or a command for now
   pending: 'Pending', // not built yet
 }
 
 export interface HelpLink {
   label: string
-  /** A dashboard route. */
+  /** A dashboard route, which may have a query. */
   to: string
 }
 
-/** A piece of work a part of the diagram still needs. */
+/** A piece of work a part of the diagram still waits on. */
 export interface WorkItem {
   /** What it adds, in a few words. */
   title: string
-  /** The Jira key or keys (a range such as "SCRUM-141 to SCRUM-144"); null when no ticket covers it. */
-  jira: string | null
-  /** Backlog task numbers, Epic and sprint, such as "5.5.2, Epic 5, Sprint 4". */
-  detail?: string
+  /** Backlog task or story numbers, such as "2.6.3" or "1.6.4 to 1.6.9"; left out when no ticket covers it. */
+  task?: string
+  /** The Epic the work belongs to; left out with task. */
+  epic?: number
+  /** Its Jira keys, in order; empty when no ticket covers it. */
+  jira: string[]
+  /** The open pull request that adds it, while it's in review. */
+  pr?: number
+  /**
+   * What doesn't work until it lands, and what to do meanwhile, for the page's "For now" list. Only
+   * for work whose absence limits the part: a part with any such row is partly available. Text
+   * between backticks shows as code.
+   */
+  forNow?: string
 }
 
 /** Shown while a part of the diagram is hovered over or selected. */
 export interface PartDetails {
-  /** How the part fits into the dashboard. */
+  /** How the part works in the dashboard today. */
   dashboard: string
-  /** The work that isn't on main yet. */
+  /** The work it still waits on. */
   remaining: WorkItem[]
 }
 
-export interface LifecycleStep {
+/** What every part of the diagram has: the steps, the repeat loop and the stop bar. */
+export interface LifecyclePart {
+  /** The part's page in the dashboard, once it has one. */
+  link?: HelpLink
+  /** For a part with no page yet: whether it can be done another way, in the API docs or with a command. */
+  doableElsewhere?: boolean
+  details: PartDetails
+}
+
+export interface LifecycleStep extends LifecyclePart {
   title: string
   /** Four words or fewer: the diagram carries the meaning, so captions stay short. */
   caption: string
   /** A PrimeIcons class. */
   icon: string
-  status: HelpStatus
-  /** The dashboard page for an available step. */
-  link?: HelpLink
-  details: PartDetails
 }
 
-export interface LifecycleBar {
+export interface LifecycleBar extends LifecyclePart {
   text: string
-  status: HelpStatus
-  link?: HelpLink
-  details: PartDetails
+  /** What the "For now" list calls it. */
+  name: string
+}
+
+/**
+ * A part's status, worked out from its page and its rows, so it changes by itself as rows are
+ * deleted. A part with no page is not in the dashboard yet (when it can be done another way) or
+ * pending. A part with a page is partly available while any row under it has a "For now" line, and
+ * available once none does.
+ */
+export function statusOf(part: LifecyclePart): HelpStatus {
+  if (!part.link) return part.doableElsewhere ? 'not-in-dashboard' : 'pending'
+  return part.details.remaining.some((item) => item.forNow) ? 'partly-available' : 'available'
 }
 
 const RUNS: HelpLink = { label: 'Open Runs', to: '/runs' }
+const WAITING_SCENARIOS: HelpLink = { label: 'Open Scenarios', to: '/scenarios?approval_status=pending_approval' }
+const APPROVED_SCENARIOS: HelpLink = { label: 'Open Scenarios', to: '/scenarios?approval_status=approved' }
+
+/** Under Watch and Review: until test cases run, a run has no results or events. */
+const EXECUTE_TEST_CASES: WorkItem = {
+  title: 'Run each test case and record its result and events',
+  task: '2.6.3',
+  epic: 2,
+  jira: ['SCRUM-246'],
+  forNow:
+    "Nothing runs a scenario's test cases yet, so every run ends as failed, with each test case Not run. " +
+    'The run still creates its target, starts it, removes it and checks the cleanup.',
+}
 
 /** The steps, in order. */
 export const STEPS: LifecycleStep[] = [
@@ -66,18 +111,34 @@ export const STEPS: LifecycleStep[] = [
     title: 'Write a scenario',
     caption: 'By you, or drafted by AI',
     icon: 'pi pi-file-edit',
-    status: 'not-in-dashboard',
+    doableElsewhere: true,
     details: {
-      dashboard: 'The New scenario page becomes a form that shows each problem next to its field.',
+      dashboard:
+        'The New scenario form is in review (PR 68). Until it merges, the New scenario page says how to save ' +
+        'a scenario another way. Every saved scenario is on the Scenarios page.',
       remaining: [
-        { title: 'Scenario Builder form', jira: 'SCRUM-44', detail: '5.5.2, Epic 5, Sprint 4' },
         {
-          title: 'Draft a scenario from a goal on the command line',
-          jira: 'SCRUM-221',
-          detail: '2.5.1, Epic 2, Sprint 3',
+          title: 'New scenario form',
+          task: '5.5.2',
+          epic: 5,
+          jira: ['SCRUM-44'],
+          pr: 68,
+          forNow: 'Save a scenario in the API docs (Save a scenario) or with `load_scenario.py --save`.',
         },
-        { title: 'Draft a scenario with AI from the dashboard', jira: null },
-        { title: 'Change a saved scenario from the dashboard', jira: null },
+        { title: 'Steps and a pass check in the scenario format', task: '2.6.1', epic: 2, jira: ['SCRUM-251'] },
+        {
+          title: 'Draft a scenario with AI from the dashboard',
+          jira: [],
+          forNow:
+            'Draft one from the command line with `generate_scenario.py "your goal" --save`. It then waits on ' +
+            'the Scenarios page for review. Goals worded like the AI\'s examples, such as "Verify that the target ' +
+            'runs Ubuntu 24.04", work best; other wording often gets an error.',
+        },
+        {
+          title: 'Change or delete a saved scenario from the dashboard',
+          jira: [],
+          forNow: 'Change one with `load_scenario.py --save`, or delete one in the API docs (not once it has runs).',
+        },
       ],
     },
   },
@@ -85,23 +146,18 @@ export const STEPS: LifecycleStep[] = [
     title: 'Approve the test plan',
     caption: 'Checked, then approved',
     icon: 'pi pi-check-circle',
-    status: 'not-in-dashboard',
+    link: WAITING_SCENARIOS,
     details: {
       dashboard:
-        'Saving a scenario checks it and creates its test plan. An AI-drafted plan then waits on a review ' +
-        'page with Approve and Reject buttons, and a rejected plan never runs.',
+        'Saving a scenario checks it and creates its test plan. One you write is approved straight away, and ' +
+        'an AI draft waits. Open it from the Scenarios page and select Review to approve it, or reject it with ' +
+        'a reason. A rejected plan never runs.',
       remaining: [
-        { title: 'Plan approval page', jira: 'SCRUM-45', detail: '5.5.3, Epic 5, Sprint 4' },
-        { title: 'Save AI drafts to wait for approval', jira: 'SCRUM-222', detail: '2.5.2, Epic 2, Sprint 3' },
         {
-          title: 'Reject invalid AI drafts',
-          jira: 'SCRUM-181 to SCRUM-184',
-          detail: '3.3.1 to 3.3.4, Epic 3, Sprint 3',
-        },
-        {
-          title: 'Approval workflow and gate',
-          jira: 'SCRUM-185 to SCRUM-188',
-          detail: '3.4.1 to 3.4.4, Epic 3, Sprint 4',
+          title: 'Approval workflow and audit',
+          task: '3.4.1 to 3.4.4',
+          epic: 3,
+          jira: ['SCRUM-185', 'SCRUM-186', 'SCRUM-187', 'SCRUM-188'],
         },
       ],
     },
@@ -110,28 +166,22 @@ export const STEPS: LifecycleStep[] = [
     title: 'Start a run',
     caption: 'Fresh, isolated target',
     icon: 'pi pi-play',
-    status: 'pending',
+    link: APPROVED_SCENARIOS,
     details: {
-      dashboard: 'A Run button on an approved test plan starts a run and opens its page.',
+      dashboard:
+        "Run on an approved scenario's page starts a run on a new, isolated target and opens the run's page. " +
+        "The target is removed when the run ends. A run that can't start ends as error, and its page says why.",
       remaining: [
-        { title: 'Run button and endpoint', jira: 'SCRUM-234', detail: '5.5.4, Epic 5, Sprint 4' },
         {
-          title: 'Hand an approved plan to the environment lifecycle',
-          jira: 'SCRUM-218',
-          detail: '2.3.3, Epic 2, Sprint 3',
+          title: "Targets with something to test, and the scenario's other settings applied",
+          jira: [],
+          forNow:
+            'The target is Ubuntu 24.04 with a shell and ping, and nothing listening (no SSH server). Only two ' +
+            'settings change it: profile (baseline or lab) and replicas (how many targets). The others are ' +
+            'recorded on the run but not applied.',
         },
-        {
-          title: 'Run pipeline: start the environment, finish the run and clean up',
-          jira: 'SCRUM-245',
-          detail: '5.14.1, Epic 5, Sprint 4',
-        },
-        {
-          title: "Targets worth testing: real services and the scenario's settings",
-          jira: 'SCRUM-254 to SCRUM-257',
-          detail: '1.10.1 to 1.10.4, Epic 1, Sprints 4 and 5',
-        },
-        { title: 'Kata container isolation', jira: 'SCRUM-64', detail: '1.7, Epic 1, Sprint 4' },
-        { title: 'Other kinds of environment', jira: 'SCRUM-65', detail: '1.8, Epic 1, Sprint 5' },
+        { title: 'Kata container isolation', task: '1.7', epic: 1, jira: ['SCRUM-64'] },
+        { title: 'Other kinds of environment', task: '1.8', epic: 1, jira: ['SCRUM-65'] },
       ],
     },
   },
@@ -139,19 +189,34 @@ export const STEPS: LifecycleStep[] = [
     title: 'Watch the run',
     caption: 'Every action logged',
     icon: 'pi pi-eye',
-    status: 'pending',
+    link: RUNS,
     details: {
       dashboard:
-        'While a run is active, its page refreshes every 2 seconds and its event log fills as the attacker acts.',
+        "An active run's page shows its status, timing and settings, with Kill run. Select Refresh to see it " +
+        "change. Once test cases run, the page also shows each result and the attacker's actions as they're " +
+        'recorded.',
       remaining: [
+        EXECUTE_TEST_CASES,
         {
-          title: 'Run the test cases and record attacker events',
-          jira: 'SCRUM-246',
-          detail: '2.6.3, Epic 2, Sprint 4',
+          title: 'Refresh an active run every 2 seconds',
+          task: '5.7.1',
+          epic: 5,
+          jira: ['SCRUM-52'],
+          forNow: "Pages don't update by themselves: select Refresh on the run's page.",
         },
-        { title: "Save the run's measurements", jira: 'SCRUM-247', detail: '5.14.2, Epic 5, Sprint 4' },
-        { title: 'Refresh an active run every 2 seconds', jira: 'SCRUM-52', detail: '5.7.1, Epic 5, not scheduled' },
-        { title: 'Centralized telemetry', jira: 'SCRUM-150', detail: '4.6, Epic 4, Sprint 4' },
+        {
+          title: 'Recover a run cut short when the backend stops',
+          task: '5.14.4',
+          epic: 5,
+          jira: ['SCRUM-249'],
+          forNow: 'If the backend stops during a run, the run stays active: Kill run ends it and cleans up.',
+        },
+        {
+          title: 'Centralized telemetry and environment events',
+          task: '4.6, 4.7',
+          epic: 4,
+          jira: ['SCRUM-150', 'SCRUM-154'],
+        },
       ],
     },
   },
@@ -159,25 +224,24 @@ export const STEPS: LifecycleStep[] = [
     title: 'Review the results',
     caption: 'Pass, fail, measurements',
     icon: 'pi pi-chart-bar',
-    status: 'available',
     link: RUNS,
     details: {
       dashboard:
-        "Available now: the Runs list, and each run's page with its results, measurements, " +
-        'cleanup check, events and kill record.',
+        "The Runs list, and each run's page: its test case results, measurements, cleanup check and events, " +
+        'why it ended as error, and the kill record.',
       remaining: [
-        { title: 'Save each test case result to the run', jira: 'SCRUM-246', detail: '2.6.3, Epic 2, Sprint 4' },
+        EXECUTE_TEST_CASES,
         {
-          title: 'Trace a failure to its environment settings',
-          jira: 'SCRUM-146 to SCRUM-149',
-          detail: '4.5.1 to 4.5.4, Epic 4, Sprint 3',
+          title: "Record the run's peak CPU and memory",
+          task: '5.14.2',
+          epic: 5,
+          jira: ['SCRUM-247'],
+          pr: 67,
+          forNow: "A real run's peak CPU and memory show Not recorded. The sample runs show what they'll look like.",
         },
-        { title: 'Sort and filter runs', jira: 'SCRUM-56, SCRUM-57', detail: '5.9.1, 5.9.2, Epic 5, not scheduled' },
-        {
-          title: 'AI summary and evaluation of results',
-          jira: 'SCRUM-169, SCRUM-170',
-          detail: '3.5 in Sprints 4.5 and 5, 3.6 not scheduled, Epic 3',
-        },
+        { title: 'Attack footprint analysis', task: '4.8', epic: 4, jira: ['SCRUM-158'] },
+        { title: 'Sort and filter runs', task: '5.9.1, 5.9.2', epic: 5, jira: ['SCRUM-56', 'SCRUM-57'] },
+        { title: 'AI summary and evaluation of results', task: '3.5, 3.6', epic: 3, jira: ['SCRUM-169', 'SCRUM-170'] },
       ],
     },
   },
@@ -186,17 +250,23 @@ export const STEPS: LifecycleStep[] = [
 /** Shown over steps 3 to 5: running the test plan again and comparing the two runs. */
 export const REPEAT: LifecycleBar = {
   text: 'Run it again and compare',
-  status: 'pending',
+  name: 'Run it again and compare',
+  link: APPROVED_SCENARIOS,
   details: {
-    dashboard:
-      "A Compare with… action on a run's page shows two runs side by side and highlights the test cases " +
-      'whose outcome changed.',
+    dashboard: "Select Run on the scenario's page again. Each run gets its own ID, page and new target.",
     remaining: [
-      { title: 'Compare two runs', jira: 'SCRUM-54, SCRUM-55', detail: '5.8.1, 5.8.2, Epic 5, not scheduled' },
       {
-        title: 'Scenario Janitor: restore a target without rebuilding it',
-        jira: 'SCRUM-63',
-        detail: '1.6, Epic 1, Sprint 4',
+        title: 'Compare two runs',
+        task: '5.8.1, 5.8.2',
+        epic: 5,
+        jira: ['SCRUM-54', 'SCRUM-55'],
+        forNow: "To compare two runs, open each one's page.",
+      },
+      {
+        title: 'Scenario Janitor: restore a used target in place, so a run can reuse it',
+        task: '1.6.4 to 1.6.9',
+        epic: 1,
+        jira: ['SCRUM-104', 'SCRUM-105', 'SCRUM-106', 'SCRUM-107', 'SCRUM-108', 'SCRUM-109'],
       },
     ],
   },
@@ -205,24 +275,95 @@ export const REPEAT: LifecycleBar = {
 /** Shown under steps 3 to 5: the kill switch. */
 export const STOP: LifecycleBar = {
   text: 'Stop a run at any time (the results so far are kept)',
-  status: 'available',
+  name: 'Stop a run',
   link: RUNS,
   details: {
     dashboard:
-      "Available now: the Kill run button on an active run's page, and the kill record on a killed run's. " +
-      'The System page shows any environment left behind afterwards.',
+      "Kill run on an active run's page stops it at once. Its target is removed straight away, anything left " +
+      'goes through the normal cleanup, and the page then shows who stopped it, when and why. The System page ' +
+      'shows any environment left behind.',
     remaining: [
-      {
-        title: "Full stop: end the scenario's processes and check cleanup automatically",
-        jira: 'SCRUM-93 to SCRUM-99',
-        detail: '1.5.1 to 1.5.7, Epic 1, Sprint 3',
-      },
+      { title: 'Stop the run pipeline when the run is killed', task: '5.14.3', epic: 5, jira: ['SCRUM-248'], pr: 67 },
     ],
   },
 }
 
-/** When the statuses and Jira details above were last checked. */
-export const CHECKED_ON = 'November 4, 2026'
+/** Every part of the diagram with its name, in the order the page reads: the steps, then the two bars. */
+const PARTS: { name: string; part: LifecyclePart }[] = [
+  ...STEPS.map((step) => ({ name: step.title, part: step })),
+  { name: REPEAT.name, part: REPEAT },
+  { name: STOP.name, part: STOP },
+]
 
-/** The backend's interactive API page, where steps 1 and 2 can be done for now. */
+/** One part's lines in the "For now" list. */
+export interface ForNowGroup {
+  /** The part's name. */
+  part: string
+  /** Its rows that have a "For now" line. */
+  items: WorkItem[]
+}
+
+/** The "For now" list: every row with a line, once (under the first part it appears in), in diagram order. */
+export const FOR_NOW: ForNowGroup[] = (() => {
+  const seen = new Set<WorkItem>()
+  const groups: ForNowGroup[] = []
+  for (const { name, part } of PARTS) {
+    const items = part.details.remaining.filter((item) => item.forNow && !seen.has(item))
+    items.forEach((item) => seen.add(item))
+    if (items.length > 0) groups.push({ part: name, items })
+  }
+  return groups
+})()
+
+/** Every Jira key on the page, once each, in the order they appear. */
+export const JIRA_KEYS: string[] = [
+  ...new Set(PARTS.flatMap(({ part }) => part.details.remaining.flatMap((item) => item.jira))),
+]
+
+/** When the rows above were last checked against main and Jira. */
+export const CHECKED_ON = 'November 15, 2026'
+
+/** The backend's interactive API page, where some things can be done for now. */
 export const API_DOCS_URL = import.meta.env.VITE_API_DOCS_URL ?? 'http://127.0.0.1:8000/docs'
+
+/** The team's Jira site. */
+export const JIRA_URL = 'https://full-visibility-ocmer.atlassian.net'
+
+/** The team's repository on GitHub. */
+export const REPO_URL = 'https://github.com/jrdunn858/capstone-team3-cyber-mission-emulation-range'
+
+/** A Jira search that lists these tickets. */
+export function jiraSearchUrl(keys: string[]): string {
+  return `${JIRA_URL}/issues?jql=${encodeURIComponent(`key in (${keys.join(', ')}) ORDER BY key`)}`
+}
+
+/** One ticket's page, or a search that lists several. */
+export function jiraUrl(keys: string[]): string {
+  return keys.length === 1 ? `${JIRA_URL}/browse/${keys[0]}` : jiraSearchUrl(keys)
+}
+
+/** The keys as one label: "SCRUM-104 to SCRUM-109" for three or more in a row, otherwise listed. */
+export function jiraLabel(keys: string[]): string {
+  const numbers = keys.map((key) => Number(key.slice(key.lastIndexOf('-') + 1)))
+  const inARow = numbers.every((number, index) => number === (numbers[0] ?? 0) + index)
+  return keys.length >= 3 && inARow ? `${keys[0]} to ${keys[keys.length - 1]}` : keys.join(', ')
+}
+
+export function pullRequestUrl(pr: number): string {
+  return `${REPO_URL}/pull/${pr}`
+}
+
+/** Where a "For now" line goes away, in a few words: "2.6.3", "5.14.2, in review in PR 67" or "no ticket yet". */
+export function workSource(item: WorkItem): string {
+  const parts = [item.task ?? 'no ticket yet']
+  if (item.pr) parts.push(`in review in PR ${item.pr}`)
+  return parts.join(', ')
+}
+
+/** Text split at its backticks, so the parts between them can show as code. */
+export function codeSegments(text: string): { text: string; code: boolean }[] {
+  return text
+    .split('`')
+    .map((segment, index) => ({ text: segment, code: index % 2 === 1 }))
+    .filter((segment) => segment.text !== '')
+}

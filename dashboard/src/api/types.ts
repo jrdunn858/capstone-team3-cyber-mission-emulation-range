@@ -103,10 +103,12 @@ export interface TestCaseResult {
  */
 export interface RunDetail extends RunSummary {
   /**
-   * The settings the scenario asks for, copied onto the run when it's created, e.g.
-   * { "setting_1": "value_a" }. Nothing applies them to the target yet, so the run page labels them
-   * as requested. Two runs of the same template can differ here, which is how run comparison and
-   * failure tracing will show which environment change broke a test.
+   * The settings the scenario asks for, copied onto the run when it's created, with profile and
+   * replicas set to the values used for its environment (4.5.1), e.g.
+   * { "profile": "baseline", "replicas": "1", "ssh_password_auth": "yes" }. Only those two change the
+   * target so far, so the run page says the others aren't applied. Two runs of the same template can
+   * differ here, which is how run comparison and failure tracing will show which environment change
+   * broke a test.
    */
   environment_config: Record<string, string>
   /**

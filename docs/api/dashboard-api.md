@@ -86,11 +86,11 @@ example, because the run was killed) is `not_run`, and one that did not complete
 **Environment settings.** `RunDetail.environment_config` is meant to hold the configuration values
 the target template was started with for that run (1.1.6), as a flat string-to-string map. Two runs
 of the same template can differ here, which is what failure traceability (4.5) and run comparison
-(5.8) need to show which environment change broke a test. For now it holds the scenario's requested
-`environment_config`, copied onto the run when the run is created. Nothing applies those values to
-the target yet, so the run page labels them as requested. Once 4.5.1 captures the values the
-environment actually started with, it should write them to the same place (the run's
-`environment_settings_snapshot`), as text.
+(5.8) need to show which environment change broke a test. For now it holds the scenario's
+`environment_config`, copied onto the run when the run is created, with `profile` and `replicas` set
+to the values used for the run's environment (4.5.1's `record_provisioning_settings`, in the run's
+`environment_settings_snapshot`). Only those two change the target so far. Nothing applies the other
+values yet, so the run page says so.
 *Josh (1.1.6): please confirm target configuration can be expressed as key-value pairs.*
 
 **IDs**: `run_id`, `scenario_id` and `test_case_id` are strings. `test_case_id` is the stable ID
