@@ -34,6 +34,16 @@ until the page is reloaded, so `scn-d` can be approved and then run, or rejected
 fails (see `DECISION_UNAVAILABLE_SCENARIOS` in `src/api/mock.ts`), so the review page shows the error
 message.
 
+The New scenario form (5.5.2) is drawn from `GET /api/scenarios/schema`, which mock mode answers with
+the repo's own `data/scenario.schema.json`, not a fixture, so it's always the format the backend
+checks against. Its Save is answered by the mock client: it checks the scenario in the backend's
+order (the format's rules, a target template other than `linux-basic`, an ID that names a page, then
+409 for an ID that's saved or a name another scenario has) and adds it, approved, in memory, so it
+shows on the Scenarios page and the System page's counts, its page opens and Run works on it, until
+the page is reloaded. `scn-c`'s `linux-hardened` is refused, so saving with it shows a problem only
+the backend finds. Saving with the ID `scn-unavailable` fails with 503 (see `SAVE_UNAVAILABLE_IDS`
+in `src/api/mock.ts`), so the form shows the error message.
+
 All text values are placeholders ("Placeholder action 1", `event_a`, `setting_1`). Replace them
 with realistic scenario wording when it is available; keep the structure and edge cases.
 

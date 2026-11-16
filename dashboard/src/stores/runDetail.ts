@@ -49,7 +49,11 @@ export const useRunDetailStore = defineStore('runDetail', () => {
   /** Message for the event log panel to show when the last fetchEvents failed. */
   const eventsError = ref<string | null>(null)
 
-  /** True while a killRun request is in progress. */
+  /**
+   * True while a killRun is in progress: from sending the kill request until the run has reloaded
+   * afterwards. Until then the run still looks active, so the kill switch keeps its Kill run button
+   * busy rather than offering to kill the run again.
+   */
   const killing = ref(false)
 
   /** Message for the kill switch dialog when the last killRun failed (5.4.3), or null. */
@@ -170,22 +174,26 @@ export const useRunDetailStore = defineStore('runDetail', () => {
   async function killRun(runId: string, reason: string, requestedBy?: string): Promise<boolean> {
     killing.value = true
     killError.value = null
-    let failure: string | null = null
-    let reload = true
     try {
-      await requestKill(runId, { reason, requested_by: requestedBy })
-    } catch (caught) {
-      failure = errorMessage(caught, 'Something went wrong sending the kill request.')
-      reload = caught instanceof ApiError && (caught.status === 409 || caught.status === 404)
+      let failure: string | null = null
+      let reload = true
+      try {
+        await requestKill(runId, { reason, requested_by: requestedBy })
+      } catch (caught) {
+        failure = errorMessage(caught, 'Something went wrong sending the kill request.')
+        reload = caught instanceof ApiError && (caught.status === 409 || caught.status === 404)
+      }
+      // Leave the state alone if the operator has opened a different run in the meantime.
+      if (runId !== currentRunId) return failure === null
+      killError.value = failure
+      if (reload) await Promise.all([fetchRun(runId), fetchEvents(runId)])
+      if (failure === null && runId === currentRunId) killRequested.value = isBeingKilled(run.value)
+      return failure === null
     } finally {
+      // Only now, once the run has reloaded: before that it still looks active, and a second click
+      // on Kill run would send a second kill request.
       killing.value = false
     }
-    // Leave the state alone if the operator has opened a different run in the meantime.
-    if (runId !== currentRunId) return failure === null
-    killError.value = failure
-    if (reload) await Promise.all([fetchRun(runId), fetchEvents(runId)])
-    if (failure === null && runId === currentRunId) killRequested.value = isBeingKilled(run.value)
-    return failure === null
   }
 
   return {

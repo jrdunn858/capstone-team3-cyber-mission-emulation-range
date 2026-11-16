@@ -17,6 +17,16 @@ STABLE_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]*$"
 # Needs at least one non-space character, so "   " doesn't count as filled in.
 NOT_BLANK_PATTERN = r"\S"
 
+# The longest each text can be, as in data/scenario.schema.json: its database column's size
+# (0001_initial_schema.sql), so a scenario that passes these checks also fits the database. A
+# scenario's configuration is saved as "<scenario_id> config" in a 100-character column, so the ID
+# gets 93.
+SCENARIO_ID_MAX = 93
+NAME_MAX = 150
+VULNERABILITY_ID_MAX = 50
+VULNERABILITY_VERSION_MAX = 50
+TEST_CASE_ID_MAX = 100
+
 
 class TestCase(BaseModel):
     """One action to perform against the target and the outcome expected from it."""
@@ -26,6 +36,7 @@ class TestCase(BaseModel):
 
     test_case_id: str = Field(
         min_length=1,
+        max_length=TEST_CASE_ID_MAX,
         pattern=STABLE_ID_PATTERN,
         description=(
             "Stable identifier, unique within the scenario. Epic 4 results reference the test case by this ID, "
@@ -59,12 +70,14 @@ class Vulnerability(BaseModel):
     id: str | None = Field(
         default=None,
         min_length=1,
+        max_length=VULNERABILITY_ID_MAX,
         pattern=NOT_BLANK_PATTERN,
         description="Optional CVE or project-specific vulnerability identifier.",
     )
-    name: str = Field(min_length=1, pattern=NOT_BLANK_PATTERN)
+    name: str = Field(min_length=1, max_length=NAME_MAX, pattern=NOT_BLANK_PATTERN)
     version: str = Field(
         min_length=1,
+        max_length=VULNERABILITY_VERSION_MAX,
         pattern=NOT_BLANK_PATTERN,
         description="Version of the vulnerability definition or capability under test.",
     )
@@ -78,9 +91,14 @@ class Scenario(BaseModel):
     # Only "1.0" exists right now. Bump this when the file format changes.
     scenario_format_version: Literal["1.0"] = Field(description="Version of this scenario file format.")
     scenario_id: str = Field(
-        min_length=1, pattern=STABLE_ID_PATTERN, description="Stable identifier for the scenario."
+        min_length=1,
+        max_length=SCENARIO_ID_MAX,
+        pattern=STABLE_ID_PATTERN,
+        description="Stable identifier for the scenario.",
     )
-    scenario_name: str = Field(min_length=1, pattern=NOT_BLANK_PATTERN, description="Human-readable scenario name.")
+    scenario_name: str = Field(
+        min_length=1, max_length=NAME_MAX, pattern=NOT_BLANK_PATTERN, description="Human-readable scenario name."
+    )
     description: str | None = None
     target_template: str = Field(
         min_length=1,

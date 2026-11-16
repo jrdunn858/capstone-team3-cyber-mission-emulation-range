@@ -1,4 +1,34 @@
-"""Example requests and responses for the scenario endpoints (5.5.1, 5.5.5), shown in /docs."""
+"""Example requests and responses for the scenario endpoints (5.5.1, 5.5.2, 5.5.5), shown in /docs."""
+
+# The start of data/scenario.schema.json. GET /api/scenarios/schema answers the whole file; it's
+# shortened here so this example, and docs/api/openapi.json, don't change whenever the format does.
+SCENARIO_SCHEMA = {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "OCMER Scenario",
+    "type": "object",
+    "additionalProperties": False,
+    "required": [
+        "scenario_format_version",
+        "scenario_id",
+        "scenario_name",
+        "target_template",
+        "vulnerability",
+        "environment_config",
+        "test_cases",
+    ],
+    "properties": {
+        "scenario_format_version": {"type": "string", "const": "1.0"},
+        "scenario_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 93,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+            "description": "Stable identifier for the scenario.",
+        },
+    },
+}
+
+SCHEMA_UNAVAILABLE = {"detail": "The scenario format is missing from the server"}
 
 SCENARIO = {
     "scenario_format_version": "1.0",

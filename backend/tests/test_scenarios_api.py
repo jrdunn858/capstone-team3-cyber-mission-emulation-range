@@ -1,11 +1,13 @@
 """POST /api/scenarios, approving or rejecting a saved scenario's plan (5.5.1), counting them (5.11.3),
-and listing, reading and deleting them (5.5.5).
+listing, reading and deleting them (5.5.5), and what the New scenario form relies on (5.5.2).
 
 Needs a running PostgreSQL (see README). Skipped if it can't connect.
 """
 
+import copy
 import json
 import logging
+import re
 from pathlib import Path
 
 import psycopg
@@ -164,6 +166,147 @@ def test_validate_answers_an_invalid_scenario_the_same_way(api_client):
     assert response.status_code == 422
     ScenarioInvalid.model_validate(response.json())
     assert [error["path"] for error in response.json()["errors"]] == ["vulnerability", "environment_config"]
+
+
+# What the dashboard's New scenario form (5.5.2) relies on: it shows each problem under the field its
+# path names, it leaves out optional fields that are empty, and it shows the format's length limits.
+
+SCHEMA = json.loads((Path(__file__).resolve().parents[2] / "data" / "scenario.schema.json").read_text(encoding="utf-8"))
+VULNERABILITY = SCHEMA["properties"]["vulnerability"]["properties"]
+
+# Each field with a length limit, by the path its errors name, with where it's saved: table, column
+# and how much of the column something else takes. A scenario's configuration is saved as
+# "<scenario_id> config", so the ID also has to fit in config_name with " config" after it.
+LIMITED_FIELDS = {
+    "scenario_id": (
+        SCHEMA["properties"]["scenario_id"],
+        [("test_plans", "scenario_key", 0), ("environment_configurations", "config_name", len(" config"))],
+    ),
+    "scenario_name": (SCHEMA["properties"]["scenario_name"], [("test_plans", "title", 0)]),
+    "vulnerability.id": (VULNERABILITY["id"], [("test_plans", "vulnerability_code", 0)]),
+    "vulnerability.name": (VULNERABILITY["name"], [("test_plans", "vulnerability_name", 0)]),
+    "vulnerability.version": (VULNERABILITY["version"], [("test_plans", "vulnerability_version", 0)]),
+    "test_cases[0].test_case_id": (
+        SCHEMA["$defs"]["test_case"]["properties"]["test_case_id"],
+        [("test_plan_cases", "test_case_key", 0), ("test_cases", "name", 0)],
+    ),
+}
+
+
+def set_field(scenario, path, value):
+    """Set the field that an error path such as test_cases[0].test_case_id names."""
+    keys = [int(part[1:-1]) if part.startswith("[") else part for part in re.findall(r"\[\d+\]|\w+", path)]
+    target = scenario
+    for key in keys[:-1]:
+        target = target[key]
+    target[keys[-1]] = value
+
+
+def test_each_length_limit_is_what_its_database_columns_hold(conn):
+    for path, (field, columns) in LIMITED_FIELDS.items():
+        room = min(
+            conn.execute(
+                "SELECT character_maximum_length FROM information_schema.columns"
+                " WHERE table_schema = 'ocmer' AND table_name = %s AND column_name = %s",
+                (table, column),
+            ).fetchone()[0]
+            - taken
+            for table, column, taken in columns
+        )
+        assert field["maxLength"] == room, path
+
+
+def test_a_scenario_with_every_field_at_its_length_limit_is_saved_whole(api_client, conn, example_data):
+    scenario = copy.deepcopy(example_data)
+    for path, (field, _) in LIMITED_FIELDS.items():
+        set_field(scenario, path, "a" * field["maxLength"])
+
+    response = api_client.post("/api/scenarios", json=scenario)
+
+    assert response.status_code == 201
+    assert api_client.get(f"/api/scenarios/{scenario['scenario_id']}").json()["scenario"] == scenario
+
+
+@pytest.mark.parametrize("path", list(LIMITED_FIELDS))
+def test_a_field_over_its_length_limit_is_a_422_at_that_field(api_client, conn, example_data, path):
+    scenario = copy.deepcopy(example_data)
+    set_field(scenario, path, "a" * (LIMITED_FIELDS[path][0]["maxLength"] + 1))
+
+    response = api_client.post("/api/scenarios", json=scenario)
+
+    assert response.status_code == 422
+    assert [(error["path"], error["type"]) for error in response.json()["errors"]] == [(path, "string_too_long")]
+    assert plan_count(conn) == 0
+
+
+def test_each_field_the_form_shows_reports_its_problem_at_that_fields_path(api_client, conn, example_data):
+    scenario = {
+        **example_data,
+        "scenario_id": "has spaces",
+        "scenario_name": "   ",
+        "target_template": "",
+        "vulnerability": {"id": "", "name": "", "version": " "},
+        "test_cases": [{"test_case_id": "-tc", "action": "", "expected_outcome": " "}],
+    }
+
+    response = api_client.post("/api/scenarios", json=scenario)
+
+    assert response.status_code == 422
+    assert sorted(error["path"] for error in response.json()["errors"]) == [
+        "scenario_id",
+        "scenario_name",
+        "target_template",
+        "test_cases[0].action",
+        "test_cases[0].expected_outcome",
+        "test_cases[0].test_case_id",
+        "vulnerability.id",
+        "vulnerability.name",
+        "vulnerability.version",
+    ]
+    assert plan_count(conn) == 0
+
+
+def test_a_settings_value_that_is_not_text_is_reported_at_its_name(api_client, conn, example_data):
+    response = api_client.post("/api/scenarios", json={**example_data, "environment_config": {"replicas": 2}})
+
+    assert response.status_code == 422
+    assert [error["path"] for error in response.json()["errors"]] == ["environment_config.replicas"]
+
+
+@pytest.mark.parametrize(
+    ("path", "empty"), [("description", None), ("vulnerability.id", None), ("vulnerability.id", "")]
+)
+def test_an_optional_field_that_is_empty_is_refused_so_the_form_leaves_it_out(
+    api_client, conn, example_data, path, empty
+):
+    scenario = copy.deepcopy(example_data)
+    set_field(scenario, path, empty)
+
+    response = api_client.post("/api/scenarios", json=scenario)
+
+    assert response.status_code == 422
+    assert [error["path"] for error in response.json()["errors"]] == [path]
+    holder, name = (scenario, "description") if path == "description" else (scenario["vulnerability"], "id")
+    del holder[name]
+    assert api_client.post("/api/scenarios", json=scenario).status_code == 201
+
+
+@pytest.mark.parametrize("scenario_id", ["new", "New", "schema", "SCHEMA", "approval-counts"])
+def test_an_id_that_names_a_page_is_a_422_and_nothing_is_saved(api_client, conn, example_data, scenario_id):
+    response = api_client.post("/api/scenarios", json={**example_data, "scenario_id": scenario_id})
+
+    assert response.status_code == 422
+    [error] = response.json()["errors"]
+    assert (error["path"], error["type"]) == ("scenario_id", "reserved_scenario_id")
+    assert repr(scenario_id) in error["message"]
+    assert plan_count(conn) == 0
+
+
+@pytest.mark.parametrize("scenario_id", ["new-ssh-check", "schema-v2", "approval-counts-2"])
+def test_an_id_that_only_starts_like_a_page_name_is_saved(api_client, conn, example_data, scenario_id):
+    response = api_client.post("/api/scenarios", json={**example_data, "scenario_id": scenario_id})
+
+    assert response.status_code == 201
 
 
 def test_approving_a_draft_records_who_and_when_and_it_can_be_run(api_client, conn, draft):

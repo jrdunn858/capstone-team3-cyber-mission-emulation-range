@@ -359,6 +359,7 @@ npm install       # install dependencies
 npm run dev       # start the dev server at http://localhost:5173 using mock data
 npm run dev:api   # start the dev server using the backend at http://localhost:8000
 npm run build     # type-check and build for production into dashboard/dist
+npm test          # run the unit tests once (needs Node.js 22.22+ or 24.15+, for jsdom)
 ```
 
 `npm run dev` runs in **mock mode**: API requests are answered from the sample responses in

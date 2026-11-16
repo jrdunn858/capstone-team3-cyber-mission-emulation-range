@@ -19,6 +19,7 @@ import type {
   ApprovalStatus,
   ApproveRequest,
   AttackerEvent,
+  FieldError,
   KillRequest,
   KillResponse,
   OllamaStatus,
@@ -28,7 +29,9 @@ import type {
   RejectRequest,
   RunDetail,
   RunSummary,
+  SavedScenario,
   SavedScenarioDetail,
+  ScenarioSchema,
   ScenarioSummary,
 } from './types'
 
@@ -64,6 +67,9 @@ const START_BACKEND = 'Check that the backend is running (./run-backend.ps1 star
  * - detail: a message suitable for showing to the user. It is the backend's own error message
  *   when there is one.
  *
+ * - errors: for the 422 an invalid scenario gets, each problem with its field, so the New scenario
+ *   form (5.5.2) can show each one next to its field. Empty for every other error.
+ *
  * Stores catch ApiError and keep detail in their error state for pages to display; a store can
  * also check status, for example to show a "Run not found" page on 404.
  */
@@ -71,6 +77,7 @@ export class ApiError extends Error {
   constructor(
     readonly status: number,
     readonly detail: string,
+    readonly errors: FieldError[] = [],
   ) {
     super(detail)
     this.name = 'ApiError'
@@ -170,6 +177,29 @@ export function getApprovalCounts(): Promise<ApprovalCounts> {
 export function listScenarios(approvalStatus?: ApprovalStatus): Promise<ScenarioSummary[]> {
   const query = approvalStatus ? `?approval_status=${encodeURIComponent(approvalStatus)}` : ''
   return request('GET', `/api/scenarios${query}`)
+}
+
+/**
+ * Get the scenario format (GET /api/scenarios/schema): the JSON Schema in data/scenario.schema.json
+ * that saving a scenario checks it against, read by the backend each time.
+ *
+ * Used by the scenario form store (task 5.5.2), which draws the New scenario form from it. Rejects
+ * with ApiError status 500 when the backend can't find or read the file.
+ */
+export function getScenarioSchema(): Promise<ScenarioSchema> {
+  return request('GET', '/api/scenarios/schema')
+}
+
+/**
+ * Save a scenario a person wrote (POST /api/scenarios). It's saved approved, so it can be run.
+ *
+ * Used by the scenario form store when the operator selects Save on the New scenario page (task
+ * 5.5.2). Rejects with ApiError status 422 when the scenario isn't valid, with each problem and its
+ * field in errors; 409 when its scenario_id is already saved or another scenario uses its
+ * scenario_name; and 503 when the database can't be reached. Nothing is saved then.
+ */
+export function saveScenario(scenario: Record<string, unknown>): Promise<SavedScenario> {
+  return request('POST', '/api/scenarios', scenario)
 }
 
 /**
@@ -273,7 +303,7 @@ async function request<T>(method: 'GET' | 'POST', path: string, body?: unknown):
     const fallback = [502, 503, 504].includes(response.status)
       ? `Could not reach the API server (${response.status}). ${START_BACKEND}`
       : `Request failed (${response.status}).`
-    throw new ApiError(response.status, errorDetail(data) ?? fallback)
+    throw new ApiError(response.status, errorDetail(data) ?? fallback, fieldErrors(data))
   }
   if (data === undefined) {
     throw new ApiError(0, 'The API server returned a response that is not valid JSON.')
@@ -295,4 +325,16 @@ function errorDetail(data: unknown): string | undefined {
     return detail.map((item) => (typeof item?.msg === 'string' ? item.msg : String(item))).join('; ')
   }
   return undefined
+}
+
+/**
+ * The problems an invalid scenario's 422 lists with their fields ({"detail": "...", "errors": [...]},
+ * ScenarioInvalid in the contract), or an empty array for any other error body.
+ */
+function fieldErrors(data: unknown): FieldError[] {
+  if (typeof data !== 'object' || data === null || !('errors' in data) || !Array.isArray(data.errors)) return []
+  return data.errors.filter(
+    (item): item is FieldError =>
+      typeof item?.path === 'string' && typeof item.message === 'string' && typeof item.type === 'string',
+  )
 }

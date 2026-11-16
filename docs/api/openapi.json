@@ -654,7 +654,7 @@
           "scenarios"
         ],
         "summary": "Save a scenario",
-        "description": "Save a scenario a person wrote, so it can be run (5.5.1).\n\nThe scenario is checked with the shared validator first, so an invalid one is never saved and\ngets a 422 listing each problem and its field. A scenario saved here is approved. AI-drafted\nscenarios are saved waiting for approval by the AI planner handoff (2.5.2) instead. This can't\nchange a saved scenario, and two scenarios can't share a scenario_name, so both get a 409.",
+        "description": "Save a scenario a person wrote, so it can be run (5.5.1).\n\nThe scenario is checked with the shared validator first, so an invalid one is never saved and\ngets a 422 listing each problem and its field. A scenario saved here is approved. AI-drafted\nscenarios are saved waiting for approval by the AI planner handoff (2.5.2) instead. This can't\nchange a saved scenario, and two scenarios can't share a scenario_name, so both get a 409. The\nIDs new, schema and approval-counts name pages, so they get a 422.",
         "operationId": "save_scenario_endpoint_api_scenarios_post",
         "requestBody": {
           "required": true,
@@ -796,6 +796,71 @@
                 },
                 "example": {
                   "detail": "The database is not reachable."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scenarios/schema": {
+      "get": {
+        "tags": [
+          "scenarios"
+        ],
+        "summary": "Get the scenario format",
+        "description": "The scenario format, data/scenario.schema.json, as it is (5.5.2).\n\nIt's the file the shared validator checks every scenario against, read on each request as the\nvalidator reads it, so the two always agree. The dashboard's New scenario form is drawn from it, so\na field added to the format shows in the form.",
+        "operationId": "get_scenario_schema_api_scenarios_schema_get",
+        "responses": {
+          "200": {
+            "description": "The scenario format: the JSON Schema (2020-12) that saving a scenario checks it against.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Get Scenario Schema Api Scenarios Schema Get"
+                },
+                "example": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "title": "OCMER Scenario",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "scenario_format_version",
+                    "scenario_id",
+                    "scenario_name",
+                    "target_template",
+                    "vulnerability",
+                    "environment_config",
+                    "test_cases"
+                  ],
+                  "properties": {
+                    "scenario_format_version": {
+                      "type": "string",
+                      "const": "1.0"
+                    },
+                    "scenario_id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 93,
+                      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+                      "description": "Stable identifier for the scenario."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The format's file is missing from the server or isn't valid JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "detail": "The scenario format is missing from the server"
                 }
               }
             }
@@ -2263,6 +2328,7 @@
           },
           "scenario_id": {
             "type": "string",
+            "maxLength": 93,
             "minLength": 1,
             "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
             "title": "Scenario Id",
@@ -2270,6 +2336,7 @@
           },
           "scenario_name": {
             "type": "string",
+            "maxLength": 150,
             "minLength": 1,
             "pattern": "\\S",
             "title": "Scenario Name",
@@ -2392,6 +2459,7 @@
         "properties": {
           "test_case_id": {
             "type": "string",
+            "maxLength": 100,
             "minLength": 1,
             "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
             "title": "Test Case Id",
@@ -2538,6 +2606,7 @@
             "anyOf": [
               {
                 "type": "string",
+                "maxLength": 50,
                 "minLength": 1,
                 "pattern": "\\S"
               },
@@ -2550,12 +2619,14 @@
           },
           "name": {
             "type": "string",
+            "maxLength": 150,
             "minLength": 1,
             "pattern": "\\S",
             "title": "Name"
           },
           "version": {
             "type": "string",
+            "maxLength": 50,
             "minLength": 1,
             "pattern": "\\S",
             "title": "Version",
