@@ -1,0 +1,12 @@
+// TSConfig for the unit tests (task 5.6.1): every file in a __tests__ folder under src, which
+// tsconfig.app.json leaves out. `vue-tsc --build` (npm run type-check, part of npm run build) checks
+// them with the app's own settings, so a test that uses a field or function the app doesn't have
+// fails the build.
+{
+  "extends": "./tsconfig.app.json",
+  "include": ["env.d.ts", "src/**/__tests__/*"],
+  "exclude": [],
+  "compilerOptions": {
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.vitest.tsbuildinfo"
+  }
+}
