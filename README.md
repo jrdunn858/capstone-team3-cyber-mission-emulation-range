@@ -278,8 +278,10 @@ docker exec ocmer-backend docker-entrypoint.sh python /repo/backend/scripts/run_
 ```
 
 The run pipeline (5.14.1) creates the run and its environment, starts the environment, finishes the
-run, removes the environment and records the cleanup check. The run shows in the dashboard
-meanwhile (its page has a Refresh button), and the command prints it when it's over. Nothing executes test cases yet (2.6.3), so
+run, removes the environment and records the cleanup check. While the environment is up it measures
+the run's peak CPU and memory (5.14.2). The run shows in the dashboard meanwhile (its page has a
+Refresh button), and the command prints it when it's over. Killing the run from its page stops the
+pipeline too (5.14.3). Nothing executes test cases yet (2.6.3), so
 for now every run ends as failed with its test cases not run. Without `--pipeline` the command
 stops once the environment is created, and leaves it there.
 

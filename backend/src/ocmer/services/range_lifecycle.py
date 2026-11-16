@@ -172,10 +172,21 @@ transient ``marked for removal`` state right after an error."""
 DOCKER_TIMEOUT_SECONDS = 10
 """Time limit for a quick Docker call: a lookup, or force-removing containers or a network.
 
-These normally take under a second. Killing a run only makes quick calls, so if
-Docker stops responding the kill fails after a few of them, inside
-``ocmer.db.runs.STALE_KILL_SECONDS``.
+These normally take under a second. Killing a run only makes quick calls, and a
+removal that ran out of time isn't tried again (``kill`` reports it, and
+``ocmer.services.kill_switch`` stops there). So if Docker stops responding, a kill
+ends within about 40 seconds, inside ``ocmer.db.runs.STALE_KILL_SECONDS``, after
+which another request may take it over.
 """
+
+TIMED_OUT = 124
+"""The return code ``_run`` gives a best-effort call that ran out of time."""
+
+_REGISTRY_REPLACE_ATTEMPTS = 5
+"""Tries at swapping in a new registry file. On Windows the swap fails while
+another process has the file open, which lasts only a moment."""
+
+_REGISTRY_REPLACE_RETRY_SECONDS = 0.05
 
 DOCKER_SLOW_TIMEOUT_SECONDS = 120
 """Time limit for a call that waits on containers: start, stop, cp or compose up.
@@ -908,7 +919,9 @@ class DockerComposeRangeLifecycle:
 
         Returns ``status`` ``killed`` with ``removed_containers`` /
         ``removed_network`` naming what was removed and ``leftovers``
-        reporting what (if anything) remains. Only a malformed
+        reporting what (if anything) remains. ``removal_timed_out`` is
+        true when a removal ran out of time, so trying it again would
+        likely only wait as long once more. Only a malformed
         ``range_id`` (``InvalidRangeError``) or a Docker that can't say
         what is left (``RangeOperationError``) raise — an unanswerable
         leftover check is an error, never a silent ``clean``.
@@ -944,6 +957,7 @@ class DockerComposeRangeLifecycle:
         )
         removed_containers: list[str] = []
         removed_network: str | None = None
+        removal_timed_out = False
         if listing.returncode != 0:
             # An unanswerable leftover check is an error, never a "clean" report.
             leftover_containers = self._list_containers(project)
@@ -951,10 +965,14 @@ class DockerComposeRangeLifecycle:
             containers = listing.stdout.split()
             network_exists = self._tolerant_network_exists(network)
             if containers:
-                if self._run(["docker", "rm", "-f", *containers], check=False).returncode == 0:
+                removal = self._run(["docker", "rm", "-f", *containers], check=False)
+                removal_timed_out |= removal.returncode == TIMED_OUT
+                if removal.returncode == 0:
                     removed_containers = sorted(containers)
             if network_exists:
-                if self._run(["docker", "network", "rm", network], check=False).returncode == 0:
+                removal = self._run(["docker", "network", "rm", network], check=False)
+                removal_timed_out |= removal.returncode == TIMED_OUT
+                if removal.returncode == 0:
                     removed_network = network
             # Leftover check (tasks 1.4.3/1.4.4): report what remains instead
             # of failing the kill. The tolerant listing can't distinguish
@@ -985,6 +1003,7 @@ class DockerComposeRangeLifecycle:
             "status": "killed",
             "removed_containers": removed_containers,
             "removed_network": removed_network,
+            "removal_timed_out": removal_timed_out,
             "leftovers": leftovers,
             "message": message,
         }
@@ -1086,11 +1105,36 @@ class DockerComposeRangeLifecycle:
         return registry
 
     def _save_registry(self, registry: dict) -> None:
-        """Write the range registry, creating the data directory if needed."""
+        """Write the range registry, creating the data directory if needed.
+
+        The registry is written to a temporary file that then replaces it,
+        so a reader always finds a whole file. A half-written one reads as
+        empty, and a range created at that moment would then write back only
+        its own entry, dropping every other range's.
+        """
         self._registry_path.parent.mkdir(parents=True, exist_ok=True)
-        self._registry_path.write_text(
-            json.dumps(registry, indent=2) + "\n", encoding="utf-8"
-        )
+        with tempfile.NamedTemporaryFile(
+            "w",
+            encoding="utf-8",
+            dir=self._registry_path.parent,
+            prefix=f".{self._registry_path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as temporary:
+            temporary.write(json.dumps(registry, indent=2) + "\n")
+        try:
+            for attempt in range(_REGISTRY_REPLACE_ATTEMPTS):
+                try:
+                    os.replace(temporary.name, self._registry_path)
+                    break
+                except PermissionError:
+                    # Windows refuses while another process has the registry open.
+                    if attempt == _REGISTRY_REPLACE_ATTEMPTS - 1:
+                        raise
+                    time.sleep(_REGISTRY_REPLACE_RETRY_SECONDS)
+        finally:
+            with suppress(FileNotFoundError):
+                os.remove(temporary.name)
 
     def _record_range(self, range_id: str, **entry: object) -> None:
         """Add or replace a range's registry entry (used by create)."""
@@ -1380,7 +1424,7 @@ class DockerComposeRangeLifecycle:
             if check:
                 raise RangeOperationError(message) from exc
             # Best-effort callers only look at the return code, so they carry on as after any failure.
-            return subprocess.CompletedProcess(cmd, 124, stdout="", stderr=message)
+            return subprocess.CompletedProcess(cmd, TIMED_OUT, stdout="", stderr=message)
         if check and result.returncode != 0:
             detail = (result.stderr or result.stdout or "").strip()
             raise RangeOperationError(f"command failed: {' '.join(cmd)}\n{detail}")

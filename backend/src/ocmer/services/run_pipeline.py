@@ -10,14 +10,30 @@ run_pipeline does everything after that, in this order:
     tear down   remove the environment, check that nothing is left and       tear_down_environment,
                 record the result. This step always runs.                    record_cleanup
 
+From when the environment is up until the run is finished, the run's CPU and memory are measured
+with the Epic 4 resource monitor (RunResourceMonitor, 4.2), and the peaks are saved on the run with
+record_metrics (5.14.2). A sample that can't be taken is skipped, and nothing about measuring can
+stop a run.
+
 When a step can't be done:
 
 - The environment can't be created or started: the run ends as error with the reason, and the
   teardown removes whatever was created.
-- An operator kills the run (POST /api/runs/{run_id}/kill): the pipeline's next change to the run
-  is refused (InvalidRunTransition), so it stops there and leaves the kill record as it is. It
-  still tears down, because a kill that arrives while the environment is being created finds
-  nothing to remove.
+- An operator kills the run (POST /api/runs/{run_id}/kill, 5.14.3): from the moment the kill is
+  claimed, the pipeline's changes to the run are refused (InvalidRunTransition), test case results
+  included. The pipeline then waits for the kill to end (unless_killed in ocmer.db.runs):
+  - The kill finished: the pipeline stops and leaves the kill record as it is.
+  - The kill failed and was released (the endpoint answered 502): the run is still active, so the
+    pipeline carries on. It makes the refused change again, and if a result was refused, it
+    executes the test cases that still have none.
+  - The kill's request never finished (its claim is older than STALE_KILL_SECONDS): the pipeline
+    finishes the kill with the operator's record, and tears down itself.
+  The pipeline never tears down while a kill is in progress, so the two don't remove the
+  environment at the same time, and its check comes after the kill's. It does still tear down
+  after a kill, because one that arrives while the environment is being created finds nothing to
+  remove.
+  A step in progress at the kill ends when the kill removes the target it runs in (2.6.3's steps
+  use docker exec), and its result is refused.
 - Anything unexpected: the run ends as error with the exception as the reason, the teardown
   still runs, and the exception is raised again.
 
@@ -30,13 +46,13 @@ Left for later tasks:
 
 - 2.6.3 executes the test cases. Until then execute_test_cases does nothing, so every test case
   ends as not_run and every run as failed.
-- 5.14.3 handles the rest of a kill: one still in progress when the pipeline tears down, and one
-  that fails and is released, which leaves the run active with nothing carrying it out.
 - 5.14.4 handles a run cut short when the server stops.
 """
 
+import dataclasses
 import logging
 import threading
+from collections.abc import Callable
 from typing import Any, Protocol
 
 import psycopg
@@ -50,8 +66,11 @@ from ocmer.db.runs import (
     finish_run,
     mark_run_started,
     overall_result,
+    pending_test_case_ids,
     provision_environment,
     record_cleanup,
+    record_metrics,
+    unless_killed,
 )
 from ocmer.db.setup import with_timeout
 from ocmer.services.kill_switch import Cleanup, cleanup_result, named_leftovers
@@ -62,8 +81,17 @@ from ocmer.services.range_lifecycle import (
     RangeLifecycle,
     setup_lifecycle_logging,
 )
+from ocmer.services.resource_monitor import RunResourceMonitor
 
 logger = logging.getLogger("ocmer.lifecycle")
+
+# How long the monitor waits between samples, in seconds. A sample itself takes about 2 seconds,
+# because docker stats measures CPU over an interval.
+MONITOR_INTERVAL_SECONDS = 1.0
+
+# How long the pipeline waits for a sample in progress before it finishes the run. Waiting means
+# even a run whose test cases take no time gets the sample that began when its environment came up.
+MONITOR_STOP_SECONDS = 10
 
 
 class PipelineLifecycle(RangeLifecycle, Protocol):
@@ -78,6 +106,8 @@ def run_pipeline(
     conn: psycopg.Connection,
     test_plan: TestPlan,
     lifecycle: PipelineLifecycle | None = None,
+    *,
+    save_each_sample: bool = False,
 ) -> None:
     """Carry a pending run to its end, then tear its environment down and record the cleanup.
 
@@ -90,6 +120,12 @@ def run_pipeline(
     failure is raised, after the run is saved as error and its environment removed. lifecycle is
     for tests; by default it's the Docker Compose lifecycle, with its operations logged to
     lifecycle.log.
+
+    The run's peak CPU and memory are saved when measuring stops, just before the run is finished.
+    With save_each_sample, each sample is also saved as it's taken, on a database connection of its
+    own (settings.database_url), so the dashboard shows the peaks while the run is still going.
+    start_pipeline does this; a caller whose connection is the only way to the run, as a test's
+    is, doesn't.
     """
     run_key = test_plan.run_key
     if lifecycle is None:
@@ -104,6 +140,7 @@ def run_pipeline(
     logger.info("range_id=%s op=pipeline event=begin scenario=%s", run_key, test_plan.scenario.scenario_id)
     outcome = "provisioning_failed"  # for the log; the run record says how the run ended
     remove = True
+    monitor = None
     try:
         try:
             environment = provision_environment(conn, test_plan, lifecycle, start=True)
@@ -112,13 +149,22 @@ def run_pipeline(
             # already existed under this ID isn't this run's to remove.
             remove = not isinstance(error, DuplicateRangeError)
             return
-        mark_run_started(conn, run_key)
-        execute_test_cases(conn, test_plan, environment)
-        with conn.transaction():
-            outcome = overall_result(conn, run_key)
-            finish_run(conn, run_key, outcome)
+        monitor = _start_monitor(run_key, lifecycle, save_each_sample)
+        # Each change waits out a kill in progress, and is made again if the kill fails.
+        unless_killed(conn, run_key, lambda: mark_run_started(conn, run_key))
+        unless_killed(
+            conn,
+            run_key,
+            lambda: execute_test_cases(conn, test_plan, environment),
+            # After a failed kill: the test cases with no result yet, the refused one among them.
+            again=lambda: execute_test_cases(conn, _with_pending_test_cases(conn, test_plan), environment),
+        )
+        # Measured while the run is active, so stopped before it's finished.
+        _stop_monitor(conn, run_key, monitor)
+        monitor = None
+        outcome = unless_killed(conn, run_key, lambda: _finish(conn, run_key))
     except InvalidRunTransition:
-        # An operator killed the run, or is killing it. The kill record says how it ended.
+        # An operator killed the run. The kill record says how it ended.
         outcome = "stopped_by_kill"
     except BaseException as error:
         outcome = "crashed"
@@ -126,6 +172,9 @@ def run_pipeline(
         _end_as_error(conn, run_key, describe_failure(what_failed, error))
         raise
     finally:
+        # A kill or a failure skipped the stop above. Measuring ends before the teardown.
+        _stop_monitor(conn, run_key, monitor)
+        # Every change above waited out any kill in progress, so the teardown never overlaps one.
         cleanup = tear_down_environment(run_key, lifecycle, remove=remove)
         record_cleanup(conn, run_key, cleanup.status, cleanup.error)
         logger.info(
@@ -144,8 +193,13 @@ def execute_test_cases(conn: psycopg.Connection, test_plan: TestPlan, environmen
     Return when every test case has a result. The pipeline then finishes the run from the saved
     results (overall_result) and tears the environment down, so don't do either here.
 
-    Let InvalidRunTransition from record_test_result pass through: it means an operator killed the
-    run, and the pipeline stops and cleans up. Any other exception ends the run as error, with the
+    Let InvalidRunTransition from record_test_result pass through: it means an operator is killing
+    the run, and from that moment no result is recorded. The pipeline waits for the kill: if it
+    finishes, the pipeline stops and cleans up. If it fails, the pipeline calls this again with
+    only the test cases that still have no result, so the refused one runs again (5.14.3). The kill
+    removes the target before anything else, which ends a step running in it with docker exec. A
+    step that runs anywhere else would have to notice the kill itself. Any other exception ends the
+    run as error, with the
     exception as the reason.
     """
 
@@ -233,18 +287,86 @@ def _default_lifecycle() -> DockerComposeRangeLifecycle:
 
 
 def _end_as_error(conn: psycopg.Connection, run_key: str, reason: str) -> None:
-    """Save the run as error with the reason, unless it has already ended or an operator is killing it."""
+    """Save the run as error with the reason, unless it has already ended or an operator kills it.
+
+    A kill in progress is waited out first: if it fails, the error is saved then."""
     try:
-        finish_run(conn, run_key, "error", error_reason=reason)
+        unless_killed(conn, run_key, lambda: finish_run(conn, run_key, "error", error_reason=reason))
     except InvalidRunTransition:
         pass
+
+
+def _finish(conn: psycopg.Connection, run_key: str) -> str:
+    """Finish the run from its saved results, as passed or failed, and return which."""
+    with conn.transaction():
+        outcome = overall_result(conn, run_key)
+        finish_run(conn, run_key, outcome)
+    return outcome
+
+
+def _with_pending_test_cases(conn: psycopg.Connection, test_plan: TestPlan) -> TestPlan:
+    """The test plan with only the test cases that have no result yet."""
+    pending = set(pending_test_case_ids(conn, test_plan.run_key))
+    test_cases = [case for case in test_plan.scenario.test_cases if case.test_case_id in pending]
+    return dataclasses.replace(test_plan, scenario=test_plan.scenario.model_copy(update={"test_cases": test_cases}))
+
+
+def _start_monitor(
+    run_key: str, lifecycle: PipelineLifecycle, save_each_sample: bool
+) -> RunResourceMonitor | None:
+    """Start measuring the run's environment (5.14.2). Returns None if the monitor can't start,
+    which only means the run isn't measured."""
+    try:
+        monitor = RunResourceMonitor(
+            run_key,
+            run_key,  # the run's environment is the range with the run's ID
+            lifecycle,
+            interval_seconds=MONITOR_INTERVAL_SECONDS,
+            on_sample=_save_sample(run_key) if save_each_sample else None,
+        )
+        monitor.start()
+    except Exception as error:
+        logger.warning("range_id=%s op=pipeline event=not_measured error=%s", run_key, error)
+        return None
+    return monitor
+
+
+def _stop_monitor(conn: psycopg.Connection, run_key: str, monitor: RunResourceMonitor | None) -> None:
+    """Stop measuring and save the run's peaks on it. Never raises: a run whose peaks can't be
+    saved carries on without them."""
+    if monitor is None:
+        return
+    if not monitor.stop(timeout=MONITOR_STOP_SECONDS):
+        logger.warning(
+            "range_id=%s op=pipeline event=sample_unfinished after_seconds=%s", run_key, MONITOR_STOP_SECONDS
+        )
+    peaks = monitor.summary()
+    try:
+        record_metrics(
+            conn, run_key, peak_cpu_percent=peaks["peak_cpu_percent"], peak_memory_mb=peaks["peak_memory_mb"]
+        )
+    except Exception as error:
+        logger.warning("range_id=%s op=pipeline event=peaks_not_saved error=%s", run_key, error)
+
+
+def _save_sample(run_key: str) -> Callable[[dict[str, Any]], None]:
+    """Save each sample on the run as the monitor takes it, on a database connection of its own, so
+    the dashboard shows the peaks during the run. record_metrics keeps only the highest."""
+
+    def save(sample: dict[str, Any]) -> None:
+        with psycopg.connect(with_timeout(settings.database_url), autocommit=True) as conn:
+            record_metrics(
+                conn, run_key, peak_cpu_percent=sample["cpu_percent"], peak_memory_mb=sample["memory_mb"]
+            )
+
+    return save
 
 
 def _run_in_background(test_plan: TestPlan, lifecycle: PipelineLifecycle | None) -> None:
     try:
         # Autocommit, so each step is saved as it happens.
         with psycopg.connect(with_timeout(settings.database_url), autocommit=True) as conn:
-            run_pipeline(conn, test_plan, lifecycle)
+            run_pipeline(conn, test_plan, lifecycle, save_each_sample=True)
     except Exception:
         # Nothing waits for this thread, so the log is the only place left to report to. Whatever
         # the pipeline could save is already on the run record.

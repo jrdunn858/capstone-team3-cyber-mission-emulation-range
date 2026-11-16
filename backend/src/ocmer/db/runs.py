@@ -18,8 +18,11 @@ ends as error can say why (finish_run's error_reason).
 
 The kill endpoint (POST /api/runs/{run_id}/kill) claims the kill before it tears
 the environment down, so only one request does the teardown. While a kill is in
-progress the run can't be started or finished any other way, and if the
-environment can't be stopped, release_kill leaves the run as it was.
+progress the run can't be started, given test case results or finished any other
+way, and if the environment can't be stopped, release_kill leaves the run as it
+was. Whatever carries the run out waits such a kill out (wait_for_kill,
+unless_killed, 5.14.3): it stops if the kill finishes, and carries on if the kill
+is released.
 
 Creating a run also records a pending result for each of the scenario's test
 cases, so the run shows every test case from the start. Finishing the run marks
@@ -31,11 +34,13 @@ record_metrics. The dashboard API shows all of this on the run detail page
 """
 
 import json
+import time
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, TypeVar
 
 import psycopg
 
@@ -65,6 +70,16 @@ EVALUATION_RESULTS = {"PASS": "pass", "FAIL": "fail", "INTERRUPTED": "error"}
 # A kill claimed longer ago than this is from a request that never finished (for example, the server
 # stopped during the teardown), so a new kill request can take it over.
 STALE_KILL_SECONDS = 60
+
+# How often wait_for_kill checks a run while a kill of it is in progress, in seconds.
+KILL_CHECK_SECONDS = 0.5
+
+_KILL_STATE = (
+    "SELECT status, killed_at, killed_at < clock_timestamp() - make_interval(secs => %s)"
+    " FROM ocmer.scenario_executions WHERE run_key = %s"
+)
+
+_Result = TypeVar("_Result")
 
 # The run page shows an error reason whole, and Docker's own output can run to pages (a failed
 # image build), so describe_failure keeps a reason to this many characters.
@@ -327,13 +342,14 @@ def provision_environment(
             step = "started"
             environment = lifecycle.start(test_plan.run_key)
     except RangeError as error:
-        # If an operator killed the run meanwhile, its kill record already says how it ended.
+        reason = describe_failure(f"The environment couldn't be {step}", error)
+        # If an operator killed the run meanwhile, its kill record already says how it ended. A
+        # kill that fails leaves the run active, so the error is saved once it's released.
         with suppress(InvalidRunTransition):
-            finish_run(
+            unless_killed(
                 conn,
                 test_plan.run_key,
-                "error",
-                error_reason=describe_failure(f"The environment couldn't be {step}", error),
+                lambda: finish_run(conn, test_plan.run_key, "error", error_reason=reason),
             )
         raise
 
@@ -562,6 +578,97 @@ def release_kill(conn: psycopg.Connection, run_key: str, claim: KillClaim) -> No
         )
 
 
+def _pause_while_killing(seconds: float) -> None:
+    """How wait_for_kill waits between checks. Tests replace it to act out a kill meanwhile."""
+    time.sleep(seconds)
+
+
+def wait_for_kill(conn: psycopg.Connection, run_key: str) -> str:
+    """Wait while an operator's kill of the run is in progress, and say how it ended (5.14.3).
+
+    Checks the run every KILL_CHECK_SECONDS until one of these is true, and returns it:
+
+    - "free": no kill was in progress, so it returned at once.
+    - "ended": the run has finished: killed, or some other way.
+    - "released": the kill couldn't stop the environment and was released (release_kill), so the
+      run is still pending or running, with no kill record.
+    - "abandoned": the kill was claimed more than STALE_KILL_SECONDS ago, so the request that made
+      it never finished (see claim_kill). finish_abandoned_kill finishes it.
+
+    A kill request ends one way or the other within STALE_KILL_SECONDS, so this waits no longer
+    than that. Pass a connection with no transaction open, so each check sees what the kill
+    request has saved meanwhile. Raises RunNotFound if no run has this ID.
+    """
+    waited = False
+    while True:
+        with conn.transaction():
+            run = conn.execute(_KILL_STATE, (STALE_KILL_SECONDS, run_key)).fetchone()
+        if run is None:
+            raise RunNotFound(f"No run with run_key {run_key!r}")
+        status, killed_at, abandoned = run
+        if status not in ACTIVE_STATUSES:
+            return "ended"
+        if killed_at is None:
+            return "released" if waited else "free"
+        if abandoned:
+            return "abandoned"
+        waited = True
+        _pause_while_killing(KILL_CHECK_SECONDS)
+
+
+def finish_abandoned_kill(conn: psycopg.Connection, run_key: str) -> None:
+    """Finish a kill whose request never did, keeping the claim's who, when and why (5.14.3).
+
+    For a claim older than STALE_KILL_SECONDS (wait_for_kill says "abandoned"): the operator wanted
+    the run stopped, so whatever carries the run out finishes the kill and then tears the
+    environment down itself. If the run has finished meanwhile, or the claim is gone, nothing
+    changes.
+    """
+    with conn.transaction():
+        record = conn.execute(_KILL_RECORD, (run_key,)).fetchone()
+    if record is None or record[2] is None:
+        return  # no such run, or the claim was released just now
+    with suppress(InvalidRunTransition):  # the run has finished meanwhile
+        finish_run(conn, run_key, "killed", killed_by=record[1], kill_reason=record[3])
+
+
+def unless_killed(
+    conn: psycopg.Connection,
+    run_key: str,
+    change: Callable[[], _Result],
+    again: Callable[[], _Result] | None = None,
+) -> _Result:
+    """Make a change to a run, waiting out an operator's kill that is in progress (5.14.3).
+
+    change makes the change, for example lambda: mark_run_started(conn, run_key). If it's refused
+    (InvalidRunTransition) because a kill holds the run, this waits for the kill to end
+    (wait_for_kill):
+
+    - The kill finished: the refusal is raised again, so the caller stops.
+    - The kill failed and was released: the change is made again, with again if it's given, so
+      the run is still carried out, as the kill's 502 answer tells the operator.
+    - The kill's request never finished: the kill is finished with its record
+      (finish_abandoned_kill), and the refusal is raised again.
+
+    A refusal with no kill in progress is tried once more, in case a kill was released in between,
+    and then raised. Returns what the change returns.
+    """
+    attempt = change
+    retried_without_kill = False
+    while True:
+        try:
+            return attempt()
+        except InvalidRunTransition:
+            state = wait_for_kill(conn, run_key)
+            if state == "abandoned":
+                finish_abandoned_kill(conn, run_key)
+            if state == "released" or (state == "free" and not retried_without_kill):
+                retried_without_kill = state == "free"
+                attempt = again or change
+                continue
+            raise
+
+
 def record_test_result(
     conn: psycopg.Connection,
     run_key: str,
@@ -579,6 +686,11 @@ def record_test_result(
     None if it wasn't measured. Recording a test case again replaces its result,
     so a retried test case shows how it last turned out. Once the run has
     finished, its results can't change.
+
+    Once an operator has claimed a kill of the run (claim_kill), results are
+    refused too, so a step cut short by the kill's teardown isn't recorded as how
+    the target behaved: the test case is left pending, and the kill records it as
+    not run.
     """
     if result not in TEST_CASE_RESULTS:
         raise ValueError(f"{result!r} is not a test case result; use one of {sorted(TEST_CASE_RESULTS)}")
@@ -590,21 +702,23 @@ def record_test_result(
             SET result = %s, actual_outcome = %s, duration_seconds = %s
             FROM ocmer.scenario_executions e
             WHERE e.execution_id = r.execution_id AND e.run_key = %s AND e.status = 'running'
-              AND r.test_case_key = %s
+              AND e.killed_at IS NULL AND r.test_case_key = %s
             RETURNING r.test_case_key
             """,
             (result, actual_outcome, duration_seconds, run_key, test_case_id),
         ).fetchone()
         if updated is None:
-            # Say which of the three conditions failed.
-            run = conn.execute(
-                "SELECT status FROM ocmer.scenario_executions WHERE run_key = %s", (run_key,)
-            ).fetchone()
+            # Say which of the conditions failed.
+            run = conn.execute(_KILL_RECORD, (run_key,)).fetchone()
             if run is None:
                 raise RunNotFound(f"No run with run_key {run_key!r}")
             if run[0] != "running":
                 raise InvalidRunTransition(
                     f"Run {run_key!r} is {run[0]}; test case results can only be recorded while it is running"
+                )
+            if run[2] is not None:
+                raise InvalidRunTransition(
+                    f"Run {run_key!r} is being killed; no more test case results can be recorded"
                 )
             raise UnknownTestCase(f"Run {run_key!r} has no test case {test_case_id!r}")
 
@@ -627,6 +741,22 @@ def overall_result(conn: psycopg.Connection, run_key: str) -> str:
             (run_key,),
         ).fetchone()
     return "passed" if total and passed == total else "failed"
+
+
+def pending_test_case_ids(conn: psycopg.Connection, run_key: str) -> list[str]:
+    """The IDs of the run's test cases that have no result yet, in scenario order (5.14.3)."""
+    with conn.transaction():
+        rows = conn.execute(
+            """
+            SELECT r.test_case_key
+            FROM ocmer.scenario_executions e
+            JOIN ocmer.execution_test_results r ON r.execution_id = e.execution_id
+            WHERE e.run_key = %s AND r.result = 'pending'
+            ORDER BY r.execution_order
+            """,
+            (run_key,),
+        ).fetchall()
+    return [row[0] for row in rows]
 
 
 def record_metrics(

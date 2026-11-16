@@ -610,7 +610,8 @@ class _InMemoryPersistenceConn:
         if "UPDATE ocmer.execution_test_results r SET result = %s, actual_outcome = %s, duration_seconds = %s" in q:
             result, actual_outcome, duration_seconds, run_key, test_case_id = params
             for r in self.runs.values():
-                if r["run_key"] == run_key and r["status"] == "running":
+                # No results while a kill is in progress (5.14.3).
+                if r["run_key"] == run_key and r["status"] == "running" and r["killed_at"] is None:
                     for tr in self.run_results:
                         if tr["execution_id"] == r["execution_id"] and tr["test_case_key"] == test_case_id:
                             tr["result"] = result
@@ -903,6 +904,9 @@ def test_persistence_kill_switch_metrics_and_cleanup_status_cases(example_data):
 
     with pytest.raises(InvalidRunTransition):
         finish_run(db, "run-kill-01", "passed")  # type: ignore[arg-type]
+    # Nor can a test case result be recorded while the kill is in progress (5.14.3).
+    with pytest.raises(InvalidRunTransition, match="is being killed"):
+        record_test_result(db, "run-kill-01", "tc-01", "pass")  # type: ignore[arg-type]
 
     release_kill(db, "run-kill-01", claim1)  # type: ignore[arg-type]
 

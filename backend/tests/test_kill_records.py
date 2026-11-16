@@ -5,21 +5,28 @@ Needs a running PostgreSQL (see README). Skipped if it can't connect.
 """
 
 import threading
+from datetime import timedelta
 
 import psycopg
 import pytest
 
 from ocmer.api.schemas.scenarios import Scenario
+from ocmer.db import runs
 from ocmer.db.runs import (
     STALE_KILL_SECONDS,
     InvalidRunTransition,
     RunNotFound,
     claim_kill,
     create_run,
+    finish_abandoned_kill,
     finish_kill,
     finish_run,
     mark_run_started,
+    pending_test_case_ids,
+    record_test_result,
     release_kill,
+    unless_killed,
+    wait_for_kill,
 )
 from ocmer.db.scenarios import save_scenario
 from ocmer.db.setup import prepare_database
@@ -255,3 +262,115 @@ def test_two_requests_claiming_at_once_get_one_claim(empty_database_url, example
     assert results["first"].claimed
     assert not results["second"].claimed
     assert results["second"].killed_by == "first"
+
+
+# ---- Waiting out a kill (5.14.3).
+
+
+@pytest.fixture
+def while_killing(monkeypatch):
+    """What happens while a kill is waited out: each pause runs the next of these functions."""
+    steps = []
+
+    def pause(seconds):
+        assert steps, "waited for a kill longer than the test expected"
+        steps.pop(0)()
+
+    monkeypatch.setattr(runs, "_pause_while_killing", pause)
+    return steps
+
+
+def test_no_test_case_result_is_recorded_once_a_kill_is_claimed(conn, run_key):
+    claim = claim_kill(conn, run_key, "operator", "taking too long")
+
+    # A step cut short by the kill's teardown would otherwise be recorded as how the target behaved.
+    with pytest.raises(InvalidRunTransition, match="is being killed"):
+        record_test_result(conn, run_key, "tc-01", "fail")
+
+    release_kill(conn, run_key, claim)
+    record_test_result(conn, run_key, "tc-01", "pass")
+    assert pending_test_case_ids(conn, run_key) == ["tc-02"]
+
+
+def test_with_no_kill_in_progress_there_is_nothing_to_wait_for(conn, run_key, while_killing):
+    assert wait_for_kill(conn, run_key) == "free"
+
+
+@pytest.mark.parametrize(
+    "kill_ends, state",
+    [
+        (lambda conn, run_key, claim: finish_kill(conn, run_key, claim, "verified"), "ended"),
+        (lambda conn, run_key, claim: release_kill(conn, run_key, claim), "released"),
+        (lambda conn, run_key, claim: age_claim(conn, run_key, STALE_KILL_SECONDS + 1), "abandoned"),
+    ],
+    ids=["finished", "released", "abandoned"],
+)
+def test_waiting_for_a_kill_says_how_it_ended(conn, run_key, while_killing, kill_ends, state):
+    claim = claim_kill(conn, run_key, "operator", "taking too long")
+    while_killing.append(lambda: kill_ends(conn, run_key, claim))
+
+    assert wait_for_kill(conn, run_key) == state
+    assert while_killing == []  # it waited once, while the kill was in progress
+
+
+def test_an_abandoned_kill_is_finished_with_its_record(conn, run_key):
+    claim = claim_kill(conn, run_key, "operator", "taking too long")
+    age_claim(conn, run_key, STALE_KILL_SECONDS + 1)
+
+    finish_abandoned_kill(conn, run_key)
+
+    assert kill_fields(conn, run_key) == (
+        "killed", "operator", claim.killed_at - timedelta(seconds=STALE_KILL_SECONDS + 1), "taking too long"
+    )
+    finish_abandoned_kill(conn, run_key)  # the run has ended, so nothing changes
+    assert kill_fields(conn, run_key)[0] == "killed"
+
+
+def test_a_kill_released_just_before_it_is_finished_is_left_alone(conn, run_key):
+    claim = claim_kill(conn, run_key, "operator", "taking too long")
+    release_kill(conn, run_key, claim)
+
+    finish_abandoned_kill(conn, run_key)
+
+    assert kill_fields(conn, run_key) == ("running", None, None, None)
+
+
+def test_a_change_refused_by_a_kill_that_fails_is_made_again(conn, run_key, while_killing):
+    claim = claim_kill(conn, run_key, "operator", "taking too long")
+    while_killing.append(lambda: release_kill(conn, run_key, claim))
+
+    unless_killed(conn, run_key, lambda: finish_run(conn, run_key, "passed"))
+
+    assert kill_fields(conn, run_key) == ("passed", None, None, None)
+
+
+def test_a_change_refused_by_a_kill_that_finishes_stays_refused(conn, run_key, while_killing):
+    claim = claim_kill(conn, run_key, "operator", "taking too long")
+    while_killing.append(lambda: finish_kill(conn, run_key, claim, "verified"))
+
+    with pytest.raises(InvalidRunTransition):
+        unless_killed(conn, run_key, lambda: finish_run(conn, run_key, "passed"))
+    assert kill_fields(conn, run_key)[0] == "killed"
+
+
+def test_a_change_refused_by_an_abandoned_kill_finishes_the_kill(conn, run_key, while_killing):
+    claim_kill(conn, run_key, "operator", "taking too long")
+    age_claim(conn, run_key, STALE_KILL_SECONDS + 1)
+
+    with pytest.raises(InvalidRunTransition):
+        unless_killed(conn, run_key, lambda: finish_run(conn, run_key, "passed"))
+    assert kill_fields(conn, run_key)[0] == "killed"
+
+
+def test_a_refusal_that_isnt_a_kill_is_tried_only_once_more(conn, run_key, while_killing):
+    tries = []
+
+    def refused():
+        tries.append(True)
+        if len(tries) > 5:
+            raise RuntimeError("tried again and again")
+        raise InvalidRunTransition("refused for another reason")
+
+    with pytest.raises(InvalidRunTransition, match="another reason"):
+        unless_killed(conn, run_key, refused)
+    assert len(tries) == 2

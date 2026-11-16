@@ -59,18 +59,23 @@ def collect_resource_sample(
     run_id,
     range_id,
     lifecycle,
-    runner=subprocess.run,
+    runner=None,
 ):
     """
     Collect CPU and memory usage for a running environment.
     Returns None when measurements are unavailable.
+
+    Every container that is running is measured, even when another one
+    isn't (for example, one target crashed), so one stopped container
+    doesn't hide the others' use. runner defaults to subprocess.run,
+    looked up when the sample is taken.
     """
+
+    if runner is None:
+        runner = subprocess.run
 
     try:
         range_status = lifecycle.status(range_id)
-
-        if range_status["status"] != "running":
-            return None
 
         names = [
             container["name"]
@@ -151,7 +156,12 @@ def collect_resource_sample(
 
 
 class RunResourceMonitor:
-    """Monitor Docker resource usage during test execution."""
+    """Monitor Docker resource usage during test execution.
+
+    on_sample, if given, is called with each sample that was taken, for
+    example to save it as it comes in. If it fails, the failure is logged
+    and measuring carries on.
+    """
 
     def __init__(
         self,
@@ -159,7 +169,8 @@ class RunResourceMonitor:
         range_id,
         lifecycle=None,
         interval_seconds=1.0,
-        runner=subprocess.run,
+        runner=None,
+        on_sample=None,
     ):
         if interval_seconds <= 0:
             raise ValueError("Sampling interval must be positive.")
@@ -174,6 +185,7 @@ class RunResourceMonitor:
 
         self.interval_seconds = interval_seconds
         self.runner = runner
+        self.on_sample = on_sample
         self.samples = []
 
         self._stop_event = Event()
@@ -192,14 +204,31 @@ class RunResourceMonitor:
         if sample is not None:
             self.samples.append(sample)
 
+            if self.on_sample is not None:
+                try:
+                    self.on_sample(sample)
+                except Exception as error:
+                    # Whatever is done with a sample must not stop the measuring.
+                    logger.warning(
+                        "Handling a resource sample failed for run %s: %s",
+                        self.run_id,
+                        error,
+                    )
+
         return sample
 
     def _poll(self):
-        """Continuously collect measurements until stopped."""
+        """Collect measurements until stopped.
 
-        while not self._stop_event.is_set():
+        The first one is taken as soon as monitoring starts, even if it is
+        stopped right away, so a short run still gets a measurement.
+        """
+
+        while True:
             self.sample_once()
-            self._stop_event.wait(self.interval_seconds)
+
+            if self._stop_event.wait(self.interval_seconds):
+                break
 
     def start(self):
         """Start resource monitoring in the background."""
@@ -213,13 +242,23 @@ class RunResourceMonitor:
         )
         self._thread.start()
 
-    def stop(self):
-        """Stop collecting resource measurements."""
+    def stop(self, timeout=None):
+        """Stop collecting resource measurements.
+
+        Waits for a sample in progress to finish, for up to timeout seconds
+        (with no limit by default, but a sample can take half a minute when
+        Docker is slow). Returns True once monitoring has stopped, or False
+        if the time limit ran out first; the sample in progress may then
+        still be added to samples afterwards.
+        """
 
         self._stop_event.set()
 
         if self._thread is not None:
-            self._thread.join()
+            self._thread.join(timeout)
+            return not self._thread.is_alive()
+
+        return True
 
     def summary(self):
         """Return peak CPU and memory usage for the run."""

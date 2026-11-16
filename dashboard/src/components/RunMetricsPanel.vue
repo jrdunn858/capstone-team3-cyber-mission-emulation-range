@@ -3,6 +3,9 @@
 // the run's peak CPU and memory use and whether its environment was cleaned up afterwards.
 // Duration is left out because the header above already shows it.
 //
+// The run pipeline measures a run from when its environment is up until it's finished, and saves
+// the peaks as they rise (5.14.2), so an active run can already have them.
+//
 // Usage: <RunMetricsPanel :run="run" />
 import { computed } from 'vue'
 import Tag from 'primevue/tag'
@@ -12,19 +15,25 @@ import { formatCpu, formatMemory } from '@/utils/format'
 
 const props = defineProps<{ run: RunDetail }>()
 
-/** Shown for a measurement the API reports as null. */
+/** Shown for a measurement the API reports as null on a finished run. */
 const NOT_RECORDED = 'Not recorded'
 
-const cpu = computed(() =>
-  props.run.peak_cpu_percent === null ? NOT_RECORDED : formatCpu(props.run.peak_cpu_percent),
-)
-
-const memory = computed(() =>
-  props.run.peak_memory_mb === null ? NOT_RECORDED : formatMemory(props.run.peak_memory_mb),
-)
+/** Shown instead while the run is active, since it may still be measured. */
+const NOT_MEASURED_YET = 'Not measured yet'
 
 // The cleanup check runs after teardown, so a pending or running run hasn't been checked yet.
 const isActive = computed(() => props.run.status === 'pending' || props.run.status === 'running')
+
+/** What a null measurement says. */
+const missing = computed(() => (isActive.value ? NOT_MEASURED_YET : NOT_RECORDED))
+
+const cpu = computed(() =>
+  props.run.peak_cpu_percent === null ? missing.value : formatCpu(props.run.peak_cpu_percent),
+)
+
+const memory = computed(() =>
+  props.run.peak_memory_mb === null ? missing.value : formatMemory(props.run.peak_memory_mb),
+)
 </script>
 
 <template>

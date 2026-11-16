@@ -10,6 +10,7 @@ import pytest
 
 from conftest import DAEMON_DOWN
 from ocmer.db.runs import STALE_KILL_SECONDS
+from ocmer.services import range_lifecycle
 from ocmer.services.kill_switch import Cleanup, TeardownUnavailable, tear_down_run
 from ocmer.services.range_lifecycle import (
     DOCKER_BUILD_TIMEOUT_SECONDS,
@@ -309,3 +310,42 @@ def test_a_repeated_kill_retries_leftover_residue_and_converges(docker, lifecycl
     docker.fail.clear()  # whatever blocked the removal is gone
     assert tear_down_run(RANGE, lifecycle) == Cleanup("verified")
     assert docker.containers == {}
+
+
+# ---- The range registry is always whole (5.14.3).
+
+
+def test_a_registry_write_that_fails_leaves_the_registry_as_it_was(docker, lifecycle, tmp_path, monkeypatch):
+    lifecycle.create(RANGE)
+    registry = tmp_path / "ranges.json"
+    before = registry.read_text(encoding="utf-8")
+
+    def swap_fails(source, target):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(range_lifecycle.os, "replace", swap_fails)
+
+    with pytest.raises(OSError, match="No space left"):
+        lifecycle.start(RANGE)  # stamps its start time in the registry
+
+    # Written in place, the registry would have been emptied first, and every range's entry lost.
+    assert registry.read_text(encoding="utf-8") == before
+    assert [path.name for path in tmp_path.iterdir() if path.name.endswith(".tmp")] == []
+
+
+def test_a_registry_swap_windows_refuses_for_a_moment_is_tried_again(docker, lifecycle, tmp_path, monkeypatch):
+    real_replace = range_lifecycle.os.replace
+    refusals = [PermissionError("The process cannot access the file because it is being used")]
+
+    def replace(source, target):
+        if refusals:
+            raise refusals.pop()
+        real_replace(source, target)
+
+    monkeypatch.setattr(range_lifecycle.os, "replace", replace)
+    monkeypatch.setattr(range_lifecycle, "_REGISTRY_REPLACE_RETRY_SECONDS", 0)
+
+    lifecycle.create(RANGE)
+
+    registry = json.loads((tmp_path / "ranges.json").read_text(encoding="utf-8"))
+    assert list(registry["ranges"]) == [RANGE]
