@@ -111,10 +111,11 @@ watch(() => props.runId, load, { immediate: true })
         <dt>Duration</dt>
         <dd>{{ formatDuration(run.duration_seconds) }}</dd>
       </div>
-      <!-- Requested, not confirmed: nothing applies a scenario's settings to its target yet, so a run's
-           results can't be put down to them. Remove the note when something does. -->
+      <!-- Only profile and replicas change the target so far, and they hold the values used for the
+           run's environment (4.5.1). The others are recorded but not applied, so a run's results can't
+           be put down to them. Change the note when they are. -->
       <div class="settings-field">
-        <dt>Environment settings <span class="note">(requested by the scenario, not applied to the target yet)</span></dt>
+        <dt>Environment settings <span class="note">(only profile and replicas are applied to the target so far)</span></dt>
         <dd>
           <ul v-if="settings.length > 0" class="settings">
             <li v-for="[name, value] in settings" :key="name">{{ name }} = {{ value }}</li>

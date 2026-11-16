@@ -1,7 +1,9 @@
 // Terms explained on the Help page (task 5.10.1), grouped in the order a test uses them, with a
 // small diagram of how a scenario, a test plan, a run and a range relate. The examples come from the
 // repository's example scenario (data/scenario.example.json), the AI's approved templates
-// (data/ai/approved-templates.json) and the demo runs (backend/scripts/seed_demo_runs.py).
+// (data/ai/approved-templates.json), the demo runs (backend/scripts/seed_demo_runs.py), the lab
+// profile's configuration (config/lab/target.conf) and the Janitor's baseline manifest
+// (config/default/baseline/manifest.json).
 
 export interface Term {
   term: string
@@ -78,7 +80,10 @@ export const TERM_GROUPS: TermGroup[] = [
       },
       {
         term: 'AI Test Architect',
-        definition: "OCMER's AI, which runs locally and drafts a scenario from a short goal.",
+        definition:
+          "OCMER's AI, which runs locally and drafts a scenario from a short goal by picking one of its approved " +
+          'templates (an operating system check or a data folder check). It refuses a goal no template covers, ' +
+          'and the backend logs each refusal.',
         example:
           'The goal "Verify that the target runs Ubuntu 24.04" becomes the draft scenario ' +
           'scn-linux-basic-os-check, whose test case reads /etc/os-release.',
@@ -92,7 +97,7 @@ export const TERM_GROUPS: TermGroup[] = [
         term: 'Run',
         definition:
           'One time a test plan runs, in its own range, with its own run ID. It goes from pending to ' +
-          'running, then ends as passed, failed, killed or error.',
+          'running, then ends as passed, failed, killed or error. A run that ends as error says why on its page.',
         example:
           'run-20261105-140211-482913 is one run of scn-ssh-password-auth-check. Running it again creates ' +
           'a new run with a new ID.',
@@ -101,7 +106,9 @@ export const TERM_GROUPS: TermGroup[] = [
         term: 'Range',
         definition:
           'The isolated targets and private network built for one run, and torn down when it ends. Nothing ' +
-          'is shared between runs. The System page lists every range and points out any left behind.',
+          'is shared between runs. The System page lists every range and points out any left behind. ' +
+          'Starting a range from the command line (start_range.py) also checks that its targets can reach ' +
+          'each other.',
         example:
           "run-demo-0005's range: the containers ocmer-run-demo-0005-linux-target-1 (and so on) on the " +
           'private network ocmer-run-demo-0005-network.',
@@ -112,6 +119,15 @@ export const TERM_GROUPS: TermGroup[] = [
         example: 'linux-basic (an Ubuntu 24.04 container), the only template so far.',
       },
       {
+        term: 'Profile',
+        definition:
+          'Which configuration a target starts with: baseline (the default) or lab. A scenario sets it in its ' +
+          'environment settings, next to replicas (how many targets), and the run page shows the values used.',
+        example:
+          'profile=lab gives each target the lab configuration file, /etc/ocmer/config/target.conf, with ' +
+          'profile=lab and hostname=ocmer-lab-target.',
+      },
+      {
         term: 'Attacker event',
         definition:
           'One timed action the attacker took during a run, such as connecting to the target or reading a ' +
@@ -120,15 +136,18 @@ export const TERM_GROUPS: TermGroup[] = [
       },
       {
         term: 'Scenario Janitor',
-        definition: 'Restores a target to its clean starting state in place, without rebuilding the range.',
+        definition:
+          'Restores a used target to its clean starting state in place, without rebuilding it, so another run ' +
+          'can reuse it. Its baseline check (verify_baseline.py) compares a target with that clean state.',
         example:
-          'After a test case changes files in /target-data, the Janitor restores them, so the next one starts clean.',
+          'A file a run left in /target-data or /tmp isn\'t part of the clean state, so the baseline check ' +
+          'reports the target as not clean.',
       },
       {
         term: 'Kill switch',
         definition:
-          'Stops a pending or running run at once. The range is torn down, and the results so far are kept ' +
-          'with who stopped the run, when and why.',
+          'Stops a pending or running run at once. Its range is removed straight away, and anything left goes ' +
+          'through the normal cleanup. The results so far are kept, with who stopped the run, when and why.',
         example:
           'Killed by operator because "Target CPU pinned at 100%": the range is removed, tc-01\'s pass is ' +
           'kept and tc-02 becomes not run.',
@@ -140,7 +159,9 @@ export const TERM_GROUPS: TermGroup[] = [
     terms: [
       {
         term: 'Test case result',
-        definition: 'Pass, fail, not run (the run ended first) or error, with what was actually observed.',
+        definition:
+          'Pass, fail, not run (it never ran, for example because the run was killed first) or error, with what ' +
+          'was actually observed.',
         example: 'tc-01 passed (observed "The setting is enabled"); tc-02 was not run, because the run was killed.',
       },
       {

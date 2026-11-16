@@ -1,9 +1,9 @@
 <script setup lang="ts">
 // Diagram of a simple test on the Help page (task 5.10.1): five steps joined by arrows, with the
 // repeat loop over steps 3 to 5 and the stop bar under them. Each part shows how far the dashboard
-// supports it, and an available step links to its page. Hovering over a part, or selecting it with
-// the keyboard or a tap, shows how it fits into the dashboard and the work left (HelpDetails). The
-// content is in src/help/lifecycle.ts.
+// supports it (worked out by statusOf), and a part with a page in the dashboard links to it.
+// Hovering over a part, or selecting it with the keyboard or a tap, shows how it works in the
+// dashboard and the work left (HelpDetails). The content is in src/help/lifecycle.ts.
 //
 // Usage: <LifecycleDiagram />
 //
@@ -13,14 +13,20 @@ import Message from 'primevue/message'
 import Tag, { type TagProps } from 'primevue/tag'
 
 import HelpDetails from '@/components/HelpDetails.vue'
-import { REPEAT, STATUS_LABELS, STEPS, STOP, type HelpStatus } from '@/help/lifecycle'
+import { REPEAT, STATUS_LABELS, STEPS, STOP, statusOf, type HelpStatus } from '@/help/lifecycle'
 
-// The theme's green, orange and gray.
+// The theme's green, blue, orange and gray.
 const SEVERITY: Record<HelpStatus, TagProps['severity']> = {
   available: 'success',
+  'partly-available': 'info',
   'not-in-dashboard': 'warn',
   pending: 'secondary',
 }
+
+// The content doesn't change while the page is open, so the statuses are worked out once.
+const stepStatuses = STEPS.map(statusOf)
+const repeatStatus = statusOf(REPEAT)
+const stopStatus = statusOf(STOP)
 
 /** Which side of a step its details line up with, so they stay on the screen. */
 function detailsSide(index: number): string {
@@ -37,7 +43,7 @@ function detailsSide(index: number): string {
         v-for="(step, index) in STEPS"
         :key="step.title"
         class="part step"
-        :class="{ available: step.status === 'available' }"
+        :class="{ 'has-page': step.link }"
         tabindex="0"
         :aria-describedby="`help-step-${index + 1}`"
       >
@@ -46,7 +52,7 @@ function detailsSide(index: number): string {
         <span :class="step.icon" class="icon" aria-hidden="true" />
         <span class="title">{{ step.title }}</span>
         <span class="caption">{{ step.caption }}</span>
-        <Tag :value="STATUS_LABELS[step.status]" :severity="SEVERITY[step.status]" class="status" />
+        <Tag :value="STATUS_LABELS[stepStatuses[index]!]" :severity="SEVERITY[stepStatuses[index]!]" class="status" />
         <RouterLink v-if="step.link" :to="step.link.to">{{ step.link.label }}</RouterLink>
         <span v-if="index < STEPS.length - 1" class="arrow pi pi-arrow-right" aria-hidden="true" />
         <HelpDetails :id="`help-step-${index + 1}`" :details="step.details" :class="detailsSide(index)" />
@@ -58,7 +64,10 @@ function detailsSide(index: number): string {
     <div class="bar-row repeat-row">
       <div class="part bar repeat" tabindex="0" aria-describedby="help-repeat">
         <span><span class="pi pi-replay" aria-hidden="true" /> {{ REPEAT.text }}</span>
-        <Tag :value="STATUS_LABELS[REPEAT.status]" :severity="SEVERITY[REPEAT.status]" />
+        <span class="bar-end">
+          <Tag :value="STATUS_LABELS[repeatStatus]" :severity="SEVERITY[repeatStatus]" />
+          <RouterLink v-if="REPEAT.link" :to="REPEAT.link.to">{{ REPEAT.link.label }}</RouterLink>
+        </span>
         <HelpDetails id="help-repeat" :details="REPEAT.details" class="end" />
       </div>
     </div>
@@ -69,8 +78,8 @@ function detailsSide(index: number): string {
         <Message severity="error" icon="pi pi-power-off" class="stop-message">
           <span class="stop">
             <span>{{ STOP.text }}</span>
-            <span class="stop-end">
-              <Tag :value="STATUS_LABELS[STOP.status]" :severity="SEVERITY[STOP.status]" />
+            <span class="bar-end">
+              <Tag :value="STATUS_LABELS[stopStatus]" :severity="SEVERITY[stopStatus]" />
               <RouterLink v-if="STOP.link" :to="STOP.link.to">{{ STOP.link.label }}</RouterLink>
             </span>
           </span>
@@ -114,7 +123,8 @@ function detailsSide(index: number): string {
   border-radius: var(--p-content-border-radius);
 }
 
-.step.available {
+/* A step you can go to in the dashboard. */
+.step.has-page {
   border-color: var(--p-primary-color);
 }
 
@@ -220,7 +230,8 @@ function detailsSide(index: number): string {
   gap: 0.75rem;
 }
 
-.stop-end {
+/* A bar's status and its link, kept together at the right. */
+.bar-end {
   display: inline-flex;
   align-items: center;
   gap: 0.75rem;
