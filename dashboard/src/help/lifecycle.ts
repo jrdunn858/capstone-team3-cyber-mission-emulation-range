@@ -111,24 +111,20 @@ export const STEPS: LifecycleStep[] = [
     title: 'Write a scenario',
     caption: 'By you, or drafted by AI',
     icon: 'pi pi-file-edit',
-    doableElsewhere: true,
+    link: { label: 'Open New scenario', to: '/scenarios/new' },
     details: {
       dashboard:
-        'The New scenario form is in review (PR 68). Until it merges, the New scenario page says how to save ' +
-        'a scenario another way. Every saved scenario is on the Scenarios page.',
+        'The New scenario page: choose the target template from a list, or start from one of the examples ' +
+        'and change it, then save it. A scenario you write is approved, so it can be run straight away. ' +
+        'Every saved scenario is on the Scenarios page.',
       remaining: [
-        {
-          title: 'New scenario form',
-          task: '5.5.2',
-          epic: 5,
-          jira: ['SCRUM-44'],
-          pr: 68,
-          forNow: 'Save a scenario in the API docs (Save a scenario) or with `load_scenario.py --save`.',
-        },
         { title: 'Steps and a pass check in the scenario format', task: '2.6.1', epic: 2, jira: ['SCRUM-251'] },
         {
-          title: 'Draft a scenario with AI from the dashboard',
-          jira: [],
+          title: 'Draft a scenario with AI on the New scenario page',
+          task: '5.5.2',
+          epic: 5,
+          // The dashboard's box waits on 3.4.2's endpoint, which saves a draft for review.
+          jira: ['SCRUM-44', 'SCRUM-186'],
           forNow:
             'Draft one from the command line with `generate_scenario.py "your goal" --save`. It then waits on ' +
             'the Scenarios page for review. Goals worded like the AI\'s examples, such as "Verify that the target ' +

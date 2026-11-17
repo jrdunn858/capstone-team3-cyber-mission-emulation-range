@@ -654,7 +654,7 @@
           "scenarios"
         ],
         "summary": "Save a scenario",
-        "description": "Save a scenario a person wrote, so it can be run (5.5.1).\n\nThe scenario is checked with the shared validator first, so an invalid one is never saved and\ngets a 422 listing each problem and its field. A scenario saved here is approved. AI-drafted\nscenarios are saved waiting for approval by the AI planner handoff (2.5.2) instead. This can't\nchange a saved scenario, and two scenarios can't share a scenario_name, so both get a 409. The\nIDs new, schema and approval-counts name pages, so they get a 422.",
+        "description": "Save a scenario a person wrote, so it can be run (5.5.1).\n\nThe scenario is checked with the shared validator first, so an invalid one is never saved and\ngets a 422 listing each problem and its field. A scenario saved here is approved. AI-drafted\nscenarios are saved waiting for approval by the AI planner handoff (2.5.2) instead. This can't\nchange a saved scenario, and two scenarios can't share a scenario_name, so both get a 409. The\nIDs new, schema, approval-counts and examples name pages, so they get a 422.",
         "operationId": "save_scenario_endpoint_api_scenarios_post",
         "requestBody": {
           "required": true,
@@ -809,11 +809,11 @@
           "scenarios"
         ],
         "summary": "Get the scenario format",
-        "description": "The scenario format, data/scenario.schema.json, as it is (5.5.2).\n\nIt's the file the shared validator checks every scenario against, read on each request as the\nvalidator reads it, so the two always agree. The dashboard's New scenario form is drawn from it, so\na field added to the format shows in the form.",
+        "description": "The scenario format, data/scenario.schema.json, with its target templates listed (5.5.2).\n\nIt's the file the shared validator checks every scenario against, read on each request as the\nvalidator reads it, so the two always agree. The dashboard's New scenario form is drawn from it, so\na field added to the format shows in the form. The file names no target templates, so\ntarget_template gets the ones saving accepts (Epic 1's catalog) as its allowed values, which the\nform shows as a dropdown. With only one, it's also the default.",
         "operationId": "get_scenario_schema_api_scenarios_schema_get",
         "responses": {
           "200": {
-            "description": "The scenario format: the JSON Schema (2020-12) that saving a scenario checks it against.",
+            "description": "The scenario format: the JSON Schema (2020-12) that saving a scenario checks it against, with the target templates saving accepts listed under target_template.",
             "content": {
               "application/json": {
                 "schema": {
@@ -846,6 +846,16 @@
                       "maxLength": 93,
                       "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
                       "description": "Stable identifier for the scenario."
+                    },
+                    "target_template": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "\\S",
+                      "description": "Target template ID from the environment-template catalog.",
+                      "enum": [
+                        "linux-basic"
+                      ],
+                      "default": "linux-basic"
                     }
                   }
                 }
@@ -862,6 +872,80 @@
                 "example": {
                   "detail": "The scenario format is missing from the server"
                 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scenarios/examples": {
+      "get": {
+        "tags": [
+          "scenarios"
+        ],
+        "summary": "List the example scenarios to start from",
+        "description": "The example scenarios the New scenario form can start from (5.5.2).\n\nThe example files in data/examples/valid/, by file name, then the scenarios in the AI planner's\napproved template catalog (data/ai/approved-templates.json), in its order. Each is checked with the\nshared validator first; one that can't be read or doesn't pass is left out, and the server log says\nwhy, so the form is never offered a scenario saving would refuse. Read on each request, so a new\nexample shows at once. Needs no database.",
+        "operationId": "list_example_scenarios_endpoint_api_scenarios_examples_get",
+        "responses": {
+          "200": {
+            "description": "Every example that passes the scenario check: the example files, then the AI catalog's.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ExampleScenario"
+                  },
+                  "type": "array",
+                  "title": "Response List Example Scenarios Endpoint Api Scenarios Examples Get"
+                },
+                "example": [
+                  {
+                    "example_id": "minimal-baseline",
+                    "source": "example_file",
+                    "scenario": {
+                      "scenario_format_version": "1.0",
+                      "scenario_id": "scn-linux-minimal-check",
+                      "scenario_name": "Minimal Linux target check without optional fields",
+                      "target_template": "linux-basic",
+                      "vulnerability": {
+                        "name": "Baseline connectivity verification",
+                        "version": "1.0"
+                      },
+                      "environment_config": {},
+                      "test_cases": [
+                        {
+                          "test_case_id": "tc-01",
+                          "action": "Verify that the target container responds to a local health check.",
+                          "expected_outcome": "The target container responds with status OK."
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "example_id": "linux-basic-os-check",
+                    "source": "ai_template",
+                    "scenario": {
+                      "scenario_format_version": "1.0",
+                      "scenario_id": "scn-linux-basic-os-check",
+                      "scenario_name": "Linux target operating system check",
+                      "description": "Verify the operating system provided by the linux-basic target image.",
+                      "target_template": "linux-basic",
+                      "vulnerability": {
+                        "id": "OCMER-BASELINE-001",
+                        "name": "Operating system baseline verification",
+                        "version": "1.0"
+                      },
+                      "environment_config": {},
+                      "test_cases": [
+                        {
+                          "test_case_id": "tc-01",
+                          "action": "Read ID and VERSION_ID from /etc/os-release inside the target container.",
+                          "expected_outcome": "ID is ubuntu and VERSION_ID is 24.04."
+                        }
+                      ]
+                    }
+                  }
+                ]
               }
             }
           }
@@ -1544,6 +1628,39 @@
         ],
         "title": "ErrorResponse",
         "description": "Body of every 4xx error response, e.g. {\"detail\": \"Run run-unknown not found\"}."
+      },
+      "ExampleScenario": {
+        "properties": {
+          "example_id": {
+            "type": "string",
+            "title": "Example Id",
+            "description": "Which example: the file's name without .json for an example file, or the template's template_id for an AI catalog template.",
+            "examples": [
+              "minimal-baseline"
+            ]
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "example_file",
+              "ai_template"
+            ],
+            "title": "Source",
+            "description": "example_file for a file in data/examples/valid/, ai_template for a scenario in the AI planner's approved template catalog (data/ai/approved-templates.json)."
+          },
+          "scenario": {
+            "$ref": "#/components/schemas/Scenario",
+            "description": "The example, in the shape POST /api/scenarios takes. It passes the scenario check."
+          }
+        },
+        "type": "object",
+        "required": [
+          "example_id",
+          "source",
+          "scenario"
+        ],
+        "title": "ExampleScenario",
+        "description": "A scenario the New scenario form can start from (5.5.2): an example file, or an AI catalog template's."
       },
       "FieldError": {
         "properties": {

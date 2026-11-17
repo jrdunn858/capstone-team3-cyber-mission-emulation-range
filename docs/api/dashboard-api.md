@@ -52,7 +52,8 @@ remains.
 | POST | `/api/scenarios/{scenario_id}/runs` | 201 `RunSummary`, the new run, which is pending | 404, 409 if it isn't approved or its settings can't be used, 503 | 5.5.4 |
 | POST | `/api/scenarios/validate` | 200 `Scenario` | 422 `ScenarioInvalid` | 2.2.1 |
 | GET | `/api/scenarios/approval-counts` | 200 `ApprovalCounts` | 503 | 5.11.3 |
-| GET | `/api/scenarios/schema` | 200 the scenario format, the JSON Schema that saving checks a scenario against | 500 if its file is missing or isn't valid JSON | 5.5.2 |
+| GET | `/api/scenarios/schema` | 200 the scenario format, the JSON Schema that saving checks a scenario against, with the allowed target templates listed | 500 if its file is missing or isn't valid JSON | 5.5.2 |
+| GET | `/api/scenarios/examples` | 200 array of `ExampleScenario`: the example files, then the AI catalog's templates | none | 5.5.2 |
 | GET | `/api/ollama/status` | 200 `OllamaStatus` | 502, 503, 504 | 3.1 |
 
 Errors use FastAPI's `{"detail": "..."}` shape. An invalid scenario's 422 also lists each problem
@@ -327,12 +328,21 @@ dashboard's client also shows. A scenario whose `scenario_id` is already saved, 
 `scenario_name` another scenario uses, gets **409**.
 
 **The scenario format and the New scenario form (5.5.2).** `GET /api/scenarios/schema` answers
-`data/scenario.schema.json` as it is: the JSON Schema the shared validator checks every scenario
-against, read from the data folder on each request, as the validator reads it, so the two always
-agree. The dashboard's New scenario form is drawn from it, so a field added to the format (such as
-2.6.1's steps) shows in the form once it's there. It answers **500** if the file is missing or isn't
-valid JSON. What the form relies on:
+`data/scenario.schema.json`: the JSON Schema the shared validator checks every scenario against, read
+from the data folder on each request, as the validator reads it, so the two always agree. The
+dashboard's New scenario form is drawn from it, so a field added to the format (such as 2.6.1's
+steps) shows in the form once it's there. It answers **500** if the file is missing or isn't valid
+JSON. What the form relies on:
 
+- The file names no target templates: the validator checks `target_template` against Epic 1's
+  template catalog (`EPIC1_TEMPLATE_CATALOG`). So the answer lists that catalog as
+  `target_template`'s `enum`, which the form shows as a dropdown, and with only one template (today
+  `linux-basic`) also as its `default`, so the form starts with it chosen. Only the answer has them,
+  never the file.
+- A field whose format lists its allowed values (`enum`) is a dropdown in the form, so a setting the
+  format names with its allowed values, such as a `profile`, gets one too. An object that names some
+  settings and allows others (`properties` plus a text `additionalProperties`) is drawn as those
+  named fields above free name-and-value rows.
 - Each problem's `path` names its field the way the form does: `scenario_id`, `vulnerability.name`,
   `test_cases[0].action`, and `environment_config.<name>` for one setting.
 - The format refuses `null` for the optional `description` and `vulnerability.id`, and an empty
@@ -341,9 +351,21 @@ valid JSON. What the form relies on:
   passes the check always fits: an ID of at most 93 characters (its configuration is saved as
   `<scenario_id> config`, in 100), a name of 150, a test case ID of 100, and a vulnerability ID,
   name and version of 50, 150 and 50. Before these limits, a longer value got a 500.
-- `new`, `schema` and `approval-counts` can't be a `scenario_id`, in any mix of capitals: they name
-  pages (the dashboard's `/scenarios/new`, and the two GETs above), so a scenario saved under one
-  couldn't be opened. Saving one gets **422** at `scenario_id`, with type `reserved_scenario_id`.
+- `new`, `schema`, `approval-counts` and `examples` can't be a `scenario_id`, in any mix of capitals:
+  they name pages (the dashboard's `/scenarios/new`, and the three GETs above), so a scenario saved
+  under one couldn't be opened. Saving one gets **422** at `scenario_id`, with type
+  `reserved_scenario_id`.
+
+**Examples to start from (5.5.2).** `GET /api/scenarios/examples` answers the scenarios the New
+scenario form can start from, each as an `ExampleScenario`: `example_id`, `source` and `scenario`.
+First come the example files in `data/examples/valid/`, by file name (`source` `example_file`, and
+`example_id` the file's name without `.json`), then the scenarios in the AI planner's approved
+template catalog, `data/ai/approved-templates.json`, in its order (`source` `ai_template`, and
+`example_id` the template's `template_id`). Each `scenario` is in the shape `POST /api/scenarios`
+takes, with no `null`s, and passes the scenario check: one that can't be read or doesn't pass is left
+out, and the server log says why. Everything is read on each request, so a new example shows at once.
+It needs no database. The form leaves the example's `scenario_id` and `scenario_name` empty, for the
+operator's own.
 
 ### Listing, reading and deleting saved scenarios
 

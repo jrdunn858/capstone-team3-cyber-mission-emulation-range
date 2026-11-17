@@ -20,7 +20,8 @@
 //   GET  /api/scenarios               -> scenarios.json, filtered by ?approval_status= (see mockScenarioList)
 //   GET  /api/scenarios/{scenario_id} -> scenarios/{scenario_id}.json
 //   GET  /api/scenarios/approval-counts -> scenarios/approval-counts.json
-//   GET  /api/scenarios/schema        -> the repo's own data/scenario.schema.json (see SCENARIO_SCHEMA)
+//   GET  /api/scenarios/schema        -> the repo's own data/scenario.schema.json, with TARGET_TEMPLATES listed (see servedSchema)
+//   GET  /api/scenarios/examples      -> the repo's own example files and AI templates (see mockExamples)
 //   POST /api/scenarios               -> checked and added to the fixtures (see mockSave)
 //   POST /api/scenarios/{scenario_id}/runs -> built from the scenario's fixture (see mockStartRun)
 //   POST /api/scenarios/{scenario_id}/approve and /reject -> recorded on the scenario's fixture (see mockDecide)
@@ -35,14 +36,17 @@
 
 // The scenario format: the same file the backend serves and checks scenarios against, so mock mode
 // never offers a field the backend wouldn't accept. Vite serves it although it's outside dashboard/,
-// because this module imports it.
+// because this module imports it. The examples to start from are the backend's too: the AI planner's
+// template catalog, and the example files (below).
 import scenarioSchemaFile from '../../../data/scenario.schema.json'
+import aiCatalogFile from '../../../data/ai/approved-templates.json'
 import { checkValue, repeatedTestCaseIds } from '@/utils/scenarioFormat'
 import { ApiError } from './client'
 import type {
   ApprovalCounts,
   ApprovalStatus,
   ApproveRequest,
+  ExampleScenario,
   FieldError,
   KillRequest,
   KillResponse,
@@ -57,8 +61,17 @@ import type {
   ScenarioSummary,
 } from './types'
 
-/** The scenario format, as GET /api/scenarios/schema answers it. */
+/** The scenario format, as its file has it. GET /api/scenarios/schema answers it with the templates listed (servedSchema). */
 const SCENARIO_SCHEMA = scenarioSchemaFile as ScenarioSchema
+
+/**
+ * The example files the backend offers to start from, data/examples/valid/*.json, by file path, e.g.
+ * "../../../data/examples/valid/minimal-baseline.json". Bundled with this module, as the fixtures are.
+ */
+const exampleFiles = import.meta.glob<unknown>('../../../data/examples/valid/*.json', {
+  eager: true,
+  import: 'default',
+})
 
 /**
  * Every fixture file, loaded when this module loads. Vite's import.meta.glob finds the files at
@@ -130,8 +143,9 @@ const DATABASE_UNAVAILABLE = 'The database is not reachable.'
 
 /**
  * The target templates a scenario can name, as the backend checks them (EPIC1_TEMPLATE_CATALOG in
- * backend/src/ocmer/services/scenario_validation.py). scn-c's linux-hardened isn't one, so saving a
- * scenario with it shows a problem only the backend finds.
+ * backend/src/ocmer/services/scenario_validation.py). The format is served with them as
+ * target_template's allowed values (servedSchema), so the New scenario form offers only these.
+ * scn-c's linux-hardened isn't one, so a request that names it is refused, as the backend refuses it.
  */
 const TARGET_TEMPLATES = ['linux-basic']
 
@@ -139,7 +153,56 @@ const TARGET_TEMPLATES = ['linux-basic']
  * Scenario IDs that name a page, which saving refuses in any mix of capitals (RESERVED_SCENARIO_IDS in
  * backend/src/ocmer/api/routes/scenarios.py).
  */
-const RESERVED_SCENARIO_IDS = new Set(['new', 'schema', 'approval-counts'])
+const RESERVED_SCENARIO_IDS = new Set(['new', 'schema', 'approval-counts', 'examples'])
+
+/**
+ * The scenario format as GET /api/scenarios/schema answers it: the file, with TARGET_TEMPLATES as
+ * target_template's allowed values, and the only one as its default, as the backend lists them
+ * (_with_target_templates in backend/src/ocmer/api/routes/scenarios.py). A new copy each time.
+ */
+function servedSchema(): ScenarioSchema {
+  const schema = structuredClone(SCENARIO_SCHEMA)
+  const field = schema.properties?.target_template
+  if (field) {
+    field.enum = [...TARGET_TEMPLATES].sort()
+    if (TARGET_TEMPLATES.length === 1) field.default = TARGET_TEMPLATES[0]
+  }
+  return schema
+}
+
+/**
+ * The example scenarios as GET /api/scenarios/examples answers them: the example files by file name,
+ * then the AI catalog's templates in its order, each only if saving would take it, as the backend
+ * leaves out one that doesn't pass (backend/src/ocmer/services/example_scenarios.py).
+ */
+function mockExamples(): ExampleScenario[] {
+  const files = Object.entries(exampleFiles)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([path, scenario]) => ({
+      example_id: path.replace(/^.*\//, '').replace(/\.json$/, ''),
+      source: 'example_file' as const,
+      scenario,
+    }))
+  const templates = (aiCatalogFile.templates as { template_id: string; scenario: unknown }[]).map((template) => ({
+    example_id: template.template_id,
+    source: 'ai_template' as const,
+    scenario: template.scenario,
+  }))
+  return structuredClone(
+    [...files, ...templates].filter((example) => savingTakes(example.scenario)),
+  ) as ExampleScenario[]
+}
+
+/** Whether saving would take a scenario: the format's rules, test case IDs that differ, and a template the backend has. */
+function savingTakes(scenario: unknown): boolean {
+  if (typeof scenario !== 'object' || scenario === null || Array.isArray(scenario)) return false
+  const fields = scenario as Record<string, unknown>
+  return (
+    checkValue(SCENARIO_SCHEMA, fields).length === 0 &&
+    repeatedTestCaseIds(fields).size === 0 &&
+    TARGET_TEMPLATES.includes(String(fields.target_template))
+  )
+}
 
 /**
  * Answer one API request from the fixtures. Called by request() in client.ts in place of fetch,
@@ -180,7 +243,10 @@ export async function mockRequest(method: string, path: string, body?: unknown):
     return mockScenarioList(new URLSearchParams(query).get('approval_status'))
   }
   if (method === 'GET' && pathname === '/api/scenarios/schema') {
-    return structuredClone(SCENARIO_SCHEMA)
+    return servedSchema()
+  }
+  if (method === 'GET' && pathname === '/api/scenarios/examples') {
+    return mockExamples()
   }
   if (method === 'POST' && pathname === '/api/scenarios') {
     return mockSave(body)

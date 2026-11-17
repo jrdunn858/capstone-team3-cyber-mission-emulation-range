@@ -1,7 +1,9 @@
 """Example requests and responses for the scenario endpoints (5.5.1, 5.5.2, 5.5.5), shown in /docs."""
 
-# The start of data/scenario.schema.json. GET /api/scenarios/schema answers the whole file; it's
-# shortened here so this example, and docs/api/openapi.json, don't change whenever the format does.
+# The start of data/scenario.schema.json. GET /api/scenarios/schema answers the whole file, with the
+# target templates saving accepts listed under target_template (enum, and default when there's only
+# one); it's shortened here so this example, and docs/api/openapi.json, don't change whenever the
+# format does.
 SCENARIO_SCHEMA = {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "OCMER Scenario",
@@ -25,10 +27,65 @@ SCENARIO_SCHEMA = {
             "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
             "description": "Stable identifier for the scenario.",
         },
+        "target_template": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Target template ID from the environment-template catalog.",
+            "enum": ["linux-basic"],
+            "default": "linux-basic",
+        },
     },
 }
 
 SCHEMA_UNAVAILABLE = {"detail": "The scenario format is missing from the server"}
+
+# The start of GET /api/scenarios/examples: one example file and one AI catalog template.
+EXAMPLE_SCENARIOS = [
+    {
+        "example_id": "minimal-baseline",
+        "source": "example_file",
+        "scenario": {
+            "scenario_format_version": "1.0",
+            "scenario_id": "scn-linux-minimal-check",
+            "scenario_name": "Minimal Linux target check without optional fields",
+            "target_template": "linux-basic",
+            "vulnerability": {"name": "Baseline connectivity verification", "version": "1.0"},
+            "environment_config": {},
+            "test_cases": [
+                {
+                    "test_case_id": "tc-01",
+                    "action": "Verify that the target container responds to a local health check.",
+                    "expected_outcome": "The target container responds with status OK.",
+                }
+            ],
+        },
+    },
+    {
+        "example_id": "linux-basic-os-check",
+        "source": "ai_template",
+        "scenario": {
+            "scenario_format_version": "1.0",
+            "scenario_id": "scn-linux-basic-os-check",
+            "scenario_name": "Linux target operating system check",
+            "description": "Verify the operating system provided by the linux-basic target image.",
+            "target_template": "linux-basic",
+            "vulnerability": {
+                "id": "OCMER-BASELINE-001",
+                "name": "Operating system baseline verification",
+                "version": "1.0",
+            },
+            "environment_config": {},
+            "test_cases": [
+                {
+                    "test_case_id": "tc-01",
+                    "action": "Read ID and VERSION_ID from /etc/os-release inside the target container.",
+                    "expected_outcome": "ID is ubuntu and VERSION_ID is 24.04.",
+                }
+            ],
+        },
+    },
+]
 
 SCENARIO = {
     "scenario_format_version": "1.0",
