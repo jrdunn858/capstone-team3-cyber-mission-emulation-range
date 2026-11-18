@@ -2,9 +2,10 @@
 //
 // The form is drawn from the scenario format the API serves (GET /api/scenarios/schema): the JSON
 // Schema in data/scenario.schema.json that saving a scenario checks it against. These plain functions
-// read that format: what kind of field each part of it is, the empty form, what's sent when the form
-// is saved, and the format's rules, checked in the browser as the operator types. Mock mode's save
-// (api/mock.ts) checks with the same functions, so both modes agree.
+// read that format: what kind of field each part of it is, the empty form, the form filled from a
+// scenario (to start from an example), what's sent when the form is saved, and the format's rules,
+// checked in the browser as the operator types. Mock mode's save (api/mock.ts) checks with the same
+// functions, so both modes agree.
 //
 // Paths name fields the way the API's errors do (FieldError.path): "scenario_id",
 // "vulnerability.name", "test_cases[0].action", and "environment_config.profile" for one setting.
@@ -22,6 +23,8 @@ import type { FieldError, ScenarioSchema, SchemaNode } from '@/api/types'
  * - group: an object with named fields, e.g. the vulnerability, or a test case.
  * - list: an array, e.g. the test cases, with Add and Remove.
  * - settings: an object of names and text values, e.g. the environment settings.
+ * - named-settings: settings where the format names some, each with its own rules (a profile with its
+ *   allowed values, say), and allows others: the named ones are fields, the others rows as for settings.
  * - text, integer (a whole number), number, choice (one of a fixed list), yes-no.
  * - fixed: a value the format fixes (const), e.g. the format version. Sent, not shown.
  * - unsupported: anything else. Shown as a note, and left out.
@@ -30,6 +33,7 @@ export type FieldKind =
   | 'group'
   | 'list'
   | 'settings'
+  | 'named-settings'
   | 'text'
   | 'integer'
   | 'number'
@@ -45,6 +49,15 @@ export type FieldKind =
 export interface SettingRow {
   name: string
   value: string
+}
+
+/**
+ * Named settings as the form edits them: a value for each setting the format names, as its own field,
+ * and rows for any others, as for settings. What's sent is one object of names and values.
+ */
+export interface NamedSettings {
+  named: Record<string, unknown>
+  rows: SettingRow[]
 }
 
 /** Keywords that change what a part can hold. The form can't draw a part that uses any of them. */
@@ -78,6 +91,25 @@ const PATTERN_WORDS: Record<string, string> = {
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** A named-settings value as the form keeps it, or an empty one when it isn't one. */
+function asNamedSettings(value: unknown): NamedSettings {
+  if (isObject(value) && isObject(value.named) && Array.isArray(value.rows)) return value as unknown as NamedSettings
+  return { named: {}, rows: [] }
+}
+
+/** A setting's value as a row shows it: settings are text, so anything else is written out. */
+function settingText(value: unknown): string {
+  return typeof value === 'string' ? value : JSON.stringify(value)
+}
+
+/** The field a path starts with, of a group's fields: the longest that fits, so "a_b.c" isn't read as "a". */
+function leadingField(fields: [string, SchemaNode][], path: string): string | undefined {
+  return fields
+    .map(([name]) => name)
+    .filter((name) => path === name || path.startsWith(`${name}.`) || path.startsWith(`${name}[`))
+    .sort((a, b) => b.length - a.length)[0]
 }
 
 /** A field's path inside its group or list, as the API's errors name it: "a.b", "a[0]". */
@@ -133,10 +165,12 @@ export function kindOf(root: ScenarioSchema, node: SchemaNode | undefined): Fiel
     return simple ? 'choice' : 'unsupported'
   }
   switch (part.type) {
-    case 'object':
-      if (isObject(part.properties)) return 'group'
-      if (isObject(part.additionalProperties) && kindOf(root, part.additionalProperties) === 'text') return 'settings'
-      return 'unsupported'
+    case 'object': {
+      // Other names allowed, each with a text value: settings, with the named ones as fields if any.
+      const others = isObject(part.additionalProperties) && kindOf(root, part.additionalProperties) === 'text'
+      if (isObject(part.properties)) return others ? 'named-settings' : 'group'
+      return others ? 'settings' : 'unsupported'
+    }
     case 'array':
       return isObject(part.items) && kindOf(root, part.items) !== 'unsupported' ? 'list' : 'unsupported'
     case 'string':
@@ -180,6 +214,11 @@ export function emptyValue(root: ScenarioSchema, node: SchemaNode | undefined): 
       return Array.from({ length: Math.max(0, part?.minItems ?? 0) }, () => emptyValue(root, part?.items))
     case 'settings':
       return []
+    case 'named-settings':
+      return {
+        named: Object.fromEntries(fieldsOf(root, node).map(([name, child]) => [name, emptyValue(root, child)])),
+        rows: [],
+      } satisfies NamedSettings
     case 'text':
       return typeof part?.default === 'string' ? part.default : ''
     case 'integer':
@@ -194,6 +233,56 @@ export function emptyValue(root: ScenarioSchema, node: SchemaNode | undefined): 
   }
 }
 
+/**
+ * The form filled from a value in the format's shape, such as an example scenario: the opposite of
+ * sentValue, so the operator can start from it. A field the value doesn't have, or has as the wrong
+ * kind of value, starts as in the empty form. A choice that isn't one of the format's starts unchosen,
+ * and a part the form can't draw is left out, as it would be from the empty form.
+ */
+export function toFormValue(root: ScenarioSchema, node: SchemaNode | undefined, value: unknown): unknown {
+  const part = resolve(root, node)
+  switch (kindOf(root, node)) {
+    case 'fixed':
+      return structuredClone(part?.const)
+    case 'group': {
+      const object = isObject(value) ? value : {}
+      return Object.fromEntries(fieldsOf(root, node).map(([name, child]) => [name, toFormValue(root, child, object[name])]))
+    }
+    case 'list': {
+      if (!Array.isArray(value)) return emptyValue(root, node)
+      const items = value.map((item) => toFormValue(root, part?.items, item))
+      // As many items as the format needs, as in the empty form.
+      while (items.length < (part?.minItems ?? 0)) items.push(emptyValue(root, part?.items))
+      return items
+    }
+    case 'settings':
+      return isObject(value) ? Object.entries(value).map(([name, setting]) => ({ name, value: settingText(setting) })) : []
+    case 'named-settings': {
+      const object = isObject(value) ? value : {}
+      const fields = fieldsOf(root, node)
+      const named = new Set(fields.map(([name]) => name))
+      return {
+        named: Object.fromEntries(fields.map(([name, child]) => [name, toFormValue(root, child, object[name])])),
+        rows: Object.entries(object)
+          .filter(([name]) => !named.has(name))
+          .map(([name, setting]) => ({ name, value: settingText(setting) })),
+      } satisfies NamedSettings
+    }
+    case 'text':
+      return typeof value === 'string' ? value : emptyValue(root, node)
+    case 'integer':
+    case 'number':
+      return typeof value === 'number' && Number.isFinite(value) ? value : emptyValue(root, node)
+    case 'choice':
+      if (value === undefined) return emptyValue(root, node)
+      return part?.enum?.includes(value) ? value : null
+    case 'yes-no':
+      return typeof value === 'boolean' ? value : emptyValue(root, node)
+    case 'unsupported':
+      return undefined
+  }
+}
+
 /** Whether nothing has been filled in: every text empty, no number or choice, no item and no setting. */
 export function isBlank(root: ScenarioSchema, node: SchemaNode | undefined, value: unknown): boolean {
   switch (kindOf(root, node)) {
@@ -202,6 +291,13 @@ export function isBlank(root: ScenarioSchema, node: SchemaNode | undefined, valu
     case 'list':
     case 'settings':
       return !Array.isArray(value) || value.length === 0
+    case 'named-settings': {
+      const settings = asNamedSettings(value)
+      return (
+        settings.rows.length === 0 &&
+        fieldsOf(root, node).every(([name, child]) => isBlank(root, child, settings.named[name]))
+      )
+    }
     case 'text':
       return typeof value !== 'string' || value.trim() === ''
     case 'integer':
@@ -240,6 +336,18 @@ export function sentValue(root: ScenarioSchema, node: SchemaNode | undefined, va
       const rows = Array.isArray(value) ? (value as SettingRow[]) : []
       if (rows.length === 0 && !required) return undefined
       return Object.fromEntries(rows.map((row) => [row.name.trim(), row.value.trim()]))
+    }
+    case 'named-settings': {
+      const settings = asNamedSettings(value)
+      if (!required && isBlank(root, node, settings)) return undefined
+      const sent: Record<string, unknown> = {}
+      for (const [name, child] of fieldsOf(root, node)) {
+        const childValue = sentValue(root, child, settings.named[name], requires(root, node, name))
+        if (childValue !== undefined) sent[name] = childValue
+      }
+      // A row named like a named setting replaces it here, but settingProblems stops it being saved.
+      for (const row of settings.rows) sent[row.name.trim()] = row.value.trim()
+      return sent
     }
     case 'list': {
       const items = Array.isArray(value) ? value : []
@@ -344,6 +452,18 @@ function check(
         check(root, part?.additionalProperties as SchemaNode, setting, joinPath(path, name), true, problems)
       }
       return
+    case 'named-settings': {
+      if (!isObject(value)) return void problem('Must be names with values.', 'dict_type')
+      const fields = fieldsOf(root, node)
+      for (const [name, child] of fields) {
+        check(root, child, value[name], joinPath(path, name), requires(root, node, name), problems)
+      }
+      const named = new Set(fields.map(([name]) => name))
+      for (const [name, setting] of Object.entries(value)) {
+        if (!named.has(name)) check(root, part?.additionalProperties as SchemaNode, setting, joinPath(path, name), true, problems)
+      }
+      return
+    }
     case 'list': {
       if (!Array.isArray(value)) return void problem('Must be a list.', 'list_type')
       if (part?.minItems !== undefined && value.length < part.minItems) {
@@ -397,7 +517,8 @@ export function repeatedTestCaseIds(scenario: unknown): Map<string, number[]> {
 
 /**
  * Problems with the settings as the form edits them, which a request can't have: a setting needs a
- * name, and two settings can't share one. Each is at the path of the setting's name (settingPath).
+ * name, two settings can't share one, and one the format names has its own field, so a row can't have
+ * its name. Each is at the path of the setting's name (settingPath).
  */
 export function settingProblems(root: ScenarioSchema, value: unknown, node: SchemaNode = root, path = ''): FieldError[] {
   const kind = kindOf(root, node)
@@ -410,13 +531,28 @@ export function settingProblems(root: ScenarioSchema, value: unknown, node: Sche
     const items = resolve(root, node)?.items
     return value.flatMap((item, index) => settingProblems(root, item, items, joinPath(path, index)))
   }
+  if (kind === 'named-settings') {
+    const settings = asNamedSettings(value)
+    const fields = fieldsOf(root, node)
+    return [
+      ...fields.flatMap(([name, child]) => settingProblems(root, settings.named[name], child, joinPath(path, name))),
+      ...rowProblems(settings.rows, path, new Set(fields.map(([name]) => name))),
+    ]
+  }
   if (kind !== 'settings' || !Array.isArray(value)) return []
-  const rows = value as SettingRow[]
+  return rowProblems(value as SettingRow[], path, new Set())
+}
+
+/** The problems with each setting row's name: none, one another row has, or one that has its own field (named). */
+function rowProblems(rows: SettingRow[], path: string, named: Set<string>): FieldError[] {
   const names = rows.map((row) => row.name.trim())
   return rows.flatMap((_, index): FieldError[] => {
     const name = names[index] ?? ''
     const at = settingPath(path, index, 'name')
     if (name === '') return [{ path: at, message: 'Fill in a name, or remove this setting.', type: 'setting_name_missing' }]
+    if (named.has(name)) {
+      return [{ path: at, message: 'This setting has its own field above. Use that instead.', type: 'setting_name_named' }]
+    }
     if (names.indexOf(name) !== index) {
       return [{ path: at, message: 'Another setting has this name. Each needs its own.', type: 'setting_name_repeated' }]
     }
@@ -441,15 +577,24 @@ export function locate(root: ScenarioSchema, value: unknown, path: string): stri
   while (rest !== '') {
     const kind = kindOf(root, node)
     if (kind === 'group') {
-      // The longest field name the path starts with, so "a_b.c" isn't read as "a".
-      const name: string | undefined = fieldsOf(root, node)
-        .map(([fieldName]) => fieldName)
-        .filter((fieldName) => rest === fieldName || rest.startsWith(`${fieldName}.`) || rest.startsWith(`${fieldName}[`))
-        .sort((a, b) => b.length - a.length)[0]
+      const name = leadingField(fieldsOf(root, node), rest)
       if (name === undefined) break
       field = joinPath(field, name)
       node = resolve(root, node)?.properties?.[name]
       current = isObject(current) ? current[name] : undefined
+      rest = rest.slice(name.length).replace(/^\./, '')
+    } else if (kind === 'named-settings') {
+      // A setting the format names is a field of its own; any other is a row, as for settings.
+      const settings = asNamedSettings(current)
+      const name = leadingField(fieldsOf(root, node), rest)
+      if (name === undefined) {
+        const index = settings.rows.findIndex((row) => row.name.trim() === rest)
+        if (index !== -1) field = settingPath(field, index, 'value')
+        break
+      }
+      field = joinPath(field, name)
+      node = resolve(root, node)?.properties?.[name]
+      current = settings.named[name]
       rest = rest.slice(name.length).replace(/^\./, '')
     } else if (kind === 'list') {
       const position = rest.match(/^\[(\d+)\]\.?/)

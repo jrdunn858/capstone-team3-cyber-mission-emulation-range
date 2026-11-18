@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // One part of the New scenario form (task 5.5.2), drawn from its part of the scenario format: a group
-// of fields, a list of items with Add and Remove, settings as names and values, or one text, number,
-// choice or yes-or-no field. Groups and lists draw their parts with this component too, so the whole
+// of fields, a list of items with Add and Remove, settings as names and values (with any the format
+// names, such as a profile, as fields of their own above them), or one text, number, choice or
+// yes-or-no field. Groups and lists draw their parts with this component too, so the whole
 // form comes from the format, however deep it goes. A part the form can't draw says so, and is left
 // out of what's sent. Each field shows its problems under it.
 //
@@ -28,6 +29,7 @@ import {
   requires,
   resolve,
   settingPath,
+  type NamedSettings,
   type SettingRow,
 } from '@/utils/scenarioFormat'
 
@@ -47,7 +49,10 @@ const props = defineProps<{
   inList?: boolean
 }>()
 
-/** The field's value: an object for a group, an array for a list, setting rows for settings. */
+/**
+ * The field's value: an object for a group, an array for a list, setting rows for settings, and for
+ * named settings the named ones' values and rows for the others (NamedSettings).
+ */
 const model = defineModel<unknown>({ required: true })
 
 const provided = inject(SCHEMA_FORM)
@@ -92,8 +97,12 @@ function removeItem(index: number) {
   form.reshaped()
 }
 
-// Settings: rows of a name and a value, sent as an object.
-const rows = computed(() => model.value as SettingRow[])
+// Settings: rows of a name and a value, sent as an object. Named settings have the ones the format
+// names as fields, and rows for the others.
+const named = computed(() => (model.value as NamedSettings).named)
+const rows = computed(() =>
+  kind.value === 'named-settings' ? (model.value as NamedSettings).rows : (model.value as SettingRow[]),
+)
 
 function addRow() {
   rows.value.push({ name: '', value: '' })
@@ -210,14 +219,30 @@ const choices = computed(() => (part.value?.enum ?? []) as (string | number)[])
     />
   </fieldset>
 
-  <!-- Settings, such as the environment settings: rows of a name and a value. -->
-  <fieldset v-else-if="kind === 'settings'" :id="id" class="group" tabindex="-1">
+  <!--
+    Settings, such as the environment settings: rows of a name and a value. With named settings, the
+    ones the format names come first, each as a field of its own, and the rows hold any others.
+  -->
+  <fieldset v-else-if="kind === 'settings' || kind === 'named-settings'" :id="id" class="group" tabindex="-1">
     <legend>{{ label }}<span v-if="!required" class="optional"> (optional)</span></legend>
     <p v-if="text.help" class="help">{{ text.help }}</p>
     <p v-for="(message, index) in messages" :key="index" class="problem">
       <span class="pi pi-exclamation-circle" aria-hidden="true" /> {{ message }}
     </p>
-    <p v-if="rows.length === 0" class="none">None yet.</p>
+    <template v-if="kind === 'named-settings'">
+      <SchemaField
+        v-for="[fieldName, child] in shownFields"
+        :key="fieldName"
+        v-model="named[fieldName]"
+        :root="root"
+        :node="child"
+        :path="joinPath(path, fieldName)"
+        :name="fieldName"
+        :required="requires(root, node, fieldName)"
+      />
+      <h3 class="others">Other settings</h3>
+    </template>
+    <p v-if="rows.length === 0" class="none">{{ kind === 'named-settings' ? 'None.' : 'None yet.' }}</p>
     <div v-for="(row, index) in rows" :key="index" class="setting">
       <div v-for="column in ['name', 'value'] as const" :key="column" class="field">
         <label :for="fieldId(settingPath(path, index, column))">
@@ -245,7 +270,7 @@ const choices = computed(() => (part.value?.enum ?? []) as (string | number)[])
       />
     </div>
     <Button
-      :label="text.addLabel ?? 'Add setting'"
+      :label="kind === 'named-settings' ? 'Add another setting' : (text.addLabel ?? 'Add setting')"
       icon="pi pi-plus"
       severity="secondary"
       outlined
@@ -408,6 +433,12 @@ label {
 }
 
 .item-title h3 {
+  margin: 0.25rem 0 0.5rem;
+  font-size: 1rem;
+}
+
+/* The heading over the rows of settings the format doesn't name. */
+.others {
   margin: 0.25rem 0 0.5rem;
   font-size: 1rem;
 }

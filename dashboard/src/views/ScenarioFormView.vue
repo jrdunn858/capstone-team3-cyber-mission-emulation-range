@@ -10,17 +10,23 @@
 // in it, and the line by Save says how many fields are left, with a link that shows them all.
 // Problems the backend finds on Save show under their fields too, and anything else above Save.
 //
+// The target template is a dropdown of the templates saving accepts, which the format lists. Above
+// the form, "Start from an example" fills it from one of the examples the API lists (the repo's
+// example files and the AI planner's templates), with the ID and name left for the operator's own. If
+// they've typed anything since the form was emptied or filled, it asks before replacing it.
+//
 // Each test case has a greyed-out Steps and pass check area (StepsPlaceholder) until 2.6.1
 // (SCRUM-251) adds steps to the format. It shows only while the format's test case has just today's
 // three fields, so once 2.6.1 adds some, the form draws them like any other field instead.
-import { nextTick, provide } from 'vue'
+import { computed, nextTick, provide, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import Button from 'primevue/button'
 import Message from 'primevue/message'
 import ProgressSpinner from 'primevue/progressspinner'
+import Select from 'primevue/select'
 
-import type { SchemaNode } from '@/api/types'
+import type { ExampleScenario, SchemaNode } from '@/api/types'
 import ErrorMessage from '@/components/ErrorMessage.vue'
 import SchemaField from '@/components/SchemaField.vue'
 import StepsPlaceholder from '@/components/StepsPlaceholder.vue'
@@ -30,9 +36,93 @@ import { wordingPath } from '@/utils/scenarioFieldText'
 
 const store = useScenarioFormStore()
 // storeToRefs keeps the state reactive when it is pulled out of the store.
-const { schema, draft, loading, error, saving, saveError, problems, unplacedProblems, fieldsToFix, showAll } =
-  storeToRefs(store)
+const {
+  schema,
+  draft,
+  loading,
+  error,
+  saving,
+  saveError,
+  problems,
+  unplacedProblems,
+  fieldsToFix,
+  showAll,
+  examples,
+  examplesError,
+  changed,
+  startedFrom,
+} = storeToRefs(store)
 const router = useRouter()
+
+/** An example's value in the list: its source and ID, which together are unique. */
+function exampleKey(example: ExampleScenario): string {
+  return `${example.source}:${example.example_id}`
+}
+
+/** The examples as the list shows them, by name: the example files, then the AI planner's templates. */
+const exampleGroups = computed(() =>
+  [
+    { label: 'Examples', source: 'example_file' },
+    { label: 'AI planner templates', source: 'ai_template' },
+  ]
+    .map(({ label, source }) => ({
+      label,
+      items: (examples.value ?? [])
+        .filter((example) => example.source === source)
+        .map((example) => ({ key: exampleKey(example), label: example.scenario.scenario_name })),
+    }))
+    .filter((group) => group.items.length > 0),
+)
+
+/** An example picked after the operator has typed something: it waits until they say to replace it. */
+const pending = ref<ExampleScenario | null>(null)
+
+/** The list shows the example waiting to replace what's typed, or else the one the form was filled from. */
+const pickedKey = computed(() => {
+  const example = pending.value ?? startedFrom.value
+  return example ? exampleKey(example) : null
+})
+
+/**
+ * Set when a choice from the list has just filled the form. The list puts the focus back on itself as
+ * it closes, so the ID gets the focus once it has (listClosed).
+ */
+let focusIdWhenClosed = false
+
+/** An example was picked from the list: fill the form with it, or ask first if something's been typed. */
+function pick(key: string | null) {
+  const example = examples.value?.find((candidate) => exampleKey(candidate) === key)
+  if (!example) return
+  if (changed.value) {
+    pending.value = example
+    return
+  }
+  fill(example)
+  focusIdWhenClosed = true
+}
+
+/** The list has closed: if its choice filled the form, go to the ID, which is left for the operator's own. */
+function listClosed() {
+  if (!focusIdWhenClosed) return
+  focusIdWhenClosed = false
+  focusId()
+}
+
+/** Replace what's typed with the example waiting for it, and go to the ID. */
+async function replace(example: ExampleScenario) {
+  fill(example)
+  await nextTick()
+  focusId()
+}
+
+function fill(example: ExampleScenario) {
+  pending.value = null
+  store.startFrom(example)
+}
+
+function focusId() {
+  document.getElementById(fieldId('scenario_id'))?.focus()
+}
 
 /** A test case's fields before 2.6.1. While the format's test case has only these, it shows the steps placeholder. */
 const TEST_CASE_FIELDS_TODAY = ['test_case_id', 'action', 'expected_outcome']
@@ -96,6 +186,40 @@ function focusFirstProblem() {
   </div>
 
   <form v-else novalidate @submit.prevent="save">
+    <!-- Start from an example: fills the form with it, asking first if something's been typed. -->
+    <div class="start-from">
+      <label for="start-from">Start from an example<span class="optional"> (optional)</span></label>
+      <Select
+        input-id="start-from"
+        :model-value="pickedKey"
+        :options="exampleGroups"
+        option-group-label="label"
+        option-group-children="items"
+        option-label="label"
+        option-value="key"
+        placeholder="Choose an example"
+        :loading="examples === null"
+        :disabled="saving || examples?.length === 0"
+        aria-describedby="start-from-help"
+        class="start-from-list"
+        @update:model-value="pick"
+        @hide="listClosed"
+      />
+      <small id="start-from-help" class="help">
+        Fills the form with the example, ready to change. Its ID and name are left for you to fill in.
+      </small>
+      <small v-if="examplesError" class="problem">
+        <span class="pi pi-exclamation-circle" aria-hidden="true" /> The examples couldn't be loaded. {{ examplesError }}
+      </small>
+      <Message v-if="pending" severity="warn" icon="pi pi-exclamation-triangle" class="replace">
+        Replace what you've typed with “{{ pending.scenario.scenario_name }}”?
+        <div class="replace-actions">
+          <Button label="Replace" size="small" @click="replace(pending)" />
+          <Button label="Keep what I typed" size="small" severity="secondary" text @click="pending = null" />
+        </div>
+      </Message>
+    </div>
+
     <!-- Nothing can be changed while it's being saved. -->
     <fieldset class="fields" :disabled="saving">
       <SchemaField v-model="draft" :root="schema" :node="schema" path="" name="" :required="true" />
@@ -128,6 +252,62 @@ function focusFirstProblem() {
 <style scoped>
 .intro {
   max-width: 42rem;
+}
+
+/* Start from an example: its label, list, help and any problem, one under another. */
+.start-from {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  max-width: 40rem;
+  margin-bottom: 1.25rem;
+}
+
+.start-from label {
+  font-weight: 500;
+}
+
+.start-from-list {
+  width: 100%;
+}
+
+.optional,
+.help {
+  color: var(--p-text-muted-color);
+}
+
+.optional {
+  font-weight: 400;
+}
+
+.help,
+.problem {
+  font-size: 0.875rem;
+}
+
+/* A problem, in the theme's red: darker in light mode so it's easy to read. */
+.problem {
+  display: flex;
+  align-items: baseline;
+  gap: 0.375rem;
+  color: var(--p-red-600);
+}
+
+@media (prefers-color-scheme: dark) {
+  .problem {
+    color: var(--p-red-400);
+  }
+}
+
+.replace {
+  margin-top: 0.5rem;
+}
+
+.replace-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
 }
 
 /* The form's fields, with no frame of their own. */

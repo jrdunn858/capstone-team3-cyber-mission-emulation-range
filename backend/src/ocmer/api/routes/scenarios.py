@@ -8,7 +8,9 @@ Saving a scenario and approving or rejecting its plan (5.5.1) use the same
 validator. An invalid scenario gets a 422 that lists each problem and its field
 (ScenarioInvalid; the handler is in ocmer.api.app). The dashboard's New scenario
 form (5.5.2) is drawn from the format the validator checks against, which
-GET /api/scenarios/schema serves. Saved scenarios can be listed,
+GET /api/scenarios/schema serves with the allowed target templates listed, and
+GET /api/scenarios/examples lists the example scenarios the form can start
+from. Saved scenarios can be listed,
 read and, until they're run, deleted (5.5.5). An approved one can be run (5.5.4):
 its run is created here and carried out in the background by the run pipeline
 (ocmer.services.run_pipeline). The System page counts saved scenarios by approval
@@ -32,6 +34,7 @@ from ocmer.api.schemas.saved_scenarios import (
     ApprovalCounts,
     ApprovalStatus,
     ApproveRequest,
+    ExampleScenario,
     PlanDecision,
     RejectRequest,
     SavedScenario,
@@ -60,7 +63,9 @@ from ocmer.db.scenarios import (
     load_scenario,
     save_scenario,
 )
+from ocmer.services.example_scenarios import list_example_scenarios
 from ocmer.services.scenario_validation import (
+    EPIC1_TEMPLATE_CATALOG,
     ScenarioValidationError,
     ValidationIssue,
     load_scenario_schema,
@@ -90,16 +95,36 @@ SCENARIO_BODY = {
 }
 
 # Scenario IDs that name a page: the dashboard's /scenarios/new is the New scenario form, and
-# GET /api/scenarios/schema and /approval-counts answer something else. A scenario saved under one
-# could never be opened, so saving refuses them. The dashboard's router ignores case, so they're
-# compared in lower case.
-RESERVED_SCENARIO_IDS = frozenset({"new", "schema", "approval-counts"})
+# GET /api/scenarios/schema, /approval-counts and /examples answer something else. A scenario saved
+# under one could never be opened, so saving refuses them. The dashboard's router ignores case, so
+# they're compared in lower case.
+RESERVED_SCENARIO_IDS = frozenset({"new", "schema", "approval-counts", "examples"})
 
 
 def _invalid(path: str, message: str, error_type: str) -> ScenarioValidationError:
     """A single problem, answered the same way as the shared validator's (422 ScenarioInvalid)."""
     issue = ValidationIssue(path=path, message=message, error_type=error_type)
     return ScenarioValidationError(f"Scenario validation failed (1 error(s)): {path}: {message}", errors=[issue])
+
+
+def _with_target_templates(schema: dict[str, Any]) -> dict[str, Any]:
+    """The format as the New scenario form gets it: target_template lists the templates saving accepts.
+
+    The format file names no templates. The shared validator checks target_template against Epic 1's
+    template catalog (EPIC1_TEMPLATE_CATALOG), so the served format lists that catalog as the field's
+    allowed values (enum), which the form draws as a dropdown. With only one template it's also the
+    default, so the form starts with it chosen. load_scenario_schema reads the file afresh each time,
+    so only this copy changes: the file, and what the validator checks against, stay as they are.
+    """
+    properties = schema.get("properties")
+    field = properties.get("target_template") if isinstance(properties, dict) else None
+    templates = sorted(EPIC1_TEMPLATE_CATALOG)
+    if not isinstance(field, dict) or not templates:
+        return schema
+    field["enum"] = templates
+    if len(templates) == 1:
+        field["default"] = templates[0]
+    return schema
 
 
 def _as_plan_decision(result: approvals.PlanDecision) -> PlanDecision:
@@ -160,7 +185,8 @@ def get_approval_counts(conn: Annotated[psycopg.Connection, Depends(get_conn)]) 
     summary="Get the scenario format",
     responses={
         200: example_response(
-            "The scenario format: the JSON Schema (2020-12) that saving a scenario checks it against.",
+            "The scenario format: the JSON Schema (2020-12) that saving a scenario checks it against, "
+            "with the target templates saving accepts listed under target_template.",
             scenario_examples.SCENARIO_SCHEMA,
         ),
         500: example_response(
@@ -171,11 +197,13 @@ def get_approval_counts(conn: Annotated[psycopg.Connection, Depends(get_conn)]) 
     },
 )
 def get_scenario_schema() -> dict[str, Any]:
-    """The scenario format, data/scenario.schema.json, as it is (5.5.2).
+    """The scenario format, data/scenario.schema.json, with its target templates listed (5.5.2).
 
     It's the file the shared validator checks every scenario against, read on each request as the
     validator reads it, so the two always agree. The dashboard's New scenario form is drawn from it, so
-    a field added to the format shows in the form.
+    a field added to the format shows in the form. The file names no target templates, so
+    target_template gets the ones saving accepts (Epic 1's catalog) as its allowed values, which the
+    form shows as a dropdown. With only one, it's also the default.
     """
     try:
         schema = load_scenario_schema()
@@ -189,7 +217,34 @@ def get_scenario_schema() -> dict[str, Any]:
         raise HTTPException(
             status.HTTP_500_INTERNAL_SERVER_ERROR, detail="The scenario format is missing from the server"
         )
-    return schema
+    return _with_target_templates(schema)
+
+
+# Keep this above GET /{scenario_id} too, for the same reason.
+@router.get(
+    "/examples",
+    response_model=list[ExampleScenario],
+    # A scenario never holds null (the format refuses it), so an unset description is left out and
+    # each example is in the shape POST /api/scenarios takes.
+    response_model_exclude_none=True,
+    summary="List the example scenarios to start from",
+    responses={
+        200: example_response(
+            "Every example that passes the scenario check: the example files, then the AI catalog's.",
+            scenario_examples.EXAMPLE_SCENARIOS,
+        ),
+    },
+)
+def list_example_scenarios_endpoint() -> list[ExampleScenario]:
+    """The example scenarios the New scenario form can start from (5.5.2).
+
+    The example files in data/examples/valid/, by file name, then the scenarios in the AI planner's
+    approved template catalog (data/ai/approved-templates.json), in its order. Each is checked with the
+    shared validator first; one that can't be read or doesn't pass is left out, and the server log says
+    why, so the form is never offered a scenario saving would refuse. Read on each request, so a new
+    example shows at once. Needs no database.
+    """
+    return list_example_scenarios()
 
 
 @router.post(
@@ -236,7 +291,7 @@ def save_scenario_endpoint(
     gets a 422 listing each problem and its field. A scenario saved here is approved. AI-drafted
     scenarios are saved waiting for approval by the AI planner handoff (2.5.2) instead. This can't
     change a saved scenario, and two scenarios can't share a scenario_name, so both get a 409. The
-    IDs new, schema and approval-counts name pages, so they get a 422.
+    IDs new, schema, approval-counts and examples name pages, so they get a 422.
     """
     # Only a JSON object goes to the validator: it reads text as raw AI planner output.
     if not isinstance(payload, dict):

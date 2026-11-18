@@ -19,6 +19,7 @@ import type {
   ApprovalStatus,
   ApproveRequest,
   AttackerEvent,
+  ExampleScenario,
   FieldError,
   KillRequest,
   KillResponse,
@@ -181,13 +182,24 @@ export function listScenarios(approvalStatus?: ApprovalStatus): Promise<Scenario
 
 /**
  * Get the scenario format (GET /api/scenarios/schema): the JSON Schema in data/scenario.schema.json
- * that saving a scenario checks it against, read by the backend each time.
+ * that saving a scenario checks it against, read by the backend each time, with the target templates
+ * saving accepts listed under target_template.
  *
  * Used by the scenario form store (task 5.5.2), which draws the New scenario form from it. Rejects
  * with ApiError status 500 when the backend can't find or read the file.
  */
 export function getScenarioSchema(): Promise<ScenarioSchema> {
   return request('GET', '/api/scenarios/schema')
+}
+
+/**
+ * Get the example scenarios the New scenario form can start from (GET /api/scenarios/examples): the
+ * repo's example files, then the AI planner's templates, each one that passes the scenario check.
+ *
+ * Used by the scenario form store (task 5.5.2) for the page's "Start from an example" list.
+ */
+export function listExampleScenarios(): Promise<ExampleScenario[]> {
+  return request('GET', '/api/scenarios/examples')
 }
 
 /**

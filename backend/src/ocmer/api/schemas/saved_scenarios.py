@@ -1,5 +1,6 @@
 """Request and response schemas for saved scenarios: saving one and approving or rejecting its plan
-(5.5.1), and listing, reading and deleting them (5.5.5).
+(5.5.1), listing, reading and deleting them (5.5.5), and the examples the New scenario form can start
+from (5.5.2).
 
 A scenario file (ocmer.api.schemas.scenarios.Scenario) is saved as one test plan, and the plan's
 approval status says whether it can be run. The API names the plan by its scenario_id, the same ID
@@ -8,6 +9,7 @@ a run shows as RunSummary.scenario_id, so a saved scenario and its plan are one 
 
 from datetime import datetime
 from enum import StrEnum
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -99,3 +101,20 @@ class SavedScenarioDetail(BaseModel):
 
     scenario: Scenario = Field(description="The scenario as saved, in the shape POST /api/scenarios takes.")
     approval: PlanDecision = Field(description="Its approval status and decision, as approve and reject return them.")
+
+
+class ExampleScenario(BaseModel):
+    """A scenario the New scenario form can start from (5.5.2): an example file, or an AI catalog template's."""
+
+    example_id: str = Field(
+        description="Which example: the file's name without .json for an example file, or the template's "
+        "template_id for an AI catalog template.",
+        examples=["minimal-baseline"],
+    )
+    source: Literal["example_file", "ai_template"] = Field(
+        description="example_file for a file in data/examples/valid/, ai_template for a scenario in the AI "
+        "planner's approved template catalog (data/ai/approved-templates.json)."
+    )
+    scenario: Scenario = Field(
+        description="The example, in the shape POST /api/scenarios takes. It passes the scenario check."
+    )

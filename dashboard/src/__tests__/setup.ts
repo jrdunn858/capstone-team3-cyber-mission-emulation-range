@@ -11,3 +11,17 @@ class ResizeObserverStub {
 }
 
 globalThis.ResizeObserver ??= ResizeObserverStub as unknown as typeof ResizeObserver
+
+// jsdom has no matchMedia either, which PrimeVue's Select (the New scenario form's dropdowns, 5.5.2)
+// uses when it mounts, to follow the screen's orientation. A query that never matches is all the
+// tests need.
+globalThis.matchMedia ??= ((query: string) => ({
+  matches: false,
+  media: query,
+  onchange: null,
+  addListener() {},
+  removeListener() {},
+  addEventListener() {},
+  removeEventListener() {},
+  dispatchEvent: () => false,
+})) as unknown as typeof matchMedia

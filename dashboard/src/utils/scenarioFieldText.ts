@@ -24,14 +24,26 @@ export interface FieldText {
 
 /** Wording by field, with list positions written as [], e.g. "test_cases[].action". */
 const FIELD_TEXT: Record<string, Partial<FieldText>> = {
+  // The ID and the name are easy to mix up, so each one's help says what it's for, and how it differs.
   scenario_id: {
     label: 'Scenario ID',
-    help: 'Stays the same for the life of the scenario; runs refer to the scenario by it.',
+    help:
+      "The scenario's permanent code, for the system: its web address, its runs and commands use it. " +
+      "Letters, numbers, dots, dashes and underscores, with no spaces. It can't be changed once the scenario is saved.",
     placeholder: 'e.g. scn-ssh-password-auth',
   },
-  scenario_name: { label: 'Name', help: 'Shown in the Scenarios and Runs lists. No two scenarios can share a name.' },
+  scenario_name: {
+    label: 'Name',
+    help:
+      "The scenario's title, for people: it heads the scenario's page and shows in the Scenarios and Runs lists. " +
+      'Plain words and spaces are fine. No two scenarios can share a name.',
+    placeholder: 'e.g. SSH password authentication check',
+  },
   description: { label: 'Description', multiline: true },
-  target_template: { label: 'Target template', placeholder: 'e.g. linux-basic' },
+  target_template: {
+    label: 'Target template',
+    help: 'What the scenario runs against. Only the templates the range has are listed.',
+  },
   vulnerability: { label: 'Vulnerability', help: 'What the scenario tests.' },
   'vulnerability.id': { label: 'ID', placeholder: 'e.g. OCMER-SSH-001' },
   'vulnerability.name': { label: 'Name' },
@@ -42,6 +54,15 @@ const FIELD_TEXT: Record<string, Partial<FieldText>> = {
       'Names and values for the target. A run reads profile (baseline, default or lab) and replicas (how many ' +
       'targets, a whole number); other settings are saved with the scenario.',
     addLabel: 'Add setting',
+  },
+  // Used once the format names these two settings (2.6.1); until then they're rows like any other.
+  'environment_config.profile': {
+    label: 'Profile',
+    help: 'Which configuration the target gets. A run uses baseline when none is chosen.',
+  },
+  'environment_config.replicas': {
+    label: 'Replicas',
+    help: "How many targets, a whole number from 1. A run uses 1 when it's empty.",
   },
   test_cases: {
     label: 'Test cases',

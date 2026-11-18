@@ -1,9 +1,12 @@
 // Scenario form store (task 5.5.2).
 //
-// Holds the New scenario form: the scenario format it's drawn from (GET /api/scenarios/schema), what
-// the operator has typed, which fields they've been in, the problems found, and the save
-// (POST /api/scenarios). The page and its fields show and change the state below; they never call
-// the API client themselves.
+// Holds the New scenario form: the scenario format it's drawn from (GET /api/scenarios/schema), the
+// examples it can start from (GET /api/scenarios/examples), what the operator has typed, which fields
+// they've been in, the problems found, and the save (POST /api/scenarios). The page and its fields
+// show and change the state below; they never call the API client themselves.
+//
+// Starting from an example fills the form with it, with its ID and name left empty for the
+// operator's own, since a saved scenario may already have them.
 //
 // The format's rules are checked here as the operator types (utils/scenarioFormat.ts), with three of
 // the backend's own: test case IDs differ, the scenario ID isn't saved already, and no other scenario
@@ -20,8 +23,8 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 
-import { ApiError, getScenarioSchema, listScenarios, saveScenario } from '@/api/client'
-import type { FieldError, ScenarioSchema } from '@/api/types'
+import { ApiError, getScenarioSchema, listExampleScenarios, listScenarios, saveScenario } from '@/api/client'
+import type { ExampleScenario, FieldError, ScenarioSchema } from '@/api/types'
 import {
   checkValue,
   emptyValue,
@@ -30,6 +33,7 @@ import {
   repeatedTestCaseIds,
   sentValue,
   settingProblems,
+  toFormValue,
 } from '@/utils/scenarioFormat'
 
 /** A problem with the form, with the field it's shown under (see locate), or null to show it above Save. */
@@ -70,6 +74,21 @@ export const useScenarioFormStore = defineStore('scenarioForm', () => {
   /** The saved scenarios' IDs, and their names with each one's ID, for the "already used" checks. */
   const savedIds = ref<Set<string> | null>(null)
   const savedNames = ref<Map<string, string> | null>(null)
+
+  /** The examples the form can start from; null until they load, and empty if they couldn't be. */
+  const examples = ref<ExampleScenario[] | null>(null)
+
+  /** Why the examples couldn't be loaded, or null. The form still works without them. */
+  const examplesError = ref<string | null>(null)
+
+  /** The form as it was when it was last emptied or filled from an example, to tell whether anything's been typed since. */
+  const started = ref('')
+
+  /** The example the form was last filled from, or null when it was last emptied. */
+  const startedFrom = ref<ExampleScenario | null>(null)
+
+  /** Whether the operator has changed the form since it was emptied or filled from an example. */
+  const changed = computed(() => draft.value !== null && JSON.stringify(draft.value) !== started.value)
 
   /** What Save would send, in the format's shape. */
   const sent = computed(() =>
@@ -142,14 +161,16 @@ export const useScenarioFormStore = defineStore('scenarioForm', () => {
 
   /**
    * Load the scenario format (GET /api/scenarios/schema), and start the form from it the first time,
-   * or when the format has changed since. Also loads the saved scenarios for the "already used" checks.
-   * Called when the New scenario page opens, and by Try again. Never throws.
+   * or when the format has changed since. Also loads the saved scenarios for the "already used" checks,
+   * and the examples to start from. Called when the New scenario page opens, and by Try again. Never
+   * throws.
    */
   async function load(): Promise<void> {
     if (loading.value) return
     loading.value = true
     error.value = null
     const saved = loadSaved()
+    const offered = loadExamples()
     try {
       const format = await getScenarioSchema()
       // A new format, such as 2.6.1's, may not fit what's typed, so the form starts again.
@@ -162,7 +183,18 @@ export const useScenarioFormStore = defineStore('scenarioForm', () => {
     } finally {
       loading.value = false
     }
-    await saved
+    await Promise.all([saved, offered])
+  }
+
+  /** Load the examples to start from (GET /api/scenarios/examples). Without them, the form still works. */
+  async function loadExamples(): Promise<void> {
+    try {
+      examples.value = await listExampleScenarios()
+      examplesError.value = null
+    } catch (caught) {
+      examples.value = []
+      examplesError.value = caught instanceof ApiError ? caught.detail : 'Something went wrong loading the examples.'
+    }
   }
 
   /** Load the saved scenarios' IDs and names (GET /api/scenarios). Without them, the backend's 409 still says. */
@@ -179,7 +211,27 @@ export const useScenarioFormStore = defineStore('scenarioForm', () => {
 
   /** Empty the form, as the format starts it: one empty test case and no settings. */
   function startOver(): void {
-    draft.value = schema.value ? (emptyValue(schema.value, schema.value) as Record<string, unknown>) : null
+    restart(schema.value ? (emptyValue(schema.value, schema.value) as Record<string, unknown>) : null)
+  }
+
+  /**
+   * Fill the form from an example (one of examples), to change and save as a new scenario. Its ID and
+   * name are left empty for the operator's own, since a saved scenario may already have them. As with
+   * startOver, nothing the form said about the last scenario is shown any more.
+   */
+  function startFrom(example: ExampleScenario): void {
+    const format = schema.value
+    if (!format) return
+    const scenario: Record<string, unknown> = { ...example.scenario }
+    delete scenario.scenario_id
+    delete scenario.scenario_name
+    restart(toFormValue(format, format, scenario) as Record<string, unknown>, example)
+  }
+
+  function restart(value: Record<string, unknown> | null, from: ExampleScenario | null = null): void {
+    draft.value = value
+    started.value = JSON.stringify(value)
+    startedFrom.value = from
     visited.value = new Set()
     showAll.value = false
     backendErrors.value = []
@@ -256,6 +308,10 @@ export const useScenarioFormStore = defineStore('scenarioForm', () => {
     saveError,
     savedIds,
     savedNames,
+    examples,
+    examplesError,
+    changed,
+    startedFrom,
     problems,
     backendProblems,
     unplacedProblems,
@@ -263,6 +319,7 @@ export const useScenarioFormStore = defineStore('scenarioForm', () => {
     messagesFor,
     load,
     startOver,
+    startFrom,
     visit,
     edited,
     reshaped,

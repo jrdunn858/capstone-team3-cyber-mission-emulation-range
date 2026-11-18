@@ -52,7 +52,9 @@ export const TERM_GROUPS: TermGroup[] = [
         definition:
           'The test you write: the target template, the vulnerability or capability under test, the ' +
           'environment settings and the test cases. Saving it creates a test plan. Each scenario needs its ' +
-          'own ID and its own name.',
+          'own ID and its own name. The ID is a permanent code for the system, used in the scenario\'s web ' +
+          'address, by its runs and by commands, and it can\'t have spaces. The name is the title people ' +
+          'see in lists and at the top of its page.',
         example:
           '"SSH password authentication configuration check" (scn-ssh-password-auth-check): on linux-basic ' +
           'with ssh_password_auth set to yes, it reads that setting (tc-01) and connects on port 22 (tc-02).',

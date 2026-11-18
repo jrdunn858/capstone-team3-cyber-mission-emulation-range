@@ -362,6 +362,20 @@ export interface SavedScenarioDetail {
 }
 
 /**
+ * A scenario the New scenario form (5.5.2) can start from. Returned, in a list, by
+ * GET /api/scenarios/examples (client listExampleScenarios): the example files first, then the AI
+ * planner's templates. Each one passes the scenario check.
+ */
+export interface ExampleScenario {
+  /** The example file's name without .json, e.g. "minimal-baseline", or the AI template's template_id. */
+  example_id: string
+  /** example_file for a file in data/examples/valid/, ai_template for one of the AI planner's templates. */
+  source: 'example_file' | 'ai_template'
+  /** The example, in the shape POST /api/scenarios takes. A description or vulnerability ID it hasn't got is left out. */
+  scenario: Scenario
+}
+
+/**
  * The scenario that was just saved. Returned by POST /api/scenarios (client saveScenario) when the
  * New scenario form (5.5.2) saves a scenario. A scenario a person wrote is saved approved.
  */
