@@ -147,12 +147,23 @@ against the profile's baseline copies in
 `config/<profile>/`, declared and stray processes, scenario artifact
 patterns, and anything else changed since the image); it reports the
 differences without changing anything, exits 0 when clean, 1 when not
-and 2 when the check can't be made, and points at `reset_range.py`
-for cleaning up (in-place cleanup, tasks 1.6.4+, is not implemented
-yet) — with:
+and 2 when the check can't be made — with:
 
 ```bash
 uv run python scripts/verify_baseline.py range-001
+```
+
+Clean a dirty environment back to its baseline in place (story 1.6,
+task 1.6.4) — kills every process the baseline doesn't declare as
+running, deletes scenario artifacts, and restores modified or missing
+managed files and profile config from the host's copies; the same
+containers keep running (same IDs), which makes it the fast, routine
+counterpart of `reset_range.py`. Idempotent, every action confirmed
+by looking again; exits 0 when cleaned, 1 when an action failed (both
+recovery options printed) and 2 when the cleanup can't be made — with:
+
+```bash
+uv run python scripts/cleanup_range.py range-001
 ```
 
 See [1.6-Scenario-Janitor.md](Documentation/1.6-Scenario-Janitor.md).

@@ -1,13 +1,20 @@
 """The Scenario Janitor: restore an environment to its baseline in place (story 1.6).
 
 Task 1.6.3 implements **baseline verification** — checking whether a target
-currently matches the defined baseline — and nothing else yet. Verification is
-read-only: it inspects files, processes and artifacts inside the running
-containers through ``docker exec``, and each container's file changes through
-``docker diff``, and reports the differences; it never modifies anything. The
-in-place cleanup, the restore phases and the janitor pipeline (tasks 1.6.4+)
-are not implemented yet; until then, the 1.3 reset (``reset_range.py``) is what
-cleans a dirty environment.
+currently matches the defined baseline. Verification is read-only: it inspects
+files, processes and artifacts inside the running containers through
+``docker exec``, and each container's file changes through ``docker diff``,
+and reports the differences; it never modifies anything. Task 1.6.4 implements
+the **in-place cleanup** — ``cleanup_range`` — which removes or reverts
+scenario-generated state without destroying the target environment: per
+container it kills every process the baseline doesn't declare as running,
+deletes whatever matches the manifest's artifact patterns, and restores
+modified or missing managed files and profile config copies from the host's
+baseline and config directories, confirming every action by looking again.
+Not implemented yet: starting processes declared ``expect: running`` that
+aren't running, the janitor pipeline/endpoint and janitor logging; and changes
+outside the manifest's surface (the contract scenarios are written to) still
+need the 1.3 reset (``reset_range.py``).
 
 What "clean" means is defined in ``Documentation/1.6-Scenario-Janitor.md``
 (*What a clean target is*): a target is clean when it is indistinguishable
@@ -527,6 +534,42 @@ def _check_container(baseline: Baseline, container: str) -> dict:
     }
 
 
+def _status_and_baseline(
+    range_id: str,
+    lifecycle,
+    profile: str | None,
+    manifest_path: str | Path | None,
+    what: str,
+) -> tuple[dict, Baseline]:
+    """The range's status report and its loaded baseline, after the checks verify and cleanup share.
+
+    Both need the range's containers, all of them running (in-place work happens
+    through ``docker exec``), and the baseline to measure against: the range's
+    recorded profile by default, or ``profile``/``manifest_path`` when given
+    (tests, baseline development). Raises the same errors both report, with
+    ``what`` naming the operation in the messages: ``RangeNotFoundError`` for an
+    unknown range, ``RangeOperationError`` when containers aren't running, and
+    ``BaselineError`` when the range has no recorded profile and none was given,
+    or the manifest is the problem.
+    """
+    report = lifecycle.status(range_id)
+    if not report["containers"]:
+        raise RangeNotFoundError(f"range {range_id!r} has no containers to {what}")
+    not_running = [c["name"] for c in report["containers"] if c["status"] != "running"]
+    if not_running:
+        raise RangeOperationError(
+            f"cannot {what} containers that are not running: {', '.join(not_running)}; "
+            "start the range first"
+        )
+
+    resolved_profile = profile or report["profile"]
+    if manifest_path is None and resolved_profile == "unknown":
+        raise BaselineError(
+            f"range {range_id!r} has no recorded profile; pass profile= or manifest_path="
+        )
+    return report, load_baseline(resolved_profile, manifest_path)
+
+
 def verify_baseline(
     range_id: str,
     lifecycle=None,
@@ -549,22 +592,7 @@ def verify_baseline(
 
         lifecycle = DockerComposeRangeLifecycle()
 
-    report = lifecycle.status(range_id)
-    if not report["containers"]:
-        raise RangeNotFoundError(f"range {range_id!r} has no containers to verify")
-    not_running = [c["name"] for c in report["containers"] if c["status"] != "running"]
-    if not_running:
-        raise RangeOperationError(
-            f"cannot verify containers that are not running: {', '.join(not_running)}; "
-            "start the range first"
-        )
-
-    resolved_profile = profile or report["profile"]
-    if manifest_path is None and resolved_profile == "unknown":
-        raise BaselineError(
-            f"range {range_id!r} has no recorded profile; pass profile= or manifest_path="
-        )
-    baseline = load_baseline(resolved_profile, manifest_path)
+    report, baseline = _status_and_baseline(range_id, lifecycle, profile, manifest_path, "verify")
 
     container_reports = [
         _check_container(baseline, entry["name"]) for entry in report["containers"]
@@ -582,4 +610,216 @@ def verify_baseline(
             if not failed
             else f"{failed} check(s) failed; see containers[].checks."
         ),
+    }
+
+
+# ---- In-place cleanup (task 1.6.4)
+
+
+def _action(action: str, status: str, detail: str | None = None, **fields: object) -> dict:
+    return {"action": action, "status": status, "detail": detail, **fields}
+
+
+def _file_matches(container: str, file: ManagedFile) -> bool:
+    """Whether a managed file currently matches its baseline: content, and owner/mode when declared."""
+    if _file_digest(container, file.target) != file.sha256:
+        return False
+    if file.owner is not None or file.mode is not None:
+        found = _file_owner_mode(container, file.target)
+        if found is None:
+            return False
+        owner, mode = found
+        if file.owner is not None and owner != file.owner:
+            return False
+        if file.mode is not None and int(mode, 8) != int(file.mode, 8):
+            return False
+    return True
+
+
+def _kill_processes(container: str, pids: list[int]) -> None:
+    """Kill processes inside a container with SIGKILL.
+
+    SIGKILL can't be caught or ignored, so a scenario process has no chance to
+    react; whether each one is really gone is confirmed afterwards, from a fresh
+    process snapshot, not from ``kill``'s own exit code: a process that vanished
+    on its own mid-flight is gone all the same, and ``kill`` fails only for PIDs
+    that no longer exist — so the script exits 0 once it has asked.
+    """
+    script = "kill -9 " + " ".join(str(pid) for pid in pids) + " 2>/dev/null; true"
+    _docker_exec(container, script)
+
+
+def _delete_paths(container: str, paths: list[str]) -> None:
+    """Delete paths inside a container, directories and all: the artifacts patterns' matches."""
+    script = "rm -rf -- " + " ".join(shlex.quote(path) for path in paths)
+    _docker_exec(container, script)
+
+
+def _restore_file(container: str, file: ManagedFile) -> None:
+    """Copy a managed file's host copy over the live target, then fix the declared owner and mode.
+
+    ``rm -rf`` first, so the target ends up a regular file however the scenario
+    left it (missing, a directory, a symlink). ``docker cp`` preserves the host
+    copy's owner and mode, as it does for the profile config the lifecycle copies
+    in at creation, so an undeclared owner/mode comes out the same as in a fresh
+    target; a declared one is fixed after the copy.
+    """
+    parent = str(PurePosixPath(file.target).parent)
+    quoted = shlex.quote(file.target)
+    _docker_exec(container, f"mkdir -p {shlex.quote(parent)} && rm -rf {quoted}")
+    _docker(container, ["cp", str(file.source), f"{container}:{file.target}"])
+    fixes = []
+    if file.owner is not None:
+        fixes.append(f"chown {shlex.quote(file.owner)} {quoted}")
+    if file.mode is not None:
+        fixes.append(f"chmod {file.mode} {quoted}")
+    if fixes:
+        _docker_exec(container, " && ".join(fixes))
+
+
+def _clean_container(baseline: Baseline, container: str) -> dict:
+    """Remove or revert scenario-generated state inside one container, in place (task 1.6.4).
+
+    Per the definition's buckets: processes the baseline doesn't declare as
+    running are killed, artifact matches are deleted, and managed files —
+    declared files and the copied profile config — are restored from the host's
+    copies. Every action is confirmed by looking again and reported, pass or
+    fail, so a failure names what couldn't be fixed. What it deliberately
+    doesn't do: start processes declared ``expect: running`` that aren't running
+    (a later phase), or touch anything outside the manifest's surface (changes
+    there need the 1.3 reset).
+    """
+    actions: list[dict] = []
+
+    # Processes: everything the baseline doesn't declare as running — strays by
+    # the definition's default, and expect:absent ones found running — is
+    # scenario residue and dies; declared running processes are never touched.
+    snapshot = _process_snapshot(container)
+    keep = [process.command for process in baseline.processes if process.expect == "running"]
+    to_kill = {
+        pid: command
+        for pid, command in snapshot.items()
+        if not any(declared in command for declared in keep)
+    }
+    if to_kill:
+        _kill_processes(container, sorted(to_kill))
+        after = _process_snapshot(container)
+        for pid, command in sorted(to_kill.items()):
+            # A killed process may linger in /proc as a zombie with an empty command
+            # line; the snapshot drops those, so only a command still running counts.
+            survived = after.get(pid) == command
+            absent = next(
+                (process for process in baseline.processes
+                 if process.expect == "absent" and process.command in command),
+                None,
+            )
+            actions.append(
+                _action(
+                    "kill_process",
+                    "fail" if survived else "pass",
+                    "still running after the kill" if survived else None,
+                    pid=pid,
+                    command=command,
+                    **({"name": absent.name} if absent else {}),
+                )
+            )
+
+    # Artifacts: whatever the patterns match is deleted, directories and all.
+    for pattern in baseline.artifacts:
+        found = _glob(container, pattern)
+        if not found:
+            continue
+        _delete_paths(container, found)
+        remaining = set(_glob(container, pattern))
+        for path in found:
+            actions.append(
+                _action(
+                    "delete_artifact",
+                    "fail" if path in remaining else "pass",
+                    "still present after the deletion" if path in remaining else None,
+                    path=path,
+                    pattern=pattern,
+                )
+            )
+
+    # Managed files: modified or missing ones are restored from the host's
+    # copies — declared files from the profile's baseline/, the copied profile
+    # config from config/<profile>/ — then re-read to confirm.
+    for file in [*baseline.files, *baseline.config_files]:
+        if _file_matches(container, file):
+            continue
+        _restore_file(container, file)
+        ok = _file_matches(container, file)
+        detail = None
+        if not ok:
+            digest = _file_digest(container, file.target)
+            if digest is None:
+                detail = "missing from the target after restoring"
+            elif digest != file.sha256:
+                detail = "content still differs from the copy on the host"
+            else:
+                detail = "owner/mode still differ from what's declared"
+        actions.append(
+            _action("restore_file", "fail" if not ok else "pass", detail,
+                    target=file.target, source=str(file.source))
+        )
+
+    failed = sum(1 for action in actions if action["status"] == "fail")
+    return {
+        "container": container,
+        "status": "failed" if failed else "cleaned",
+        "actions": actions,
+        "passed": len(actions) - failed,
+        "failed": failed,
+    }
+
+
+def cleanup_range(
+    range_id: str,
+    lifecycle=None,
+    profile: str | None = None,
+    manifest_path: str | Path | None = None,
+) -> dict:
+    """Remove or revert scenario-generated state without destroying the target (task 1.6.4).
+
+    The in-place counterpart of the 1.3 reset: the same containers, the same
+    network, still running. Per container it kills every process the baseline
+    doesn't declare as running (stray processes and ``expect: absent`` ones
+    found running), deletes whatever matches the manifest's artifact patterns,
+    and restores modified or missing managed files and profile config copies
+    from the host's baseline and config directories. Left alone: processes
+    declared ``expect: running`` that aren't running (a later phase) and
+    changes outside the manifest's surface (the 1.3 reset's job).
+
+    Idempotent: cleaning an already-clean environment does nothing and reports
+    ``cleaned``. Every action is confirmed by looking again; a failed action is
+    reported (``status: "failed"``), not hidden, and the environment is left as
+    it is — recoverable by running the cleanup again or by the 1.3 reset.
+    Raises the same errors as ``verify_baseline`` (``RangeNotFoundError``,
+    ``RangeOperationError``, ``BaselineError``); ``lifecycle`` is for tests.
+    """
+    if lifecycle is None:
+        from ocmer.services.range_lifecycle import DockerComposeRangeLifecycle
+
+        lifecycle = DockerComposeRangeLifecycle()
+
+    report, baseline = _status_and_baseline(range_id, lifecycle, profile, manifest_path, "clean")
+    container_reports = [
+        _clean_container(baseline, entry["name"]) for entry in report["containers"]
+    ]
+    passed = sum(entry["passed"] for entry in container_reports)
+    failed = sum(entry["failed"] for entry in container_reports)
+    if failed:
+        message = f"{failed} action(s) failed; see containers[].actions."
+    elif passed:
+        message = f"{passed} action(s) done in place; the targets keep running."
+    else:
+        message = "Nothing to clean: the environment already matches the baseline."
+    return {
+        "range_id": range_id,
+        "profile": baseline.profile,
+        "status": "cleaned" if not failed else "failed",
+        "containers": container_reports,
+        "actions": {"passed": passed, "failed": failed},
+        "message": message,
     }

@@ -1,11 +1,12 @@
-"""Baseline verification (story 1.6, task 1.6.3), with fakes instead of Docker.
+"""Baseline verification and in-place cleanup (story 1.6, tasks 1.6.3 and 1.6.4), with fakes.
 
-Most tests fake the container inspection helpers: what they test is that every manifest entry,
-the profile's copied config and the file changes become the right checks, that the report names
-container and item on a failure, and that manifest problems, stopped containers and unknown
-ranges are reported as errors instead of answers. The tests under "Talking to Docker" run the
-helpers themselves against the shared FakeDocker (conftest.py), answering as real Docker does,
-including when a target stops or Docker fails during the check. Nothing here reaches real Docker.
+Most tests fake the container inspection and mutation helpers: what they test is that every
+manifest entry, the profile's copied config and the file changes become the right checks, that
+the report names container and item on a failure, and that the cleanup turns the same findings
+into the right actions — killing, deleting and restoring — confirming each one, and reporting
+honestly when something wouldn't be fixed. The tests under "Talking to Docker" run the helpers
+themselves against the shared FakeDocker (conftest.py), answering as real Docker does, including
+when a target stops or Docker fails during the check. Nothing here reaches real Docker.
 """
 
 import hashlib
@@ -20,9 +21,16 @@ from ocmer.config import settings
 from ocmer.services import range_lifecycle
 from ocmer.services import scenario_janitor as janitor
 from ocmer.services.range_lifecycle import DOCKER_TIMEOUT_SECONDS, RangeNotFoundError, RangeOperationError
-from ocmer.services.scenario_janitor import BaselineError, load_baseline, verify_baseline
+from ocmer.services.scenario_janitor import (
+    BaselineError,
+    ManagedFile,
+    cleanup_range,
+    load_baseline,
+    verify_baseline,
+)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from scripts import cleanup_range as cleanup_range_cli  # noqa: E402
 from scripts import verify_baseline as verify_baseline_cli  # noqa: E402
 
 TARGET = "ocmer-range-001-linux-target-1"
@@ -40,8 +48,10 @@ class TargetDocker(FakeDocker):
         super().__init__()
         self.exec_output = ""
         self.diffs = {}
+        self.commands = []  # every docker command's full argument list, e.g. the cleanup's scripts
 
     def _answer(self, command, cmd):
+        self.commands.append(cmd)
         if command not in ("exec", "diff"):
             return super()._answer(command, cmd)
         container = cmd[2]
@@ -124,6 +134,78 @@ def failed_checks(report):
         for container in report["containers"]
         for check in container["checks"]
         if check["status"] == "fail"
+    ]
+
+
+def fake_cleaning(
+    monkeypatch,
+    snapshot=None,
+    digests=None,
+    owner_modes=None,
+    globs=None,
+    profile="baseline",
+    apply=True,
+):
+    """Fake the container as the cleanup sees it, and the cleanup's mutations.
+
+    Each container gets its own copy of the configured answers, as the real helpers
+    read each target separately; commands are stripped as the real snapshot does.
+    The cleanup's mutations are recorded in the returned state ("killed", "deleted",
+    "restored") and, with apply=True (the default), they land on the container they
+    were aimed at: killed PIDs leave the snapshot, deleted paths leave the globs, and
+    a restored file matches its baseline again. With apply=False nothing lands, so
+    the cleanup's confirmations fail — what the report does then is the point of
+    those tests.
+    """
+    per_container: dict[str, dict] = {}
+
+    def answers(container):
+        if container not in per_container:
+            per_container[container] = {
+                "snapshot": {pid: command.strip() for pid, command in (snapshot or {}).items()},
+                "digests": {**fresh_config_digests(profile), **(digests or {})},
+                "owner_modes": dict(owner_modes or {}),
+                "globs": {pattern: list(paths) for pattern, paths in (globs or {}).items()},
+            }
+        return per_container[container]
+
+    state = {"killed": [], "deleted": [], "restored": []}
+    monkeypatch.setattr(janitor, "_process_snapshot", lambda container: dict(answers(container)["snapshot"]))
+    monkeypatch.setattr(janitor, "_file_digest", lambda container, target: answers(container)["digests"].get(target))
+    monkeypatch.setattr(janitor, "_file_owner_mode", lambda container, target: answers(container)["owner_modes"].get(target))
+    monkeypatch.setattr(janitor, "_glob", lambda container, pattern: list(answers(container)["globs"].get(pattern, [])))
+
+    def kill(container, pids):
+        state["killed"].extend(pids)
+        if apply:
+            for pid in pids:
+                answers(container)["snapshot"].pop(pid, None)
+
+    def delete(container, paths):
+        state["deleted"].extend(paths)
+        if apply:
+            for found in answers(container)["globs"].values():
+                found[:] = [path for path in found if path not in paths]
+
+    def restore(container, file):
+        state["restored"].append((container, file.target))
+        if apply:
+            answers(container)["digests"][file.target] = file.sha256
+            if file.owner is not None or file.mode is not None:
+                answers(container)["owner_modes"][file.target] = (file.owner or "root:root", file.mode or "644")
+
+    monkeypatch.setattr(janitor, "_kill_processes", kill)
+    monkeypatch.setattr(janitor, "_delete_paths", delete)
+    monkeypatch.setattr(janitor, "_restore_file", restore)
+    return state
+
+
+def failed_actions(report):
+    return [
+        action
+        for container in report["containers"]
+        for action in container["actions"]
+        if action["status"] == "fail"
     ]
 
 
@@ -411,6 +493,214 @@ def test_scenario_artifacts_are_reported(tmp_path, monkeypatch):
     assert failure["detail"] == "/tmp/attack-log.txt"
 
 
+# ---- In-place cleanup (task 1.6.4)
+
+
+def test_an_already_clean_environment_has_nothing_to_clean(tmp_path, monkeypatch):
+    """The cleanup is idempotent: nothing to do is a cleaned environment, not an error."""
+    manifest = write_baseline(tmp_path, {"artifacts": ["/tmp/*"]})
+    state = fake_cleaning(monkeypatch, globs={"/tmp/*": []})
+
+    report = cleanup_range("range-001", lifecycle=FakeLifecycle(), manifest_path=manifest)
+
+    assert report["status"] == "cleaned"
+    assert report["actions"] == {"passed": 0, "failed": 0}
+    assert report["containers"][0]["actions"] == []
+    assert report["message"] == "Nothing to clean: the environment already matches the baseline."
+    assert state["killed"] == state["deleted"] == state["restored"] == []
+
+
+def test_a_stray_process_is_killed_and_confirmed_gone(tmp_path, monkeypatch):
+    manifest = write_baseline(tmp_path, {})
+    state = fake_cleaning(monkeypatch, snapshot={123: "sleep 5000"})
+
+    report = cleanup_range("range-001", lifecycle=FakeLifecycle(), manifest_path=manifest)
+
+    assert report["status"] == "cleaned"
+    assert report["containers"][0]["actions"] == [
+        {"action": "kill_process", "status": "pass", "detail": None, "pid": 123, "command": "sleep 5000"}
+    ]
+    assert state["killed"] == [123]
+
+
+def test_an_expected_absent_process_found_running_is_killed_and_named(tmp_path, monkeypatch):
+    """It dies like a stray, but the action carries the declaration's name, like the check does."""
+    manifest = write_baseline(
+        tmp_path,
+        {"processes": [{"name": "leftover-listener", "command": "nc -lvnp 4444", "expect": "absent"}]},
+    )
+    state = fake_cleaning(monkeypatch, snapshot={99: "nc -lvnp 4444 "})
+
+    report = cleanup_range("range-001", lifecycle=FakeLifecycle(), manifest_path=manifest)
+
+    [action] = report["containers"][0]["actions"]
+    assert action == {
+        "action": "kill_process", "status": "pass", "detail": None,
+        "pid": 99, "command": "nc -lvnp 4444", "name": "leftover-listener",
+    }
+    assert state["killed"] == [99]
+
+
+def test_a_declared_running_process_is_left_running(tmp_path, monkeypatch):
+    manifest = write_baseline(
+        tmp_path,
+        {"processes": [{"name": "target-agent", "command": "python3 /opt/agent.py"}]},
+    )
+    state = fake_cleaning(monkeypatch, snapshot={80: "python3 /opt/agent.py "})
+
+    report = cleanup_range("range-001", lifecycle=FakeLifecycle(), manifest_path=manifest)
+
+    assert report["containers"][0]["actions"] == []
+    assert state["killed"] == []
+
+
+def test_scenario_artifacts_are_deleted(tmp_path, monkeypatch):
+    manifest = write_baseline(tmp_path, {"artifacts": ["/tmp/*", "/target-data/*"]})
+    state = fake_cleaning(
+        monkeypatch, globs={"/tmp/*": ["/tmp/attack-log.txt"], "/target-data/*": []}
+    )
+
+    report = cleanup_range("range-001", lifecycle=FakeLifecycle(), manifest_path=manifest)
+
+    assert report["status"] == "cleaned"
+    assert report["containers"][0]["actions"] == [
+        {"action": "delete_artifact", "status": "pass", "detail": None,
+         "path": "/tmp/attack-log.txt", "pattern": "/tmp/*"}
+    ]
+    assert state["deleted"] == ["/tmp/attack-log.txt"]
+
+
+def test_a_modified_file_is_restored_from_the_baseline_copy(tmp_path, monkeypatch):
+    manifest = write_baseline(
+        tmp_path,
+        {"files": [{"source": "files/etc/target.conf", "target": "/etc/target.conf"}]},
+        files={"files/etc/target.conf": "original\n"},
+    )
+    state = fake_cleaning(monkeypatch, digests={"/etc/target.conf": sha256("tampered\n")})
+
+    report = cleanup_range("range-001", lifecycle=FakeLifecycle(), manifest_path=manifest)
+
+    assert report["status"] == "cleaned"
+    [action] = report["containers"][0]["actions"]
+    assert action["action"] == "restore_file"
+    assert action["status"] == "pass"
+    assert action["target"] == "/etc/target.conf"
+    assert state["restored"] == [(TARGET, "/etc/target.conf")]
+
+
+def test_a_missing_managed_file_is_restored(tmp_path, monkeypatch):
+    manifest = write_baseline(
+        tmp_path,
+        {"files": [{"source": "files/etc/target.conf", "target": "/etc/target.conf"}]},
+        files={"files/etc/target.conf": "original\n"},
+    )
+    state = fake_cleaning(monkeypatch)  # no digest for the target: the file is not there
+
+    report = cleanup_range("range-001", lifecycle=FakeLifecycle(), manifest_path=manifest)
+
+    [action] = report["containers"][0]["actions"]
+    assert action["action"] == "restore_file"
+    assert action["status"] == "pass"
+
+
+def test_a_file_changed_only_in_owner_or_mode_is_restored(tmp_path, monkeypatch):
+    content = "config\n"
+    manifest = write_baseline(
+        tmp_path,
+        {"files": [{"source": "files/a.conf", "target": "/etc/a.conf", "owner": "root:root", "mode": "0644"}]},
+        files={"files/a.conf": content},
+    )
+    state = fake_cleaning(
+        monkeypatch,
+        digests={"/etc/a.conf": sha256(content)},
+        owner_modes={"/etc/a.conf": ("nobody:nogroup", "777")},
+    )
+
+    report = cleanup_range("range-001", lifecycle=FakeLifecycle(), manifest_path=manifest)
+
+    [action] = report["containers"][0]["actions"]
+    assert action["action"] == "restore_file"
+    assert action["status"] == "pass"
+    assert state["restored"] == [(TARGET, "/etc/a.conf")]
+
+
+def test_a_modified_profile_config_copy_is_restored(tmp_path, monkeypatch):
+    """The lifecycle copies the config in, so a scenario can change it; the cleanup copies it back."""
+    manifest = write_baseline(tmp_path, {})
+    state = fake_cleaning(monkeypatch, digests={"/etc/ocmer/config/target.conf": sha256("profile=lab\n")})
+
+    report = cleanup_range("range-001", lifecycle=FakeLifecycle(), manifest_path=manifest)
+
+    [action] = report["containers"][0]["actions"]
+    assert action["action"] == "restore_file"
+    assert action["target"] == "/etc/ocmer/config/target.conf"
+    assert state["restored"] == [(TARGET, "/etc/ocmer/config/target.conf")]
+
+
+def test_every_container_is_cleaned(tmp_path, monkeypatch):
+    manifest = write_baseline(tmp_path, {})
+    fake_cleaning(monkeypatch, snapshot={123: "sleep 5000"})
+    lifecycle = FakeLifecycle(containers=(TARGET, "ocmer-range-001-linux-target-2"))
+
+    report = cleanup_range("range-001", lifecycle=lifecycle, manifest_path=manifest)
+
+    assert [c["status"] for c in report["containers"]] == ["cleaned", "cleaned"]
+    assert report["actions"] == {"passed": 2, "failed": 0}
+    assert report["message"] == "2 action(s) done in place; the targets keep running."
+
+
+def test_a_process_that_survives_the_kill_fails_the_cleanup(tmp_path, monkeypatch):
+    manifest = write_baseline(tmp_path, {})
+    state = fake_cleaning(monkeypatch, snapshot={123: "sleep 5000"}, apply=False)
+
+    report = cleanup_range("range-001", lifecycle=FakeLifecycle(), manifest_path=manifest)
+
+    assert report["status"] == "failed"
+    assert report["actions"] == {"passed": 0, "failed": 1}
+    assert report["message"] == "1 action(s) failed; see containers[].actions."
+    [action] = failed_actions(report)
+    assert action["pid"] == 123
+    assert action["detail"] == "still running after the kill"
+    assert state["killed"] == [123]  # it was asked; the confirmation is what failed
+
+
+def test_an_artifact_that_survives_deletion_fails_the_cleanup(tmp_path, monkeypatch):
+    manifest = write_baseline(tmp_path, {"artifacts": ["/tmp/*"]})
+    fake_cleaning(monkeypatch, globs={"/tmp/*": ["/tmp/attack-log.txt"]}, apply=False)
+
+    report = cleanup_range("range-001", lifecycle=FakeLifecycle(), manifest_path=manifest)
+
+    [action] = failed_actions(report)
+    assert action["path"] == "/tmp/attack-log.txt"
+    assert action["detail"] == "still present after the deletion"
+
+
+def test_a_file_that_still_differs_after_restoring_fails_the_cleanup(tmp_path, monkeypatch):
+    manifest = write_baseline(
+        tmp_path,
+        {"files": [{"source": "files/etc/target.conf", "target": "/etc/target.conf"}]},
+        files={"files/etc/target.conf": "original\n"},
+    )
+    fake_cleaning(monkeypatch, digests={"/etc/target.conf": sha256("tampered\n")}, apply=False)
+
+    report = cleanup_range("range-001", lifecycle=FakeLifecycle(), manifest_path=manifest)
+
+    [action] = failed_actions(report)
+    assert action["target"] == "/etc/target.conf"
+    assert action["detail"] == "content still differs from the copy on the host"
+
+
+def test_a_range_that_is_not_running_cannot_be_cleaned(tmp_path):
+    class StoppedLifecycle(FakeLifecycle):
+        def status(self, range_id):
+            report = super().status(range_id)
+            report["containers"] = [{"name": TARGET, "status": "exited"}]
+            return report
+
+    with pytest.raises(RangeOperationError, match="start the range first"):
+        cleanup_range("range-001", lifecycle=StoppedLifecycle(), manifest_path=tmp_path / "manifest.json")
+
+
 # ---- Errors, not answers
 
 
@@ -579,6 +869,66 @@ def test_file_changes_are_read_from_docker_diff(docker):
         janitor._filesystem_changes(TARGET)
 
 
+def test_kills_are_one_sigkill_that_tolerates_gone_pids(docker):
+    """One exec kills every PID; a PID that vanished mid-flight is gone all the same, not an error."""
+    docker.containers[TARGET] = "running"
+
+    janitor._kill_processes(TARGET, [36, 99])
+
+    [cmd] = [c for c in docker.commands if c[1] == "exec"]
+    assert cmd[:5] == ["docker", "exec", TARGET, "sh", "-c"]
+    assert cmd[5] == "kill -9 36 99 2>/dev/null; true"
+
+
+def test_artifacts_are_deleted_with_one_rm_rf(docker):
+    docker.containers[TARGET] = "running"
+
+    janitor._delete_paths(TARGET, ["/tmp/attack-log.txt", "/tmp/a b"])
+
+    [cmd] = [c for c in docker.commands if c[1] == "exec"]
+    assert cmd[5] == "rm -rf -- /tmp/attack-log.txt '/tmp/a b'"
+
+
+def test_a_file_is_restored_with_docker_cp_and_the_declared_fixes(tmp_path, docker):
+    docker.containers[TARGET] = "running"
+    copy = tmp_path / "target.conf"
+    copy.write_bytes(b"original\n")
+    file = ManagedFile(
+        source=copy, target="/etc/target.conf", owner="root:root", mode="0644", sha256="0" * 64
+    )
+
+    janitor._restore_file(TARGET, file)
+
+    scripts = [c[5] for c in docker.commands if c[1] == "exec"]
+    assert scripts == [
+        "mkdir -p /etc && rm -rf /etc/target.conf",
+        "chown root:root /etc/target.conf && chmod 0644 /etc/target.conf",
+    ]
+    [cp] = [c for c in docker.commands if c[1] == "cp"]
+    assert cp == ["docker", "cp", str(copy), f"{TARGET}:/etc/target.conf"]
+
+
+def test_a_file_without_declared_metadata_is_just_copied(tmp_path, docker):
+    docker.containers[TARGET] = "running"
+    copy = tmp_path / "target.conf"
+    copy.write_bytes(b"original\n")
+    file = ManagedFile(source=copy, target="/etc/target.conf", owner=None, mode=None, sha256="0" * 64)
+
+    janitor._restore_file(TARGET, file)
+
+    [script] = [c[5] for c in docker.commands if c[1] == "exec"]
+    assert script == "mkdir -p /etc && rm -rf /etc/target.conf"
+
+
+def test_a_cleanup_step_that_hangs_stops_at_the_quick_time_limit(docker):
+    docker.containers[TARGET] = "running"
+    docker.hang = {"exec"}
+
+    with pytest.raises(RangeOperationError, match="timed out"):
+        janitor._kill_processes(TARGET, [123])
+    assert docker.limits("exec") == {DOCKER_TIMEOUT_SECONDS}
+
+
 # ---- The script
 
 
@@ -617,7 +967,7 @@ def test_the_script_passes_the_manifest_on(monkeypatch, script):
     assert seen == {"range_id": "range-001", "manifest_path": "dev/manifest.json"}
 
 
-def test_the_script_exits_one_on_a_dirty_environment_and_points_at_the_reset(monkeypatch, script, capsys):
+def test_the_script_exits_one_on_a_dirty_environment_and_points_at_the_cleanup(monkeypatch, script, capsys):
     monkeypatch.setattr(
         script, "verify_baseline",
         lambda range_id, lifecycle=None, manifest_path=None: {"status": "dirty", "message": "1 check(s) failed; see containers[].checks."},
@@ -625,7 +975,7 @@ def test_the_script_exits_one_on_a_dirty_environment_and_points_at_the_reset(mon
 
     assert run_script(monkeypatch) == 1
     out = capsys.readouterr().out
-    assert "reset_range.py range-001" in out
+    assert "cleanup_range.py range-001" in out
 
 
 @pytest.mark.parametrize(
@@ -644,4 +994,73 @@ def test_the_script_exits_two_when_the_check_cant_be_made(monkeypatch, script, c
     monkeypatch.setattr(script, "verify_baseline", failing)
 
     assert run_script(monkeypatch) == 2
+    assert f"error: {error}" in capsys.readouterr().err
+
+
+# ---- The cleanup script
+
+
+@pytest.fixture
+def cleanup_script(monkeypatch):
+    monkeypatch.setattr(cleanup_range_cli, "DockerComposeRangeLifecycle", FakeLifecycle)
+    monkeypatch.setattr(cleanup_range_cli, "setup_lifecycle_logging", lambda: None)
+    return cleanup_range_cli
+
+
+def run_cleanup_script(monkeypatch, *args):
+    monkeypatch.setattr(sys, "argv", ["cleanup_range.py", "range-001", *args])
+    return cleanup_range_cli.main()
+
+
+def test_the_cleanup_script_exits_zero_on_a_cleaned_environment(monkeypatch, cleanup_script, capsys):
+    monkeypatch.setattr(
+        cleanup_script, "cleanup_range",
+        lambda range_id, lifecycle=None, manifest_path=None: {"status": "cleaned", "message": "Nothing to clean."},
+    )
+
+    assert run_cleanup_script(monkeypatch) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "cleaned"
+
+
+def test_the_cleanup_script_passes_the_manifest_on(monkeypatch, cleanup_script):
+    seen = {}
+
+    def cleaned(range_id, lifecycle=None, manifest_path=None):
+        seen.update(range_id=range_id, manifest_path=manifest_path)
+        return {"status": "cleaned", "message": "Nothing to clean."}
+
+    monkeypatch.setattr(cleanup_script, "cleanup_range", cleaned)
+
+    assert run_cleanup_script(monkeypatch, "--manifest", "dev/manifest.json") == 0
+    assert seen == {"range_id": "range-001", "manifest_path": "dev/manifest.json"}
+
+
+def test_the_cleanup_script_exits_one_when_an_action_fails_and_prints_both_options(monkeypatch, cleanup_script, capsys):
+    monkeypatch.setattr(
+        cleanup_script, "cleanup_range",
+        lambda range_id, lifecycle=None, manifest_path=None: {"status": "failed", "message": "1 action(s) failed; see containers[].actions."},
+    )
+
+    assert run_cleanup_script(monkeypatch) == 1
+    out = capsys.readouterr().out
+    assert "cleanup_range.py range-001" in out  # retry: idempotent
+    assert "reset_range.py range-001" in out  # fallback: the 1.3 reset
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        BaselineError("bad manifest"),
+        RangeOperationError(f"cannot clean containers that are not running: {TARGET}; start the range first"),
+    ],
+)
+def test_the_cleanup_script_exits_two_when_the_cleanup_cant_be_made(monkeypatch, cleanup_script, capsys, error):
+    """Not 1, which means an action failed, so a script gating on it can tell the two apart."""
+
+    def failing(range_id, lifecycle=None, manifest_path=None):
+        raise error
+
+    monkeypatch.setattr(cleanup_script, "cleanup_range", failing)
+
+    assert run_cleanup_script(monkeypatch) == 2
     assert f"error: {error}" in capsys.readouterr().err
