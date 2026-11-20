@@ -154,13 +154,19 @@ uv run python scripts/verify_baseline.py range-001
 ```
 
 Clean a dirty environment back to its baseline in place (story 1.6,
-task 1.6.4) — kills every process the baseline doesn't declare as
-running, deletes scenario artifacts, and restores modified or missing
-managed files and profile config from the host's copies; the same
+tasks 1.6.4–1.6.9) — kills every process the baseline doesn't declare as
+running, deletes scenario artifacts, restores modified or missing
+managed files and profile config from the host's copies, and starts the
+processes the baseline declares as running when they're missing; the same
 containers keep running (same IDs), which makes it the fast, routine
-counterpart of `reset_range.py`. Idempotent, every action confirmed
-by looking again; exits 0 when cleaned, 1 when an action failed (both
-recovery options printed) and 2 when the cleanup can't be made — with:
+counterpart of `reset_range.py`. Verification is the final phase: the
+report's `verified` (and its `verification` section, the same checks as
+`verify_baseline.py`) says whether the cleanup succeeded. Idempotent,
+every action confirmed by looking again; exits 0 when cleaned and
+verified clean, 1 when an action failed or checks still fail after the
+cleanup (recovery options printed) and 2 when the cleanup can't be
+made. Every action and outcome is logged to the janitor's trail,
+`data/lifecycle.log` — with:
 
 ```bash
 uv run python scripts/cleanup_range.py range-001

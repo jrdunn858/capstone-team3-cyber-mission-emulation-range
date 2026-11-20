@@ -4,17 +4,22 @@ Task 1.6.3 implements **baseline verification** — checking whether a target
 currently matches the defined baseline. Verification is read-only: it inspects
 files, processes and artifacts inside the running containers through
 ``docker exec``, and each container's file changes through ``docker diff``,
-and reports the differences; it never modifies anything. Task 1.6.4 implements
-the **in-place cleanup** — ``cleanup_range`` — which removes or reverts
-scenario-generated state without destroying the target environment: per
-container it kills every process the baseline doesn't declare as running,
-deletes whatever matches the manifest's artifact patterns, and restores
+and reports the differences; it never modifies anything. Tasks 1.6.4–1.6.6
+implement the **in-place cleanup** — ``cleanup_range`` — which removes or
+reverts scenario-generated state without destroying the target environment:
+per container it kills every process the baseline doesn't declare as running,
+deletes whatever matches the manifest's artifact patterns, restores
 modified or missing managed files and profile config copies from the host's
-baseline and config directories, confirming every action by looking again.
-Not implemented yet: starting processes declared ``expect: running`` that
-aren't running, the janitor pipeline/endpoint and janitor logging; and changes
-outside the manifest's surface (the contract scenarios are written to) still
-need the 1.3 reset (``reset_range.py``).
+baseline and config directories, and starts the processes the baseline
+declares as running when they're missing, confirming every action by looking
+again. Verification is the cleanup's final phase (task 1.6.7): the report
+says whether the environment now matches the baseline, not just whether the
+actions ran. Every check, action and outcome goes on the janitor's log trail
+(task 1.6.8), the same ``data/lifecycle.log`` the lifecycle writes. Not
+implemented yet: the janitor seam/endpoint (the proposed ``restore_baseline``
+pipeline operation and its HTTP route); and changes outside the manifest's
+surface (the contract scenarios are written to) still need the 1.3 reset
+(``reset_range.py``).
 
 What "clean" means is defined in ``Documentation/1.6-Scenario-Janitor.md``
 (*What a clean target is*): a target is clean when it is indistinguishable
@@ -51,6 +56,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import shlex
 import subprocess
@@ -64,9 +70,37 @@ from ocmer.config import settings
 from ocmer.services.range_lifecycle import (
     DOCKER_TIMEOUT_SECONDS,
     PROFILE_CONFIG_DIRS,
+    RangeError,
     RangeNotFoundError,
     RangeOperationError,
+    setup_ocmer_logging,
 )
+
+logger = logging.getLogger("ocmer.janitor")
+"""The janitor's logger; every record carries ``range_id=`` and ``op=`` (task 1.6.8)."""
+
+
+def setup_janitor_logging(
+    level: int = logging.INFO,
+    log_file: str | Path | None = None,
+) -> Path | None:
+    """Configure janitor logging (task 1.6.8).
+
+    Same trail file as the lifecycle — ``<OCMER_DATA_DIR>/lifecycle.log`` —
+    so every range operation, lifecycle or janitor, reads as one history.
+    Console output goes to stderr, keeping script JSON on stdout pipeable.
+    Like the lifecycle, the service only emits records; the application
+    calls this once at startup. Returns the log file path, or ``None``
+    when the file could not be opened (console logging still works).
+    """
+    return setup_ocmer_logging(logger, level, log_file)
+
+
+def _log(level: int, range_id: str, op: str, event: str, **fields: object) -> None:
+    """Emit a trail entry that always carries the environment identifier, like the lifecycle's."""
+    parts = [f"range_id={range_id}", f"op={op}", f"event={event}"]
+    parts += [f"{key}={value}" for key, value in fields.items() if value is not None]
+    logger.log(level, " ".join(parts))
 
 MANIFEST_NAME = "manifest.json"
 """The manifest file inside a profile's ``baseline/`` directory."""
@@ -592,17 +626,24 @@ def verify_baseline(
 
         lifecycle = DockerComposeRangeLifecycle()
 
-    report, baseline = _status_and_baseline(range_id, lifecycle, profile, manifest_path, "verify")
+    _log(logging.INFO, range_id, "verify", "begin")
+    try:
+        report, baseline = _status_and_baseline(range_id, lifecycle, profile, manifest_path, "verify")
+        container_reports = [
+            _check_container(baseline, entry["name"]) for entry in report["containers"]
+        ]
+    except (RangeError, BaselineError) as exc:
+        _log(logging.ERROR, range_id, "verify", "failed", error=str(exc).splitlines()[0])
+        raise
 
-    container_reports = [
-        _check_container(baseline, entry["name"]) for entry in report["containers"]
-    ]
     passed = sum(entry["passed"] for entry in container_reports)
     failed = sum(entry["failed"] for entry in container_reports)
+    status = "clean" if not failed else "dirty"
+    _log(logging.INFO, range_id, "verify", "success", status=status, passed=passed, failed=failed)
     return {
         "range_id": range_id,
         "profile": baseline.profile,
-        "status": "clean" if not failed else "dirty",
+        "status": status,
         "containers": container_reports,
         "checks": {"passed": passed, "failed": failed},
         "message": (
@@ -677,17 +718,33 @@ def _restore_file(container: str, file: ManagedFile) -> None:
         _docker_exec(container, " && ".join(fixes))
 
 
+def _start_process(container: str, command: str) -> None:
+    """Start a declared process inside a container, detached from the exec that starts it.
+
+    Targets run no init beyond ``sleep infinity``, so the baseline's "services"
+    are the processes it starts directly. The command runs backgrounded in a
+    subshell with its output discarded and stdin closed — the exec returns as
+    soon as its shell exits, while the started process is reparented to PID 1
+    and keeps running, exactly like a scenario's stray process does. Whether it
+    really stays running is confirmed afterwards, from a fresh process
+    snapshot, not from the exec's own exit code: a command that can't start or
+    exits at once still exits 0 from the shell's point of view.
+    """
+    _docker_exec(container, f"({command}) >/dev/null 2>&1 </dev/null &")
+
+
 def _clean_container(baseline: Baseline, container: str) -> dict:
-    """Remove or revert scenario-generated state inside one container, in place (task 1.6.4).
+    """Restore a container to its baseline in place: remove or revert scenario-generated state (1.6.4–1.6.6).
 
     Per the definition's buckets: processes the baseline doesn't declare as
-    running are killed, artifact matches are deleted, and managed files —
-    declared files and the copied profile config — are restored from the host's
-    copies. Every action is confirmed by looking again and reported, pass or
-    fail, so a failure names what couldn't be fixed. What it deliberately
-    doesn't do: start processes declared ``expect: running`` that aren't running
-    (a later phase), or touch anything outside the manifest's surface (changes
-    there need the 1.3 reset).
+    running are killed, artifact matches are deleted, managed files — declared
+    files and the copied profile config — are restored from the host's copies,
+    and processes the baseline declares as running are started when missing
+    (last, so a restarted process finds its configuration back in place).
+    Every action is confirmed by looking again and reported, pass or fail, so
+    a failure names what couldn't be fixed. What it deliberately doesn't do:
+    touch anything outside the manifest's surface (changes there need the 1.3
+    reset).
     """
     actions: list[dict] = []
 
@@ -764,6 +821,31 @@ def _clean_container(baseline: Baseline, container: str) -> dict:
                     target=file.target, source=str(file.source))
         )
 
+    # Services: declared expect:running processes that aren't running are
+    # started, last, so a restarted process finds its configuration back in
+    # place. Running ones are left alone — no restart, no duplicate.
+    snapshot = _process_snapshot(container)
+    missing = [
+        process for process in baseline.processes
+        if process.expect == "running"
+        and not any(process.command in command for command in snapshot.values())
+    ]
+    for process in missing:
+        _start_process(container, process.command)
+    if missing:
+        after = _process_snapshot(container)
+        for process in missing:
+            started = any(process.command in command for command in after.values())
+            actions.append(
+                _action(
+                    "start_process",
+                    "fail" if not started else "pass",
+                    "still not running after starting it" if not started else None,
+                    name=process.name,
+                    command=process.command,
+                )
+            )
+
     failed = sum(1 for action in actions if action["status"] == "fail")
     return {
         "container": container,
@@ -780,16 +862,22 @@ def cleanup_range(
     profile: str | None = None,
     manifest_path: str | Path | None = None,
 ) -> dict:
-    """Remove or revert scenario-generated state without destroying the target (task 1.6.4).
+    """Restore an environment to its baseline in place, without destroying the target (1.6.4–1.6.7).
 
     The in-place counterpart of the 1.3 reset: the same containers, the same
     network, still running. Per container it kills every process the baseline
     doesn't declare as running (stray processes and ``expect: absent`` ones
     found running), deletes whatever matches the manifest's artifact patterns,
-    and restores modified or missing managed files and profile config copies
-    from the host's baseline and config directories. Left alone: processes
-    declared ``expect: running`` that aren't running (a later phase) and
-    changes outside the manifest's surface (the 1.3 reset's job).
+    restores modified or missing managed files and profile config copies from
+    the host's baseline and config directories, and starts the processes the
+    baseline declares as running when they're missing. Left alone: changes
+    outside the manifest's surface (the 1.3 reset's job). Verification is the
+    final phase (1.6.7): the same read-only checks as ``verify_baseline``
+    re-run on the cleaned targets, so ``verified`` in the report answers
+    whether the cleanup succeeded from the ground truth, and
+    ``verification`` carries the full check results. Everything — every
+    action, pass or fail, and the outcome — goes on the janitor's log trail
+    (1.6.8).
 
     Idempotent: cleaning an already-clean environment does nothing and reports
     ``cleaned``. Every action is confirmed by looking again; a failed action is
@@ -803,23 +891,71 @@ def cleanup_range(
 
         lifecycle = DockerComposeRangeLifecycle()
 
-    report, baseline = _status_and_baseline(range_id, lifecycle, profile, manifest_path, "clean")
-    container_reports = [
-        _clean_container(baseline, entry["name"]) for entry in report["containers"]
+    _log(logging.INFO, range_id, "janitor", "begin")
+    try:
+        report, baseline = _status_and_baseline(range_id, lifecycle, profile, manifest_path, "clean")
+        container_reports = [
+            _clean_container(baseline, entry["name"]) for entry in report["containers"]
+        ]
+    except (RangeError, BaselineError) as exc:
+        _log(logging.ERROR, range_id, "janitor", "failed", error=str(exc).splitlines()[0])
+        raise
+
+    # Every action, pass or fail, goes on the trail (task 1.6.8).
+    for entry in container_reports:
+        for action in entry["actions"]:
+            _log(
+                logging.WARNING if action["status"] == "fail" else logging.INFO,
+                range_id, "janitor", "action", container=entry["container"], **action,
+            )
+
+    # Verification as the cleanup's final phase (task 1.6.7): the same
+    # read-only checks as verify_baseline, re-run on the cleaned targets, so
+    # the report answers whether the cleanup succeeded from the ground truth
+    # rather than from the actions' own confirmations.
+    verification = [
+        _check_container(baseline, entry["name"]) for entry in report["containers"]
     ]
+    v_passed = sum(entry["passed"] for entry in verification)
+    v_failed = sum(entry["failed"] for entry in verification)
+    verified = not v_failed
+    _log(logging.INFO, range_id, "janitor", "success", phase="verify",
+         status="clean" if verified else "dirty", passed=v_passed, failed=v_failed)
+
     passed = sum(entry["passed"] for entry in container_reports)
     failed = sum(entry["failed"] for entry in container_reports)
+    status = "failed" if failed else "cleaned"
     if failed:
         message = f"{failed} action(s) failed; see containers[].actions."
+    elif v_failed:
+        message = (
+            f"{v_failed} check(s) still fail after the cleanup — see "
+            "verification.containers[].checks; what's outside the manifest's "
+            "surface needs the 1.3 reset."
+        )
     elif passed:
-        message = f"{passed} action(s) done in place; the targets keep running."
+        message = f"{passed} action(s) done in place; verified clean — the targets keep running."
     else:
         message = "Nothing to clean: the environment already matches the baseline."
+
+    if status == "cleaned" and verified:
+        _log(logging.INFO, range_id, "janitor", "success",
+             status=status, verified="true", actions=passed)
+    else:
+        _log(logging.ERROR, range_id, "janitor", "failed",
+             status=status, verified="true" if verified else "false", actions=passed,
+             failed_actions=failed, failed_checks=v_failed)
     return {
         "range_id": range_id,
         "profile": baseline.profile,
-        "status": "cleaned" if not failed else "failed",
+        "status": status,
+        "verified": verified,
         "containers": container_reports,
         "actions": {"passed": passed, "failed": failed},
+        "verification": {
+            "status": "clean" if verified else "dirty",
+            "containers": verification,
+            "checks": {"passed": v_passed, "failed": v_failed},
+        },
         "message": message,
     }

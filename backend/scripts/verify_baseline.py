@@ -36,7 +36,11 @@ from ocmer.services.range_lifecycle import (
     RangeError,
     setup_lifecycle_logging,
 )
-from ocmer.services.scenario_janitor import BaselineError, verify_baseline
+from ocmer.services.scenario_janitor import (
+    BaselineError,
+    setup_janitor_logging,
+    verify_baseline,
+)
 
 
 def main() -> int:
@@ -54,6 +58,7 @@ def main() -> int:
     args = parser.parse_args()
 
     setup_lifecycle_logging()
+    setup_janitor_logging()
     lifecycle = DockerComposeRangeLifecycle()
     try:
         result = verify_baseline(args.range_id, lifecycle=lifecycle, manifest_path=args.manifest)
