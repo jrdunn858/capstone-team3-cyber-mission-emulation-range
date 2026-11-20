@@ -9,7 +9,15 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 
 from ocmer.api.routes import ollama, scenarios
-from ocmer.api.schemas.scenarios import Scenario
+from ocmer.api.schemas import scenarios as scenario_schemas
+from ocmer.api.schemas.scenarios import (
+    EXIT_CODE_MAX,
+    EXIT_CODE_MIN,
+    STEP_ACTION_TYPE_MAX,
+    STEP_COMMAND_MAX,
+    STEP_EXPECTED_OUTPUT_MAX,
+    Scenario,
+)
 from ocmer.db.scenarios import UnknownTargetTemplate as DbUnknownTargetTemplate
 from ocmer.services.scenario_validation import (
     ScenarioValidationError,
@@ -133,7 +141,19 @@ def test_json_schema_file_lists_the_same_required_fields():
     assert set(schema["required"]) == {
         name for name, field in Scenario.model_fields.items() if field.is_required()
     }
-    assert set(schema["$defs"]["test_case"]["required"]) == {"test_case_id", "action", "expected_outcome"}
+    assert set(schema["$defs"]["test_case"]["required"]) == {
+        name for name, field in scenario_schemas.TestCase.model_fields.items() if field.is_required()
+    }
+    assert set(schema["$defs"]["test_step"]["required"]) == {
+        name for name, field in scenario_schemas.TestStep.model_fields.items() if field.is_required()
+    }
+    step_props = schema["$defs"]["test_step"]["properties"]
+    assert step_props["action_type"]["enum"] == ["CLI_COMMAND"]
+    assert step_props["action_type"]["maxLength"] == STEP_ACTION_TYPE_MAX
+    assert step_props["command"]["maxLength"] == STEP_COMMAND_MAX
+    assert step_props["expected_output"]["maxLength"] == STEP_EXPECTED_OUTPUT_MAX
+    assert step_props["expected_exit_code"]["minimum"] == EXIT_CODE_MIN
+    assert step_props["expected_exit_code"]["maximum"] == EXIT_CODE_MAX
 
 
 def test_shared_validator_accepts_dict_json_and_path(example_data):
@@ -731,5 +751,131 @@ def test_cli_generate_scenario_loads_candidate_and_handles_unavailable_planner(
     db_captured = capsys.readouterr()
     assert db_captured.out == ""
     assert "error: could not reach PostgreSQL: connection refused" in db_captured.err
+
+
+def test_scenario_steps_and_pass_checks_validate_and_round_trip(example_data):
+    """AC1 & AC3: steps with exit code, output text match, or both validate and round-trip; no steps still works."""
+    data = copy.deepcopy(example_data)
+    data["test_cases"][0]["steps"] = [
+        {
+            "action_type": "CLI_COMMAND",
+            "command": "sshd -T | grep -i '^passwordauthentication'",
+            "expected_output": "passwordauthentication no",
+        },
+        {
+            "action_type": "CLI_COMMAND",
+            "command": "grep -i '^profile=' /etc/ocmer/config/target.conf",
+            "expected_exit_code": 0,
+            "expected_output": "profile=baseline",
+        },
+        {
+            "action_type": "CLI_COMMAND",
+            "command": "test -f /etc/ocmer/config/target.conf",
+            "expected_exit_code": 0,
+        },
+    ]
+    # Leave test_cases[1] without steps to verify mixed step/no-step test cases (AC3).
+    data["test_cases"][1].pop("steps", None)
+
+    validated = validate_scenario(data)
+    assert validated.model_dump(exclude_none=True) == data
+    assert len(validated.test_cases[0].steps) == 3
+    assert validated.test_cases[0].steps[0].expected_output == "passwordauthentication no"
+    assert validated.test_cases[0].steps[0].expected_exit_code is None
+    assert validated.test_cases[0].steps[1].expected_exit_code == 0
+    assert validated.test_cases[0].steps[1].expected_output == "profile=baseline"
+    assert validated.test_cases[0].steps[2].expected_exit_code == 0
+    assert validated.test_cases[0].steps[2].expected_output is None
+    assert validated.test_cases[1].steps is None
+
+
+@pytest.mark.parametrize(
+    ("step_override", "expected_path"),
+    [
+        (
+            {"command": "test -d /target-data", "expected_exit_code": 0},
+            "test_cases[0].steps[0].action_type",
+        ),
+        (
+            {"action_type": "UNKNOWN_STEP", "command": "test -d /target-data", "expected_exit_code": 0},
+            "test_cases[0].steps[0].action_type",
+        ),
+        (
+            {"action_type": "CLI_COMMAND", "expected_exit_code": 0},
+            "test_cases[0].steps[0].command",
+        ),
+        (
+            {"action_type": "CLI_COMMAND", "command": "", "expected_exit_code": 0},
+            "test_cases[0].steps[0].command",
+        ),
+        (
+            {"action_type": "CLI_COMMAND", "command": "   ", "expected_exit_code": 0},
+            "test_cases[0].steps[0].command",
+        ),
+        (
+            {"action_type": "CLI_COMMAND", "command": "x" * (STEP_COMMAND_MAX + 1), "expected_exit_code": 0},
+            "test_cases[0].steps[0].command",
+        ),
+        (
+            {"action_type": "CLI_COMMAND", "command": "true", "expected_exit_code": -1},
+            "test_cases[0].steps[0].expected_exit_code",
+        ),
+        (
+            {"action_type": "CLI_COMMAND", "command": "true", "expected_exit_code": 256},
+            "test_cases[0].steps[0].expected_exit_code",
+        ),
+        (
+            {"action_type": "CLI_COMMAND", "command": "true", "expected_exit_code": "0"},
+            "test_cases[0].steps[0].expected_exit_code",
+        ),
+        (
+            {"action_type": "CLI_COMMAND", "command": "true", "expected_exit_code": True},
+            "test_cases[0].steps[0].expected_exit_code",
+        ),
+        (
+            {"action_type": "CLI_COMMAND", "command": "echo hi", "expected_output": ""},
+            "test_cases[0].steps[0].expected_output",
+        ),
+        (
+            {"action_type": "CLI_COMMAND", "command": "echo hi", "expected_output": "   "},
+            "test_cases[0].steps[0].expected_output",
+        ),
+        (
+            {
+                "action_type": "CLI_COMMAND",
+                "command": "echo hi",
+                "expected_output": "x" * (STEP_EXPECTED_OUTPUT_MAX + 1),
+            },
+            "test_cases[0].steps[0].expected_output",
+        ),
+        (
+            {
+                "action_type": "CLI_COMMAND",
+                "command": "echo hi",
+                "expected_output": "hi",
+                "unknown_step_field": "extra",
+            },
+            "test_cases[0].steps[0].unknown_step_field",
+        ),
+        (
+            {"action_type": "CLI_COMMAND", "command": "echo hi"},
+            "test_cases[0].steps[0]",
+        ),
+    ],
+)
+def test_invalid_step_names_its_field(example_data, step_override, expected_path):
+    """AC2: when a step is invalid, the validation error names its field."""
+    data = copy.deepcopy(example_data)
+    data["test_cases"][0]["steps"] = [step_override]
+
+    with pytest.raises(ValidationError):
+        Scenario.model_validate(data)
+    with pytest.raises(ScenarioValidationError) as exc_info:
+        validate_scenario(data)
+
+    paths = [issue.path for issue in exc_info.value.errors]
+    assert expected_path in paths
+    assert expected_path in str(exc_info.value)
+
 
 

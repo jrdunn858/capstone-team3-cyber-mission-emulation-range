@@ -31,7 +31,14 @@
                 {
                   "test_case_id": "tc-01",
                   "action": "Read ID and VERSION_ID from /etc/os-release inside the target container.",
-                  "expected_outcome": "ID is ubuntu and VERSION_ID is 24.04."
+                  "expected_outcome": "ID is ubuntu and VERSION_ID is 24.04.",
+                  "steps": [
+                    {
+                      "action_type": "CLI_COMMAND",
+                      "command": "cat /etc/os-release",
+                      "expected_output": "Ubuntu 24.04"
+                    }
+                  ]
                 }
               ]
             }
@@ -51,7 +58,14 @@
                 {
                   "test_case_id": "tc-01",
                   "action": "Check whether /target-data exists as a directory inside the target container.",
-                  "expected_outcome": "/target-data exists and is a directory."
+                  "expected_outcome": "/target-data exists and is a directory.",
+                  "steps": [
+                    {
+                      "action_type": "CLI_COMMAND",
+                      "command": "test -d /target-data",
+                      "expected_exit_code": 0
+                    }
+                  ]
                 }
               ]
             }

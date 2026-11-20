@@ -7,9 +7,18 @@ results and attacker events (Epic 4) reference test cases by that ID.
 """
 
 from collections import Counter
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal, Self
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    StrictInt,
+    model_serializer,
+    model_validator,
+)
 
 # IDs start with a letter or number and then only use letters, numbers, dots, dashes
 # or underscores (e.g. "tc-01"), so they are safe to use in URLs and file names.
@@ -18,14 +27,62 @@ STABLE_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]*$"
 NOT_BLANK_PATTERN = r"\S"
 
 # The longest each text can be, as in data/scenario.schema.json: its database column's size
-# (0001_initial_schema.sql), so a scenario that passes these checks also fits the database. A
-# scenario's configuration is saved as "<scenario_id> config" in a 100-character column, so the ID
-# gets 93.
+# (0001_initial_schema.sql and 0007_test_step_pass_check.sql), so a scenario that passes these
+# checks also fits the database. A scenario's configuration is saved as "<scenario_id> config" in
+# a 100-character column, so the ID gets 93.
 SCENARIO_ID_MAX = 93
 NAME_MAX = 150
 VULNERABILITY_ID_MAX = 50
 VULNERABILITY_VERSION_MAX = 50
 TEST_CASE_ID_MAX = 100
+STEP_ACTION_TYPE_MAX = 50
+STEP_COMMAND_MAX = 1000
+STEP_EXPECTED_OUTPUT_MAX = 1000
+EXIT_CODE_MIN = 0
+EXIT_CODE_MAX = 255
+
+StepActionType = Literal["CLI_COMMAND"]
+
+
+class TestStep(BaseModel):
+    """One executable command and the pass check (exit code, output text match, or both) used to evaluate it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    action_type: StepActionType = Field(
+        description="Kind of step to execute against the target.",
+    )
+    command: str = Field(
+        min_length=1,
+        max_length=STEP_COMMAND_MAX,
+        pattern=NOT_BLANK_PATTERN,
+        description="Command to execute inside the target container.",
+    )
+    expected_exit_code: StrictInt | None = Field(
+        default=None,
+        ge=EXIT_CODE_MIN,
+        le=EXIT_CODE_MAX,
+        description="Exit code that counts as a pass for this step (0 to 255).",
+    )
+    expected_output: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=STEP_EXPECTED_OUTPUT_MAX,
+        pattern=NOT_BLANK_PATTERN,
+        description="Text that the command output must contain for this step to pass.",
+    )
+
+    @model_validator(mode="after")
+    def _require_pass_check(self) -> Self:
+        if self.expected_exit_code is None and self.expected_output is None:
+            raise ValueError(
+                "Each step requires a pass check: set expected_exit_code, expected_output, or both."
+            )
+        return self
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_pass_checks(self, handler: SerializerFunctionWrapHandler):
+        return {key: value for key, value in handler(self).items() if value is not None}
 
 
 class TestCase(BaseModel):
@@ -50,6 +107,14 @@ class TestCase(BaseModel):
     expected_outcome: str = Field(
         min_length=1, pattern=NOT_BLANK_PATTERN, description="The result that counts as a pass for this test case."
     )
+    steps: list[TestStep] | None = Field(
+        default=None,
+        description="Executable steps to run in order for this test case.",
+    )
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_steps(self, handler: SerializerFunctionWrapHandler):
+        return {key: value for key, value in handler(self).items() if value is not None}
 
 
 # JSON Schema can't check this one, so we do it here. Count each ID and report

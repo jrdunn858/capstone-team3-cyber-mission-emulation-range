@@ -1,4 +1,4 @@
-"""Save a scenario file into the database, read it back, list and delete it (2.3.2, 2.4.2, 2.4.3, 2.4.5, 5.5.5).
+"""Save a scenario file into the database, read it back, list and delete it (2.3.2, 2.4.2, 2.4.3, 2.4.5, 2.6.1, 5.5.5).
 
 A scenario file maps onto the spec's tables like this:
   scenario            -> one row in test_plans (scenario_id is saved as scenario_key)
@@ -6,6 +6,9 @@ A scenario file maps onto the spec's tables like this:
   environment_config  -> an environment_configurations row (in its settings column)
   each test case      -> a test_cases row, linked to the plan through test_plan_cases,
                          which also keeps the stable ID like "tc-01" and the order
+  each step           -> a test_steps row under its test_cases row, ordered by step_number,
+                         with command in payload_template, expected_exit_code in
+                         expected_status_code, and expected_output in expected_output (2.6.1)
 
 The plan's approval_status says whether it can be run (ocmer.db.approvals, 5.5.1). Saving with
 update_existing=True replaces a saved scenario's contents in place, so its run history stays
@@ -246,6 +249,24 @@ def save_scenario(
                 """,
                 (plan_id, test_case_id, case.test_case_id, order),
             )
+            for step_number, step in enumerate(case.steps or (), start=1):
+                conn.execute(
+                    """
+                    INSERT INTO ocmer.test_steps (
+                        test_case_id, step_number, action_type, payload_template,
+                        expected_status_code, expected_output
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s)
+                    """,
+                    (
+                        test_case_id,
+                        step_number,
+                        step.action_type,
+                        step.command,
+                        step.expected_exit_code,
+                        step.expected_output,
+                    ),
+                )
 
     return str(plan_id)
 
@@ -291,10 +312,43 @@ def load_scenario(conn: psycopg.Connection, scenario_key: str) -> Scenario | Non
         (plan_id,),
     ).fetchall()
 
+    step_rows = conn.execute(
+        """
+        SELECT pc.test_case_key, ts.action_type, ts.payload_template,
+               ts.expected_status_code, ts.expected_output
+        FROM ocmer.test_plan_cases pc
+        JOIN ocmer.test_steps ts ON ts.test_case_id = pc.test_case_id
+        WHERE pc.plan_id = %s
+        ORDER BY pc.execution_order, ts.step_number
+        """,
+        (plan_id,),
+    ).fetchall()
+    steps_by_case: dict[str, list[dict[str, Any]]] = {}
+    for case_key, action_type, command, expected_exit_code, expected_output in step_rows:
+        step_data: dict[str, Any] = {
+            "action_type": action_type,
+            "command": command,
+        }
+        if expected_exit_code is not None:
+            step_data["expected_exit_code"] = expected_exit_code
+        if expected_output is not None:
+            step_data["expected_output"] = expected_output
+        steps_by_case.setdefault(case_key, []).append(step_data)
+
     # Leave out optional fields that were never set, so the result matches the original file.
     vulnerability = {"name": vuln_name, "version": vuln_version}
     if vuln_code is not None:
         vulnerability["id"] = vuln_code
+    test_cases: list[dict[str, Any]] = []
+    for key, action, expected in cases:
+        case_data: dict[str, Any] = {
+            "test_case_id": key,
+            "action": action,
+            "expected_outcome": expected,
+        }
+        if key in steps_by_case:
+            case_data["steps"] = steps_by_case[key]
+        test_cases.append(case_data)
     data = {
         "scenario_format_version": version,
         "scenario_id": stored_scenario_key,
@@ -302,10 +356,7 @@ def load_scenario(conn: psycopg.Connection, scenario_key: str) -> Scenario | Non
         "target_template": template_key,
         "vulnerability": vulnerability,
         "environment_config": settings,
-        "test_cases": [
-            {"test_case_id": key, "action": action, "expected_outcome": expected}
-            for key, action, expected in cases
-        ],
+        "test_cases": test_cases,
     }
     if description is not None:
         data["description"] = description

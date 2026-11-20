@@ -122,6 +122,54 @@
           "minLength": 1,
           "pattern": "\\S",
           "description": "The result that counts as a pass for this test case."
+        },
+        "steps": {
+          "type": "array",
+          "description": "Executable steps to run in order for this test case.",
+          "items": {
+            "$ref": "#/$defs/test_step"
+          }
+        }
+      }
+    },
+    "test_step": {
+      "title": "Step",
+      "description": "One executable command and the pass check (exit code, output text match, or both) used to evaluate it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "action_type",
+        "command"
+      ],
+      "properties": {
+        "action_type": {
+          "type": "string",
+          "enum": [
+            "CLI_COMMAND"
+          ],
+          "default": "CLI_COMMAND",
+          "maxLength": 50,
+          "description": "Kind of step to execute against the target."
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "pattern": "\\S",
+          "description": "Command to execute inside the target container."
+        },
+        "expected_exit_code": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255,
+          "description": "Exit code that counts as a pass for this step (0 to 255)."
+        },
+        "expected_output": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "pattern": "\\S",
+          "description": "Text that the command output must contain for this step to pass."
         }
       }
     }
