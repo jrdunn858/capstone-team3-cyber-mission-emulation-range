@@ -147,12 +147,41 @@ against the profile's baseline copies in
 `config/<profile>/`, declared and stray processes, scenario artifact
 patterns, and anything else changed since the image); it reports the
 differences without changing anything, exits 0 when clean, 1 when not
-and 2 when the check can't be made, and points at `reset_range.py`
-for cleaning up (in-place cleanup, tasks 1.6.4+, is not implemented
-yet) — with:
+and 2 when the check can't be made — with:
 
 ```bash
 uv run python scripts/verify_baseline.py range-001
+```
+
+Clean a dirty environment back to its baseline in place (story 1.6,
+tasks 1.6.4–1.6.9) — kills every process the baseline doesn't declare as
+running, deletes scenario artifacts, restores modified or missing
+managed files and profile config from the host's copies, and starts the
+processes the baseline declares as running when they're missing; the same
+containers keep running (same IDs), which makes it the fast, routine
+counterpart of `reset_range.py`. Verification is the final phase: the
+report's `verified` (and its `verification` section, the same checks as
+`verify_baseline.py`) says whether the cleanup succeeded. Idempotent,
+every action confirmed by looking again; exits 0 when cleaned and
+verified clean, 1 when an action failed (a step Docker refused
+included) or checks still fail after the cleanup (recovery options
+printed on stderr; stdout is only the JSON report) and 2 when the
+cleanup can't be made. Every action is logged to the janitor's trail,
+`data/lifecycle.log`, as it's made, with every check that still fails
+and the outcome — with:
+
+```bash
+uv run python scripts/cleanup_range.py range-001
+```
+
+A run's environment (a `run-…` ID) is only cleaned once its run has
+ended, since the cleanup would kill the run's steps: it asks the
+database and refuses (exit 2) while the run is pending or running, or
+when it can't ask. The database is reachable from the backend
+container:
+
+```bash
+docker exec ocmer-backend docker-entrypoint.sh python /repo/backend/scripts/cleanup_range.py <run_id>
 ```
 
 See [1.6-Scenario-Janitor.md](Documentation/1.6-Scenario-Janitor.md).

@@ -18,12 +18,12 @@ Usage, from the ``backend/`` directory:
 Exit codes: 0 when the environment matches the baseline, 1 when it does
 not (so scripts can gate on it), and 2 with ``error: <message>`` when the
 check can't be made: the range is unknown or not running, a target stopped
-during the check, Docker can't be asked, or the manifest is invalid.
+during the check, Docker can't be asked, or the manifest is invalid. The
+report is the only thing on stdout; the hint goes to stderr.
 
-The in-place cleanup (story 1.6, tasks 1.6.4+) is not implemented yet;
-until it is, clean a dirty environment with the 1.3 reset:
+Differences it finds are cleaned in place (story 1.6, task 1.6.4):
 
-    uv run python scripts/reset_range.py <range_id>
+    uv run python scripts/cleanup_range.py <range_id>
 """
 
 from __future__ import annotations
@@ -37,7 +37,11 @@ from ocmer.services.range_lifecycle import (
     RangeError,
     setup_lifecycle_logging,
 )
-from ocmer.services.scenario_janitor import BaselineError, verify_baseline
+from ocmer.services.scenario_janitor import (
+    BaselineError,
+    setup_janitor_logging,
+    verify_baseline,
+)
 
 
 def main() -> int:
@@ -55,6 +59,7 @@ def main() -> int:
     args = parser.parse_args()
 
     setup_lifecycle_logging()
+    setup_janitor_logging()
     lifecycle = DockerComposeRangeLifecycle()
     try:
         result = verify_baseline(args.range_id, lifecycle=lifecycle, manifest_path=args.manifest)
@@ -65,10 +70,10 @@ def main() -> int:
     print(json.dumps(result, indent=2))
     if result["status"] == "dirty":
         print(
-            "\nDifferences from the baseline found. In-place cleanup (story 1.6, tasks",
-            "1.6.4+) is not implemented yet; recover with the 1.3 reset:",
-            f"  uv run python scripts/reset_range.py {args.range_id}",
+            "\nDifferences from the baseline found. Clean them up in place:",
+            f"  uv run python scripts/cleanup_range.py {args.range_id}",
             sep="\n",
+            file=sys.stderr,
         )
         return 1
     return 0

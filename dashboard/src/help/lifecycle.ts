@@ -259,10 +259,10 @@ export const REPEAT: LifecycleBar = {
         forNow: "To compare two runs, open each one's page.",
       },
       {
-        title: 'Scenario Janitor: restore a used target in place, so a run can reuse it',
-        task: '1.6.4 to 1.6.9',
-        epic: 1,
-        jira: ['SCRUM-104', 'SCRUM-105', 'SCRUM-106', 'SCRUM-107', 'SCRUM-108', 'SCRUM-109'],
+        // 1.6.4 to 1.6.9 are built: the Janitor cleans a range made by hand from the command line. No
+        // ticket covers what calls it for runs yet (SCRUM-63's notes).
+        title: 'Scenario Janitor: let runs reuse a target it cleaned in place',
+        jira: [],
       },
     ],
   },

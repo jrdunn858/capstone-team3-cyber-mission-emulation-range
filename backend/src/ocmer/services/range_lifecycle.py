@@ -96,18 +96,20 @@ LOG_FILE_NAME = "lifecycle.log"
 """Name of the lifecycle log file inside the data directory."""
 
 
-def setup_lifecycle_logging(
+def setup_ocmer_logging(
+    logger: logging.Logger,
     level: int = logging.INFO,
     log_file: str | Path | None = None,
+    file_name: str = LOG_FILE_NAME,
 ) -> Path | None:
-    """Configure lifecycle logging (task 1.2.7).
+    """Configure an OCMER service logger the established way.
 
     Installs a console handler (stderr, so script JSON output on stdout
     stays pipeable) and a file handler. The log file defaults to
-    ``<OCMER_DATA_DIR>/lifecycle.log``, which is gitignored runtime data.
+    ``<OCMER_DATA_DIR>/<file_name>``, which is gitignored runtime data.
     Returns the log file path, or ``None`` when the file could not be
     opened (console logging still works). Safe to call more than once per
-    process.
+    process and per logger.
     """
     logger.setLevel(level)
     if not logger.handlers:
@@ -116,7 +118,7 @@ def setup_lifecycle_logging(
         logger.addHandler(console)
         logger.propagate = False
 
-    path = Path(log_file) if log_file is not None else Path(settings.data_dir) / LOG_FILE_NAME
+    path = Path(log_file) if log_file is not None else Path(settings.data_dir) / file_name
     has_file_handler = any(isinstance(h, logging.FileHandler) for h in logger.handlers)
     if has_file_handler:
         return path
@@ -132,6 +134,22 @@ def setup_lifecycle_logging(
             )
         return None
     return path
+
+
+def setup_lifecycle_logging(
+    level: int = logging.INFO,
+    log_file: str | Path | None = None,
+) -> Path | None:
+    """Configure lifecycle logging (task 1.2.7).
+
+    Installs a console handler (stderr, so script JSON output on stdout
+    stays pipeable) and a file handler. The log file defaults to
+    ``<OCMER_DATA_DIR>/lifecycle.log``, which is gitignored runtime data.
+    Returns the log file path, or ``None`` when the file could not be
+    opened (console logging still works). Safe to call more than once per
+    process.
+    """
+    return setup_ocmer_logging(logger, level, log_file)
 
 COMPOSE_SERVICE = "linux-target"
 """Service name of the Linux target in compose.yaml."""
