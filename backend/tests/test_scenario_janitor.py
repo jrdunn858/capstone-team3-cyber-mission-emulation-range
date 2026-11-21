@@ -6,10 +6,12 @@ the report names container and item on a failure, and that the cleanup turns the
 into the right actions — killing, deleting, restoring and starting — confirming each one, and
 reporting honestly when something wouldn't be fixed. The cleanup's final phase is the
 verification itself (1.6.7): the same checks re-run on the cleaned targets say whether it
-succeeded, on already-clean and modified targets alike (1.6.9). Every action and outcome goes
-on the janitor's log trail (1.6.8). The tests under "Talking to Docker" run the helpers
-themselves against the shared FakeDocker (conftest.py), answering as real Docker does, including
-when a target stops or Docker fails during the check. Nothing here reaches real Docker.
+succeeded, on already-clean and modified targets alike (1.6.9). Every action as it's made, every
+failed check and every outcome goes on the janitor's log trail (1.6.8), also when the cleanup
+stops part-way. A run's environment is only cleaned once its run has ended. The tests under
+"Talking to Docker" run the helpers themselves against the shared FakeDocker (conftest.py),
+answering as real Docker does, including when a target stops or Docker fails during the check.
+Nothing here reaches real Docker; the few database tests use the test PostgreSQL.
 """
 
 import hashlib
@@ -18,16 +20,22 @@ import logging
 import sys
 from pathlib import Path
 
+import psycopg
 import pytest
 
 from conftest import DAEMON_DOWN, FakeDocker
 from ocmer.config import settings
+from ocmer.db.approvals import decide_plan
+from ocmer.db.runs import create_run_for_scenario
+from ocmer.db.scenarios import save_scenario
+from ocmer.db.setup import prepare_database
 from ocmer.services import range_lifecycle
 from ocmer.services import scenario_janitor as janitor
 from ocmer.services.range_lifecycle import DOCKER_TIMEOUT_SECONDS, RangeNotFoundError, RangeOperationError
 from ocmer.services.scenario_janitor import (
     BaselineError,
     ManagedFile,
+    RunStillActiveError,
     cleanup_range,
     load_baseline,
     verify_baseline,
@@ -38,6 +46,13 @@ from scripts import cleanup_range as cleanup_range_cli  # noqa: E402
 from scripts import verify_baseline as verify_baseline_cli  # noqa: E402
 
 TARGET = "ocmer-range-001-linux-target-1"
+SECOND = "ocmer-range-001-linux-target-2"
+RUN = "run-20261121-120000-000001"
+"""A run's environment ID, in the format the run pipeline gives them."""
+
+REFUSED = "mkdir: cannot create directory '/etc/ocmer/config': Not a directory"
+"""What Docker answers when a scenario replaced the config folder with a file and the cleanup
+tries to make it again, as on Docker Desktop."""
 
 
 class TargetDocker(FakeDocker):
@@ -45,12 +60,14 @@ class TargetDocker(FakeDocker):
 
     exec answers exec_output for a running container, and diff answers diffs[container]. A missing
     container, or for exec one that isn't running, gets Docker's own error with exit code 1, as on
-    Docker Desktop.
+    Docker Desktop. exec_errors[marker] makes an exec whose script contains marker fail the way a
+    command inside a running target does, as (exit code, stderr).
     """
 
     def __init__(self):
         super().__init__()
         self.exec_output = ""
+        self.exec_errors = {}
         self.diffs = {}
         self.commands = []  # every docker command's full argument list, e.g. the cleanup's scripts
 
@@ -65,6 +82,9 @@ class TargetDocker(FakeDocker):
         if command == "exec":
             if state != "running":
                 return 1, "", f"Error response from daemon: container {container} is not running"
+            for marker, (code, stderr) in self.exec_errors.items():
+                if marker in cmd[-1]:
+                    return code, "", stderr
             return 0, self.exec_output, ""
         return 0, self.diffs.get(container, ""), ""
 
@@ -150,6 +170,7 @@ def fake_cleaning(
     changes=None,
     profile="baseline",
     apply=True,
+    refuse=None,
 ):
     """Fake the container as the cleanup sees it, and the cleanup's mutations.
 
@@ -161,9 +182,11 @@ def fake_cleaning(
     "restored", "started", and "events" in the order they happened) and, with
     apply=True (the default), they land on the container they were aimed at: killed
     PIDs leave the snapshot, deleted paths leave the globs, a restored file matches
-    its baseline again, and a started process shows up in the next snapshot. With
-    apply=False nothing lands, so the cleanup's confirmations fail — what the report
-    does then is the point of those tests.
+    its baseline again (with its mode as ``stat`` prints it), and a started process
+    shows up in the next snapshot. With apply=False nothing lands, so the cleanup's
+    confirmations fail — what the report does then is the point of those tests.
+    ``refuse`` maps a step ("kill", "delete", "restore", "start") to Docker's reason:
+    that step fails the way a refused Docker call does, and nothing lands.
     """
     per_container: dict[str, dict] = {}
 
@@ -185,9 +208,16 @@ def fake_cleaning(
     monkeypatch.setattr(janitor, "_glob", lambda container, pattern: list(answers(container)["globs"].get(pattern, [])))
     monkeypatch.setattr(janitor, "_filesystem_changes", lambda container: list(answers(container)["changes"]))
 
+    def refused(step, container):
+        """Fail like Docker refusing the step, when the test says so; nothing lands then."""
+        reason = (refuse or {}).get(step)
+        if reason is not None:
+            raise janitor._DockerCallError(f"cannot clean container {container}: {reason}", reason)
+
     def kill(container, pids):
         state["killed"].extend(pids)
         state["events"].append(("kill", container))
+        refused("kill", container)
         if apply:
             for pid in pids:
                 answers(container)["snapshot"].pop(pid, None)
@@ -195,6 +225,7 @@ def fake_cleaning(
     def delete(container, paths):
         state["deleted"].extend(paths)
         state["events"].append(("delete", container))
+        refused("delete", container)
         if apply:
             for found in answers(container)["globs"].values():
                 found[:] = [path for path in found if path not in paths]
@@ -202,14 +233,18 @@ def fake_cleaning(
     def restore(container, file):
         state["restored"].append((container, file.target))
         state["events"].append(("restore", container))
+        refused("restore", container)
         if apply:
             answers(container)["digests"][file.target] = file.sha256
             if file.owner is not None or file.mode is not None:
-                answers(container)["owner_modes"][file.target] = (file.owner or "root:root", file.mode or "644")
+                # As stat prints them: "644" for a declared "0644".
+                mode = format(int(file.mode, 8), "o") if file.mode is not None else "644"
+                answers(container)["owner_modes"][file.target] = (file.owner or "root:root", mode)
 
     def start(container, command):
         state["started"].append((container, command))
         state["events"].append(("start", container))
+        refused("start", container)
         if apply:  # a started process shows up in the next snapshot, under a fresh fake PID
             answers(container)["snapshot"][900 + len(state["started"])] = command.strip()
 
@@ -647,6 +682,27 @@ def test_a_file_changed_only_in_owner_or_mode_is_restored(tmp_path, monkeypatch)
     assert state["restored"] == [(TARGET, "/etc/a.conf")]
 
 
+def test_a_declared_mode_matches_how_stat_prints_it(tmp_path, monkeypatch):
+    """stat says 644 for a file the manifest declares as 0644: that file is in place, nothing to restore."""
+    content = "config\n"
+    manifest = write_baseline(
+        tmp_path,
+        {"files": [{"source": "files/a.conf", "target": "/etc/a.conf", "owner": "root:root", "mode": "0644"}]},
+        files={"files/a.conf": content},
+    )
+    state = fake_cleaning(
+        monkeypatch,
+        digests={"/etc/a.conf": sha256(content)},
+        owner_modes={"/etc/a.conf": ("root:root", "644")},
+    )
+
+    report = cleanup_range("range-001", lifecycle=FakeLifecycle(), manifest_path=manifest)
+
+    assert report["containers"][0]["actions"] == []
+    assert state["restored"] == []
+    assert report["verified"] is True
+
+
 def test_a_modified_profile_config_copy_is_restored(tmp_path, monkeypatch):
     """The lifecycle copies the config in, so a scenario can change it; the cleanup copies it back."""
     manifest = write_baseline(tmp_path, {})
@@ -795,6 +851,240 @@ def test_a_process_that_wont_stay_running_fails_the_cleanup(tmp_path, monkeypatc
     assert state["started"] == [(TARGET, "python3 /opt/flaky.py")]  # it was asked; the confirmation failed
 
 
+# ---- When Docker refuses a step, or a target goes away during the cleanup
+
+
+class StopsAfterTheFirstLook(FakeLifecycle):
+    """status() sees every target running once; after that they're stopped, as by a kill."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.looks = 0
+
+    def status(self, range_id):
+        report = super().status(range_id)
+        self.looks += 1
+        if self.looks > 1:
+            report["containers"] = [{"name": name, "status": "exited"} for name in self.containers]
+        return report
+
+
+def kill_line(container=TARGET, pid=36, command="sleep 5000"):
+    return (
+        f"range_id=range-001 op=janitor event=action container={container} "
+        f"action=kill_process status=pass pid={pid} command={command}"
+    )
+
+
+def test_a_step_docker_refuses_on_a_running_target_is_a_failed_action(tmp_path, monkeypatch):
+    """Docker's own reason becomes the action's detail and the other steps still run, so the
+    report offers the retry and the 1.3 reset instead of "can't be made"."""
+    manifest = write_baseline(tmp_path, {"artifacts": ["/tmp/*"]})
+    state = fake_cleaning(
+        monkeypatch,
+        snapshot={36: "sleep 5000"},
+        globs={"/tmp/*": ["/tmp/attack-log.txt"]},
+        digests={"/etc/ocmer/config/target.conf": sha256("profile=lab\n")},
+        refuse={"restore": REFUSED},
+    )
+
+    report = cleanup_range("range-001", lifecycle=FakeLifecycle(), manifest_path=manifest)
+
+    assert report["status"] == "failed"
+    [failure] = failed_actions(report)
+    assert failure["action"] == "restore_file"
+    assert failure["target"] == "/etc/ocmer/config/target.conf"
+    assert failure["detail"] == REFUSED
+    assert state["killed"] == [36]
+    assert state["deleted"] == ["/tmp/attack-log.txt"]
+    assert report["verified"] is False  # the config copy still differs
+
+
+def test_a_step_refused_because_the_target_stopped_ends_the_cleanup(tmp_path, monkeypatch, caplog):
+    """Docker refusing a step on a target that no longer runs isn't a failed action: the cleanup
+    can't go on. What it did first is on the trail, then the failure and the phase."""
+    manifest = write_baseline(tmp_path, {"artifacts": ["/tmp/*"]})
+    stopped = f"Error response from daemon: container {TARGET} is not running"
+    fake_cleaning(
+        monkeypatch,
+        snapshot={36: "sleep 5000"},
+        globs={"/tmp/*": ["/tmp/attack-log.txt"]},
+        refuse={"delete": stopped},
+    )
+
+    with caplog.at_level(logging.INFO, logger="ocmer.janitor"):
+        with pytest.raises(RangeOperationError, match="is not running"):
+            cleanup_range("range-001", lifecycle=StopsAfterTheFirstLook(), manifest_path=manifest)
+
+    trail = caplog.messages
+    assert kill_line() in trail
+    assert trail[-1].startswith(
+        f"range_id=range-001 op=janitor event=failed phase=clean error=cannot clean container {TARGET}: {stopped}"
+    )
+
+
+def test_actions_are_on_the_trail_when_a_later_target_cant_be_cleaned(tmp_path, monkeypatch, caplog):
+    """Each action is logged as it's made, so when the second target goes away (as in a kill), the
+    first target's kill is still on the trail, before the failure."""
+    manifest = write_baseline(tmp_path, {})
+    fake_cleaning(monkeypatch, snapshot={36: "sleep 5000"})
+    snapshot = janitor._process_snapshot
+
+    def second_target_gone(container):
+        if container == SECOND:
+            raise RangeOperationError(
+                f"cannot check container {SECOND}: Error response from daemon: No such container: {SECOND}"
+            )
+        return snapshot(container)
+
+    monkeypatch.setattr(janitor, "_process_snapshot", second_target_gone)
+
+    with caplog.at_level(logging.INFO, logger="ocmer.janitor"):
+        with pytest.raises(RangeOperationError, match="No such container") as stopped:
+            cleanup_range("range-001", lifecycle=FakeLifecycle(containers=(TARGET, SECOND)), manifest_path=manifest)
+
+    assert stopped.value.cleanup_phase == "clean"
+    trail = caplog.messages
+    assert trail.index(kill_line()) < len(trail) - 1
+    assert trail[-1].startswith(
+        f"range_id=range-001 op=janitor event=failed phase=clean error=cannot check container {SECOND}"
+    )
+
+
+def test_a_target_lost_during_the_final_check_is_logged_as_failed(tmp_path, monkeypatch, caplog):
+    manifest = write_baseline(tmp_path, {})
+    fake_cleaning(monkeypatch, snapshot={36: "sleep 5000"})
+
+    def gone(container):
+        raise RangeOperationError(
+            f"cannot check container {container}: Error response from daemon: No such container: {container}"
+        )
+
+    monkeypatch.setattr(janitor, "_filesystem_changes", gone)  # only the final check reads docker diff
+
+    with caplog.at_level(logging.INFO, logger="ocmer.janitor"):
+        with pytest.raises(RangeOperationError, match="No such container") as stopped:
+            cleanup_range("range-001", lifecycle=FakeLifecycle(), manifest_path=manifest)
+
+    assert stopped.value.cleanup_phase == "verify"
+    trail = caplog.messages
+    assert kill_line() in trail
+    assert trail[-1].startswith(
+        f"range_id=range-001 op=janitor event=failed phase=verify error=cannot check container {TARGET}"
+    )
+
+
+# ---- A run's environment is only cleaned once its run has ended
+
+
+@pytest.mark.parametrize("status", ["pending", "running"])
+def test_a_runs_environment_isnt_cleaned_while_the_run_is_going(tmp_path, monkeypatch, caplog, status):
+    """The cleanup would kill the run's steps, so it refuses before touching anything."""
+    manifest = write_baseline(tmp_path, {})
+    state = fake_cleaning(monkeypatch, snapshot={36: "sleep 5000"})
+    asked = []
+
+    def run_status(run_key):
+        asked.append(run_key)
+        return status
+
+    with caplog.at_level(logging.INFO, logger="ocmer.janitor"):
+        with pytest.raises(RunStillActiveError, match=f"run '{RUN}' is still {status}") as refused:
+            cleanup_range(RUN, lifecycle=FakeLifecycle(), manifest_path=manifest, run_status=run_status)
+
+    assert refused.value.cleanup_phase is None  # refused before anything was touched
+    assert asked == [RUN]
+    assert state["killed"] == state["deleted"] == state["restored"] == state["started"] == []
+    assert caplog.messages[-1].startswith(
+        f"range_id={RUN} op=janitor event=failed error=run '{RUN}' is still {status}"
+    )
+
+
+@pytest.mark.parametrize("status", ["passed", "failed", "killed", "error", None])
+def test_a_runs_environment_is_cleaned_once_the_run_has_ended(tmp_path, monkeypatch, status):
+    """None: no run has the ID, as for an environment create_run_environment.py made."""
+    manifest = write_baseline(tmp_path, {})
+    state = fake_cleaning(monkeypatch, snapshot={36: "sleep 5000"})
+
+    report = cleanup_range(
+        RUN, lifecycle=FakeLifecycle(), manifest_path=manifest, run_status=lambda run_key: status
+    )
+
+    assert report["status"] == "cleaned"
+    assert state["killed"] == [36]
+
+
+def test_a_run_isnt_cleaned_when_its_status_cant_be_read(tmp_path, monkeypatch):
+    """Not knowing isn't taken as "the run has ended"."""
+    manifest = write_baseline(tmp_path, {})
+    state = fake_cleaning(monkeypatch, snapshot={36: "sleep 5000"})
+
+    def unreachable(run_key):
+        raise psycopg.OperationalError(
+            'connection failed: connection to server at "127.0.0.1", port 5432 failed: Connection refused'
+        )
+
+    with pytest.raises(RangeOperationError, match=f"cannot tell whether run '{RUN}' is still going"):
+        cleanup_range(RUN, lifecycle=FakeLifecycle(), manifest_path=manifest, run_status=unreachable)
+    assert state["killed"] == []
+
+
+def test_ranges_made_by_hand_are_never_looked_up(tmp_path, monkeypatch):
+    manifest = write_baseline(tmp_path, {})
+    fake_cleaning(monkeypatch)
+
+    def must_not_be_asked(run_key):
+        raise AssertionError(f"looked up {run_key}")
+
+    report = cleanup_range(
+        "range-001", lifecycle=FakeLifecycle(), manifest_path=manifest, run_status=must_not_be_asked
+    )
+
+    assert report["status"] == "cleaned"
+
+
+def test_checking_a_runs_target_doesnt_look_the_run_up(monkeypatch):
+    """verify_baseline only reads, so it may look at a run's target while the run goes on."""
+    fake_inspection(monkeypatch)
+
+    def must_not_be_asked(run_key):
+        raise AssertionError(f"looked up {run_key}")
+
+    monkeypatch.setattr(janitor, "_run_status_from_database", must_not_be_asked)
+
+    assert verify_baseline(RUN, lifecycle=FakeLifecycle())["status"] == "clean"
+
+
+def test_a_pending_run_is_found_in_the_database(empty_database_url, example_data, tmp_path, monkeypatch):
+    """By default the run's status comes from the database the backend uses."""
+    prepare_database(empty_database_url)
+    with psycopg.connect(empty_database_url) as conn:
+        save_scenario(conn, example_data, approval_status="pending_approval")
+        decide_plan(conn, example_data["scenario_id"], "approved", "operator", "Approved")
+        create_run_for_scenario(conn, example_data, run_key=RUN)
+    monkeypatch.setattr(settings, "database_url", empty_database_url)
+    manifest = write_baseline(tmp_path, {})
+    state = fake_cleaning(monkeypatch, snapshot={36: "sleep 5000"})
+
+    with pytest.raises(RunStillActiveError, match="is still pending"):
+        cleanup_range(RUN, lifecycle=FakeLifecycle(), manifest_path=manifest)
+    assert state["killed"] == []
+
+    no_run = "run-20261121-120000-000002"  # no run has this ID: an environment made without one
+    assert cleanup_range(no_run, lifecycle=FakeLifecycle(), manifest_path=manifest)["status"] == "cleaned"
+
+
+def test_a_database_that_cant_be_reached_refuses_a_run(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "database_url", "postgresql://postgres@127.0.0.1:1/ocmer")
+    monkeypatch.setattr(settings, "database_connect_timeout_seconds", 1)
+    manifest = write_baseline(tmp_path, {})
+    state = fake_cleaning(monkeypatch, snapshot={36: "sleep 5000"})
+
+    with pytest.raises(RangeOperationError, match="cannot tell whether run"):
+        cleanup_range(RUN, lifecycle=FakeLifecycle(), manifest_path=manifest)
+    assert state["killed"] == []
+
+
 # ---- Verification as the cleanup's final phase (task 1.6.7)
 
 
@@ -833,7 +1123,7 @@ def test_residue_outside_the_manifests_surface_leaves_the_cleanup_unverified(tmp
     """What the cleanup can't touch is named by the final verification: the actions all
     pass, but the report doesn't claim the environment matches the baseline."""
     manifest = write_baseline(tmp_path, {})
-    fake_cleaning(monkeypatch, changes=[("A", "/root/backdoor")])
+    fake_cleaning(monkeypatch, changes=[("added", "/root/backdoor")])  # as _filesystem_changes words it
 
     report = cleanup_range("range-001", lifecycle=FakeLifecycle(), manifest_path=manifest)
 
@@ -846,7 +1136,7 @@ def test_residue_outside_the_manifests_surface_leaves_the_cleanup_unverified(tmp
         if check["status"] == "fail"
     ]
     assert failure["check"] == "filesystem"
-    assert failure["changes"] == [{"path": "/root/backdoor", "change": "A"}]
+    assert failure["changes"] == [{"path": "/root/backdoor", "change": "added"}]
     assert "still fail after the cleanup" in report["message"]
 
 
@@ -933,12 +1223,16 @@ def test_failed_actions_and_a_failed_cleanup_are_logged(tmp_path, monkeypatch, c
 
     assert report["status"] == "failed"
     assert report["verified"] is False
-    [warning] = [record for record in caplog.records if record.levelno == logging.WARNING]
-    assert warning.message == (
+    warnings = [record.message for record in caplog.records if record.levelno == logging.WARNING]
+    assert warnings == [
         f"range_id=range-001 op=janitor event=action container={TARGET} "
         "action=start_process status=fail detail=still not running after starting it "
-        "name=flaky-agent command=python3 /opt/flaky.py"
-    )
+        "name=flaky-agent command=python3 /opt/flaky.py",
+        # The final check still failing is named too, not just counted.
+        f"range_id=range-001 op=janitor event=check phase=verify container={TARGET} "
+        "check=process status=fail detail='python3 /opt/flaky.py' is not running "
+        "name=flaky-agent expect=running",
+    ]
     [error] = [record for record in caplog.records if record.levelno == logging.ERROR]
     assert error.message == (
         "range_id=range-001 op=janitor event=failed status=failed verified=false "
@@ -963,6 +1257,23 @@ def test_verification_logs_its_result(monkeypatch, caplog):
     assert "failed=1" in result
 
 
+def test_failed_checks_are_named_on_the_trail(monkeypatch, caplog):
+    """The trail says which checks failed, as the report does, before the counts."""
+    fake_inspection(monkeypatch, snapshot={36: "sleep 5000"}, changes=[("added", "/root/backdoor")])
+
+    with caplog.at_level(logging.INFO, logger="ocmer.janitor"):
+        verify_baseline("range-001", lifecycle=FakeLifecycle())
+
+    warnings = [record.message for record in caplog.records if record.levelno == logging.WARNING]
+    assert warnings == [
+        f"range_id=range-001 op=verify event=check container={TARGET} "
+        "check=stray_process status=fail pid=36 command=sleep 5000",
+        f"range_id=range-001 op=verify event=check container={TARGET} "
+        "check=filesystem status=fail detail=/root/backdoor (added)",
+    ]
+    assert caplog.messages[-1].startswith("range_id=range-001 op=verify event=success status=dirty")
+
+
 def test_a_cleanup_that_cant_be_made_logs_the_failure(monkeypatch, caplog):
     class Missing(FakeLifecycle):
         def status(self, range_id):
@@ -982,15 +1293,65 @@ def test_a_cleanup_that_cant_be_made_logs_the_failure(monkeypatch, caplog):
 
 @pytest.fixture
 def clean_janitor_logger():
-    """Give the shared janitor logger back its untouched state after a test configures it."""
-    level, propagate, handlers = janitor.logger.level, janitor.logger.propagate, list(janitor.logger.handlers)
+    """Hand the test the janitor's and the lifecycle's loggers without handlers, then put them back.
+
+    Both are shared by the whole test run, so a test that sets them up starts from what a fresh
+    process has, and leaves them as it found them (propagation included, which caplog needs).
+    """
+    saved = []
+    for shared in (janitor.logger, range_lifecycle.logger):
+        saved.append((shared, shared.level, shared.propagate, list(shared.handlers)))
+        for handler in list(shared.handlers):
+            shared.removeHandler(handler)
     yield
-    janitor.logger.setLevel(level)
-    janitor.logger.propagate = propagate
-    for handler in list(janitor.logger.handlers):
-        if handler not in handlers:
-            janitor.logger.removeHandler(handler)
+    for shared, level, propagate, handlers in saved:
+        for handler in list(shared.handlers):
+            shared.removeHandler(handler)
             handler.close()
+        for handler in handlers:
+            shared.addHandler(handler)
+        shared.setLevel(level)
+        shared.propagate = propagate
+
+
+def test_the_lifecycle_and_the_janitor_share_one_trail_file(clean_janitor_logger, monkeypatch, tmp_path):
+    """Each logger gets one file handler on <OCMER_DATA_DIR>/lifecycle.log and stops propagating, so
+    the run pipeline's and kill switch's lifecycle records and the janitor's land in one history,
+    once each."""
+    monkeypatch.setattr(settings, "data_dir", tmp_path)
+    trail = tmp_path / "lifecycle.log"
+
+    assert range_lifecycle.setup_lifecycle_logging() == trail
+    assert janitor.setup_janitor_logging() == trail
+
+    for shared in (range_lifecycle.logger, janitor.logger):
+        assert shared.propagate is False
+        [file_handler] = [handler for handler in shared.handlers if isinstance(handler, logging.FileHandler)]
+        assert Path(file_handler.baseFilename) == trail
+    range_lifecycle.logger.info("range_id=range-001 op=start event=success")
+    janitor.logger.info("range_id=range-001 op=janitor event=begin")
+    lines = trail.read_text(encoding="utf-8").splitlines()
+    assert [line.split(" INFO ", 1)[1] for line in lines] == [
+        "range_id=range-001 op=start event=success",
+        "range_id=range-001 op=janitor event=begin",
+    ]
+
+
+@pytest.mark.parametrize("operation", ["verify", "cleanup"])
+def test_without_a_lifecycle_the_trail_is_set_up_too(tmp_path, monkeypatch, operation):
+    """Like kill_run and the run pipeline, the default path logs to lifecycle.log, so a caller such as
+    a future API route doesn't lose the trail by forgetting to set it up."""
+    set_up = []
+    monkeypatch.setattr(janitor, "setup_lifecycle_logging", lambda: set_up.append("lifecycle"))
+    monkeypatch.setattr(janitor, "setup_janitor_logging", lambda: set_up.append("janitor"))
+    monkeypatch.setattr(range_lifecycle, "DockerComposeRangeLifecycle", FakeLifecycle)
+    manifest = write_baseline(tmp_path, {})
+    fake_cleaning(monkeypatch)
+
+    run = verify_baseline if operation == "verify" else cleanup_range
+    run("range-001", manifest_path=manifest)
+
+    assert set_up == ["lifecycle", "janitor"]
 
 
 def test_janitor_logging_appends_to_the_lifecycles_trail_file(clean_janitor_logger, monkeypatch, tmp_path):
@@ -1131,11 +1492,51 @@ def test_a_check_that_hangs_stops_at_the_quick_time_limit(docker):
 
 
 def test_the_process_snapshot_leaves_out_pid_1_and_its_own_shell(docker):
-    """The script reports its own PID first; PID 1, the snapshot shell and empty lines drop out."""
+    """The script reports its own PID first; PID 1 and the snapshot shell drop out."""
     docker.containers[TARGET] = "running"
-    docker.exec_output = "self 77\n1 sleep infinity \n77 sh -c echo self \n123 sleep 5000 \n456 \n"
+    docker.exec_output = "self 77\n1 S sleep infinity \n77 S sh -c echo self \n123 S sleep 5000 \n"
 
     assert janitor._process_snapshot(TARGET) == {123: "sleep 5000"}
+
+
+def test_zombies_are_left_out_of_the_snapshot_by_their_state(docker):
+    """What the cleanup killed stays a zombie, since sleep infinity never reaps it; it isn't running."""
+    docker.containers[TARGET] = "running"
+    docker.exec_output = "self 77\n88 Z \n89 Z sleep 5000 \n90 X \n123 S sleep 5000 \n"
+
+    assert janitor._process_snapshot(TARGET) == {123: "sleep 5000"}
+
+
+def test_a_live_process_without_a_command_line_is_still_listed(docker):
+    """A blank command line doesn't make a process a zombie: it's listed, so it can be reported."""
+    docker.containers[TARGET] = "running"
+    docker.exec_output = "self 77\n91 S \n92 S    \n"
+
+    assert janitor._process_snapshot(TARGET) == {91: janitor.NO_COMMAND_LINE, 92: janitor.NO_COMMAND_LINE}
+
+
+def test_a_line_that_isnt_a_process_is_an_error(docker):
+    """With line breaks turned into spaces each process is one line, so any other line means the
+    answer isn't a snapshot, rather than a process that can be skipped."""
+    docker.containers[TARGET] = "running"
+    docker.exec_output = "self 77\n286 S \nhidden 9999 \n"
+
+    with pytest.raises(RangeOperationError, match="unexpected answer 'hidden 9999'"):
+        janitor._process_snapshot(TARGET)
+
+
+def test_the_snapshot_keeps_each_process_on_one_line_and_reads_its_state(docker):
+    """The state is read after the last ")" of /proc/<pid>/stat, so a process name holding ") Z"
+    can't pass for a zombie, and NULs and line breaks in a command line become spaces."""
+    docker.containers[TARGET] = "running"
+    docker.exec_output = "self 77\n"
+
+    janitor._process_snapshot(TARGET)
+
+    [script] = [c[5] for c in docker.commands if c[1] == "exec"]
+    assert 'stat=$(cat "$d/stat" 2>/dev/null) || continue; rest=${stat##*)}; rest=${rest# }; ' in script
+    assert 'printf "%s %s " "${d#/proc/}" "${rest%% *}"; ' in script
+    assert "tr '\\000\\n' '  ' < \"$d/cmdline\"" in script
 
 
 def test_an_answer_that_isnt_a_process_listing_is_an_error(docker):
@@ -1258,6 +1659,22 @@ def test_a_file_without_declared_metadata_is_just_copied(tmp_path, docker):
     assert script == "mkdir -p /etc && rm -rf /etc/target.conf"
 
 
+def test_a_restore_docker_refuses_carries_dockers_reason(tmp_path, docker):
+    """mkdir failing inside a running target (the config folder replaced by a file) is the cleanup
+    step being refused, worded as a cleanup, with Docker's own words kept for the action's detail."""
+    docker.containers[TARGET] = "running"
+    docker.exec_errors["mkdir -p"] = (1, REFUSED)
+    copy = tmp_path / "target.conf"
+    copy.write_bytes(b"profile=baseline\n")
+    file = ManagedFile(source=copy, target="/etc/ocmer/config/target.conf", owner=None, mode=None, sha256="0" * 64)
+
+    with pytest.raises(RangeOperationError, match=f"cannot clean container {TARGET}: mkdir") as refused:
+        janitor._restore_file(TARGET, file)
+
+    assert refused.value.reason == REFUSED
+    assert not [c for c in docker.commands if c[1] == "cp"]  # nothing copied after the refusal
+
+
 def test_a_cleanup_step_that_hangs_stops_at_the_quick_time_limit(docker):
     docker.containers[TARGET] = "running"
     docker.hang = {"exec"}
@@ -1270,11 +1687,18 @@ def test_a_cleanup_step_that_hangs_stops_at_the_quick_time_limit(docker):
 # ---- The script
 
 
+def record_logging_set_up(monkeypatch, cli, trail=None):
+    """Stand in for both logging setups in a script, noting which ran; the janitor's answers trail."""
+    set_up = []
+    monkeypatch.setattr(cli, "setup_lifecycle_logging", lambda: set_up.append("lifecycle"))
+    monkeypatch.setattr(cli, "setup_janitor_logging", lambda: set_up.append("janitor") or trail)
+    return set_up
+
+
 @pytest.fixture
 def script(monkeypatch):
     monkeypatch.setattr(verify_baseline_cli, "DockerComposeRangeLifecycle", FakeLifecycle)
-    monkeypatch.setattr(verify_baseline_cli, "setup_lifecycle_logging", lambda: None)
-    monkeypatch.setattr(verify_baseline_cli, "setup_janitor_logging", lambda: None)
+    verify_baseline_cli.logging_set_up = record_logging_set_up(monkeypatch, verify_baseline_cli)
     return verify_baseline_cli
 
 
@@ -1291,6 +1715,7 @@ def test_the_script_exits_zero_on_a_clean_environment(tmp_path, monkeypatch, scr
 
     assert run_script(monkeypatch) == 0
     assert json.loads(capsys.readouterr().out)["status"] == "clean"
+    assert script.logging_set_up == ["lifecycle", "janitor"]  # both trails, before the check
 
 
 def test_the_script_passes_the_manifest_on(monkeypatch, script):
@@ -1313,8 +1738,9 @@ def test_the_script_exits_one_on_a_dirty_environment_and_points_at_the_cleanup(m
     )
 
     assert run_script(monkeypatch) == 1
-    out = capsys.readouterr().out
-    assert "cleanup_range.py range-001" in out
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["status"] == "dirty"  # stdout stays the report alone
+    assert "cleanup_range.py range-001" in captured.err
 
 
 @pytest.mark.parametrize(
@@ -1342,8 +1768,7 @@ def test_the_script_exits_two_when_the_check_cant_be_made(monkeypatch, script, c
 @pytest.fixture
 def cleanup_script(monkeypatch):
     monkeypatch.setattr(cleanup_range_cli, "DockerComposeRangeLifecycle", FakeLifecycle)
-    monkeypatch.setattr(cleanup_range_cli, "setup_lifecycle_logging", lambda: None)
-    monkeypatch.setattr(cleanup_range_cli, "setup_janitor_logging", lambda: None)
+    cleanup_range_cli.logging_set_up = record_logging_set_up(monkeypatch, cleanup_range_cli)
     return cleanup_range_cli
 
 
@@ -1362,6 +1787,7 @@ def test_the_cleanup_script_exits_zero_on_a_cleaned_environment(monkeypatch, cle
 
     assert run_cleanup_script(monkeypatch) == 0
     assert json.loads(capsys.readouterr().out)["status"] == "cleaned"
+    assert cleanup_script.logging_set_up == ["lifecycle", "janitor"]  # both trails, before the cleanup
 
 
 def test_the_cleanup_script_passes_the_manifest_on(monkeypatch, cleanup_script):
@@ -1391,9 +1817,10 @@ def test_the_cleanup_script_exits_one_when_checks_still_fail_after_the_cleanup(m
     )
 
     assert run_cleanup_script(monkeypatch) == 1
-    out = capsys.readouterr().out
-    assert "verify_baseline.py range-001" in out  # see what remains
-    assert "reset_range.py range-001" in out  # the 1.3 reset removes what the cleanup can't
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["verified"] is False  # stdout stays the report alone
+    assert "verify_baseline.py range-001" in captured.err  # see what remains
+    assert "reset_range.py range-001" in captured.err  # the 1.3 reset removes what the cleanup can't
 
 
 def test_the_cleanup_script_exits_one_when_an_action_fails_and_prints_both_options(monkeypatch, cleanup_script, capsys):
@@ -1406,9 +1833,10 @@ def test_the_cleanup_script_exits_one_when_an_action_fails_and_prints_both_optio
     )
 
     assert run_cleanup_script(monkeypatch) == 1
-    out = capsys.readouterr().out
-    assert "cleanup_range.py range-001" in out  # retry: idempotent
-    assert "reset_range.py range-001" in out  # fallback: the 1.3 reset
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["status"] == "failed"  # stdout stays the report alone
+    assert "cleanup_range.py range-001" in captured.err  # retry: idempotent
+    assert "reset_range.py range-001" in captured.err  # fallback: the 1.3 reset
 
 
 @pytest.mark.parametrize(
@@ -1428,3 +1856,43 @@ def test_the_cleanup_script_exits_two_when_the_cleanup_cant_be_made(monkeypatch,
 
     assert run_cleanup_script(monkeypatch) == 2
     assert f"error: {error}" in capsys.readouterr().err
+
+
+def test_the_cleanup_script_points_at_the_trail_when_it_stops_part_way(monkeypatch, cleanup_script, capsys, tmp_path):
+    """A target that went away mid-cleanup leaves no report, but every action made so far is on the trail."""
+    trail = tmp_path / "lifecycle.log"
+    record_logging_set_up(monkeypatch, cleanup_script, trail=trail)
+
+    def stopped(range_id, lifecycle=None, manifest_path=None):
+        error = RangeOperationError(f"cannot check container {SECOND}: Error response from daemon: No such container")
+        error.cleanup_phase = "clean"  # as cleanup_range marks an error it stopped on
+        raise error
+
+    monkeypatch.setattr(cleanup_script, "cleanup_range", stopped)
+
+    assert run_cleanup_script(monkeypatch) == 2
+    assert f"It stopped part-way; what it did before that is logged in {trail}" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        RunStillActiveError(f"run '{RUN}' is still running; the cleanup would kill its steps"),
+        RangeOperationError(f"cannot tell whether run '{RUN}' is still going (connection refused)"),
+    ],
+)
+def test_the_cleanup_script_refuses_a_run_that_is_still_going(monkeypatch, cleanup_script, capsys, error, tmp_path):
+    """Exit 2, like any cleanup that can't be made. Nothing was touched, so there's no trail to point at."""
+    record_logging_set_up(monkeypatch, cleanup_script, trail=tmp_path / "lifecycle.log")
+
+    def refused(range_id, lifecycle=None, manifest_path=None):
+        error.cleanup_phase = None  # as cleanup_range marks a refusal
+        raise error
+
+    monkeypatch.setattr(cleanup_script, "cleanup_range", refused)
+    monkeypatch.setattr(sys, "argv", ["cleanup_range.py", RUN])
+
+    assert cleanup_script.main() == 2
+    err = capsys.readouterr().err
+    assert f"error: {error}" in err
+    assert "logged in" not in err

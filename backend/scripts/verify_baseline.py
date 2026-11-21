@@ -18,7 +18,8 @@ Usage, from the ``backend/`` directory:
 Exit codes: 0 when the environment matches the baseline, 1 when it does
 not (so scripts can gate on it), and 2 with ``error: <message>`` when the
 check can't be made: the range is unknown or not running, a target stopped
-during the check, Docker can't be asked, or the manifest is invalid.
+during the check, Docker can't be asked, or the manifest is invalid. The
+report is the only thing on stdout; the hint goes to stderr.
 
 Differences it finds are cleaned in place (story 1.6, task 1.6.4):
 
@@ -72,6 +73,7 @@ def main() -> int:
             "\nDifferences from the baseline found. Clean them up in place:",
             f"  uv run python scripts/cleanup_range.py {args.range_id}",
             sep="\n",
+            file=sys.stderr,
         )
         return 1
     return 0

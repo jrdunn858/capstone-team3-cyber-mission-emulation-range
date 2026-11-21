@@ -17,6 +17,14 @@ The baseline is the range's profile manifest
 (``config/<profile>/baseline/manifest.json``); ``--manifest`` points the
 cleanup at any other manifest (developing a baseline, demos, tests).
 
+A run's environment (a ``run-…`` ID) is only cleaned once its run has
+ended, since the cleanup would kill the run's steps. The cleanup asks the
+database (``OCMER_DATABASE_URL``) and refuses while the run is pending or
+running, or when it can't ask. From the backend container, where the
+database is reachable:
+
+    docker exec ocmer-backend docker-entrypoint.sh python /repo/backend/scripts/cleanup_range.py <run_id>
+
 Usage, from the ``backend/`` directory:
 
     uv run python scripts/cleanup_range.py range-001
@@ -25,18 +33,21 @@ Usage, from the ``backend/`` directory:
 Exit codes: 0 when the environment was cleaned and verified clean —
 including when there was nothing to clean, since the cleanup is
 idempotent; 1 when an action failed (a process that wouldn't die, an
-artifact or file that stayed), or when checks still fail after the
-cleanup (what remains is outside the manifest's surface) — with the
-matching recovery options printed — and 2 with ``error: <message>``
-when the cleanup can't be made: the range is unknown or not running, a
-target stopped during the cleanup, Docker can't be asked, or the
-manifest is invalid.
+artifact or file that stayed, a step Docker refused while the target ran),
+or when checks still fail after the cleanup (what remains is outside the
+manifest's surface) — with the matching recovery options printed — and 2
+with ``error: <message>`` when the cleanup can't be made: the range is
+unknown or not running, a target stopped or went away during the cleanup,
+Docker can't be asked, the manifest is invalid, or the range is a run's
+environment whose run is still going (or can't be looked up).
 
-The report carries the verification as its final phase (task 1.6.7):
-``verified`` answers whether the cleanup succeeded, and
-``verification`` holds the same per-container check results as
-``verify_baseline.py``. Every action, pass or fail, is logged to the
-janitor's trail (task 1.6.8), ``data/lifecycle.log``.
+The report, the only thing on stdout, carries the verification as its
+final phase (task 1.6.7): ``verified`` answers whether the cleanup
+succeeded, and ``verification`` holds the same per-container check results
+as ``verify_baseline.py``. Recovery hints go to stderr. Every action, pass
+or fail, is logged to the janitor's trail (task 1.6.8),
+``data/lifecycle.log``, as soon as it's made, so a cleanup that stopped
+part-way still says there what it did.
 
 Re-check the environment afterwards with:
 
@@ -70,7 +81,10 @@ def main() -> int:
             "The same containers keep running."
         ),
     )
-    parser.add_argument("range_id", help="logical range ID (or run key), e.g. range-001")
+    parser.add_argument(
+        "range_id",
+        help="logical range ID, e.g. range-001, or a run key once that run has ended",
+    )
     parser.add_argument(
         "--manifest",
         help="read the baseline from this manifest.json instead of the range's profile",
@@ -78,12 +92,14 @@ def main() -> int:
     args = parser.parse_args()
 
     setup_lifecycle_logging()
-    setup_janitor_logging()
+    trail = setup_janitor_logging()
     lifecycle = DockerComposeRangeLifecycle()
     try:
         result = cleanup_range(args.range_id, lifecycle=lifecycle, manifest_path=args.manifest)
     except (RangeError, BaselineError) as exc:
         print(f"error: {exc}", file=sys.stderr)
+        if getattr(exc, "cleanup_phase", None) and trail is not None:
+            print(f"It stopped part-way; what it did before that is logged in {trail}", file=sys.stderr)
         return 2
 
     print(json.dumps(result, indent=2))
@@ -94,6 +110,7 @@ def main() -> int:
             "Or fall back to the 1.3 reset (destroy and recreate):",
             f"  uv run python scripts/reset_range.py {args.range_id}",
             sep="\n",
+            file=sys.stderr,
         )
         return 1
     if not result["verified"]:
@@ -104,6 +121,7 @@ def main() -> int:
             "The 1.3 reset (destroy and recreate) removes what the cleanup can't:",
             f"  uv run python scripts/reset_range.py {args.range_id}",
             sep="\n",
+            file=sys.stderr,
         )
         return 1
     return 0

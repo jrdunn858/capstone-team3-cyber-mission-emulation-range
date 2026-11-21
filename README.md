@@ -163,13 +163,25 @@ counterpart of `reset_range.py`. Verification is the final phase: the
 report's `verified` (and its `verification` section, the same checks as
 `verify_baseline.py`) says whether the cleanup succeeded. Idempotent,
 every action confirmed by looking again; exits 0 when cleaned and
-verified clean, 1 when an action failed or checks still fail after the
-cleanup (recovery options printed) and 2 when the cleanup can't be
-made. Every action and outcome is logged to the janitor's trail,
-`data/lifecycle.log` — with:
+verified clean, 1 when an action failed (a step Docker refused
+included) or checks still fail after the cleanup (recovery options
+printed on stderr; stdout is only the JSON report) and 2 when the
+cleanup can't be made. Every action is logged to the janitor's trail,
+`data/lifecycle.log`, as it's made, with every check that still fails
+and the outcome — with:
 
 ```bash
 uv run python scripts/cleanup_range.py range-001
+```
+
+A run's environment (a `run-…` ID) is only cleaned once its run has
+ended, since the cleanup would kill the run's steps: it asks the
+database and refuses (exit 2) while the run is pending or running, or
+when it can't ask. The database is reachable from the backend
+container:
+
+```bash
+docker exec ocmer-backend docker-entrypoint.sh python /repo/backend/scripts/cleanup_range.py <run_id>
 ```
 
 See [1.6-Scenario-Janitor.md](Documentation/1.6-Scenario-Janitor.md).

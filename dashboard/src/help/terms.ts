@@ -137,11 +137,12 @@ export const TERM_GROUPS: TermGroup[] = [
       {
         term: 'Scenario Janitor',
         definition:
-          'Restores a used target to its clean starting state in place, without rebuilding it, so another run ' +
-          'can reuse it. Its baseline check (verify_baseline.py) compares a target with that clean state.',
+          'Restores a target to its clean starting state in place, without rebuilding it. For now it works from ' +
+          'the command line on ranges made by hand: verify_baseline.py compares a target with that clean state, ' +
+          "and cleanup_range.py restores it. Runs don't use it yet, since each run gets a new target.",
         example:
-          'A file a run left in /target-data or /tmp isn\'t part of the clean state, so the baseline check ' +
-          'reports the target as not clean.',
+          "A file left in /target-data or /tmp isn't part of the clean state, so the baseline check reports the " +
+          'target as not clean, and the cleanup deletes the file.',
       },
       {
         term: 'Kill switch',
