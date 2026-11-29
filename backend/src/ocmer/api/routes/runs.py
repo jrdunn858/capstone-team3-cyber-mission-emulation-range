@@ -25,6 +25,10 @@ from ocmer.db.run_queries import get_run_detail, list_run_summaries, run_exists
 from ocmer.db.runs import InvalidRunTransition, KillClaim, RunNotFound, claim_kill, finish_kill, release_kill
 from ocmer.services.event_log import read_events
 from ocmer.services.environment_event_repository import get_run_environment_events
+from ocmer.services.attack_footprint_correlation import (
+    CorrelatedAttackFootprint,
+    get_run_attack_footprint,
+)
 from ocmer.services.environment_events import EnvironmentEvent
 from ocmer.services.kill_switch import Cleanup, TeardownUnavailable
 
@@ -111,6 +115,26 @@ def list_run_environment_events(
     """
     try:
         return get_run_environment_events(conn, run_id)
+    except RunNotFound:
+        raise _run_not_found(run_id) from None
+
+
+@router.get(
+    "/{run_id}/attack-footprint",
+    response_model=CorrelatedAttackFootprint,
+    summary="Correlate attacker actions with environment observations",
+    responses={404: RUN_NOT_FOUND},
+)
+def get_attack_footprint(
+    run_id: str, conn: Annotated[psycopg.Connection, Depends(get_conn)]
+) -> CorrelatedAttackFootprint:
+    """Return conservative, evidence-preserving correlations for an existing run (4.8.2).
+
+    Only same-run events are eligible; unmatched events do not appear as links.
+    Correlations are temporal/contextual candidates, NOT proven attack impact.
+    """
+    try:
+        return get_run_attack_footprint(conn, run_id)
     except RunNotFound:
         raise _run_not_found(run_id) from None
 
