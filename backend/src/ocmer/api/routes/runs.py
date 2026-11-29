@@ -24,6 +24,8 @@ from ocmer.api.schemas.runs import (
 from ocmer.db.run_queries import get_run_detail, list_run_summaries, run_exists
 from ocmer.db.runs import InvalidRunTransition, KillClaim, RunNotFound, claim_kill, finish_kill, release_kill
 from ocmer.services.event_log import read_events
+from ocmer.services.environment_event_repository import get_run_environment_events
+from ocmer.services.environment_events import EnvironmentEvent
 from ocmer.services.kill_switch import Cleanup, TeardownUnavailable
 
 logger = logging.getLogger("uvicorn.error")
@@ -91,6 +93,26 @@ def list_run_events(run_id: str, conn: Annotated[psycopg.Connection, Depends(get
     if not run_exists(conn, run_id):
         raise _run_not_found(run_id)
     return read_events(run_id)
+
+
+@router.get(
+    "/{run_id}/environment-events",
+    response_model=list[EnvironmentEvent],
+    summary="List environment observations for a run",
+    responses={404: RUN_NOT_FOUND},
+)
+def list_run_environment_events(
+    run_id: str, conn: Annotated[psycopg.Connection, Depends(get_conn)]
+) -> list[EnvironmentEvent]:
+    """Return stored environment observations for a real run (4.7.3).
+
+    A run with no observations returns []; unknown runs return 404. Only
+    events whose embedded run_id matches the requested run can be returned.
+    """
+    try:
+        return get_run_environment_events(conn, run_id)
+    except RunNotFound:
+        raise _run_not_found(run_id) from None
 
 
 def _tear_down(
