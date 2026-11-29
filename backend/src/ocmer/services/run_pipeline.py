@@ -82,6 +82,7 @@ from ocmer.services.range_lifecycle import (
     setup_lifecycle_logging,
 )
 from ocmer.services.resource_monitor import RunResourceMonitor
+from ocmer.services.environment_collection import RunEnvironmentCollector
 
 logger = logging.getLogger("ocmer.lifecycle")
 
@@ -141,6 +142,7 @@ def run_pipeline(
     outcome = "provisioning_failed"  # for the log; the run record says how the run ended
     remove = True
     monitor = None
+    environment_collector = None
     try:
         try:
             environment = provision_environment(conn, test_plan, lifecycle, start=True)
@@ -152,6 +154,8 @@ def run_pipeline(
         monitor = _start_monitor(run_key, lifecycle, save_each_sample)
         # Each change waits out a kill in progress, and is made again if the kill fails.
         unless_killed(conn, run_key, lambda: mark_run_started(conn, run_key))
+        # Epic 4.7.2: collect directly while the run's targets exist.
+        environment_collector = _start_environment_collection(run_key, lifecycle)
         unless_killed(
             conn,
             run_key,
@@ -159,6 +163,9 @@ def run_pipeline(
             # After a failed kill: the test cases with no result yet, the refused one among them.
             again=lambda: execute_test_cases(conn, _with_pending_test_cases(conn, test_plan), environment),
         )
+        # Capture the final target state before the range is destroyed.
+        _stop_environment_collection(environment_collector)
+        environment_collector = None
         # Measured while the run is active, so stopped before it's finished.
         _stop_monitor(conn, run_key, monitor)
         monitor = None
@@ -172,6 +179,8 @@ def run_pipeline(
         _end_as_error(conn, run_key, describe_failure(what_failed, error))
         raise
     finally:
+        # This also handles failed/interrupted runs. Never collect after teardown.
+        _stop_environment_collection(environment_collector)
         # A kill or a failure skipped the stop above. Measuring ends before the teardown.
         _stop_monitor(conn, run_key, monitor)
         # Every change above waited out any kill in progress, so the teardown never overlaps one.
@@ -309,6 +318,32 @@ def _with_pending_test_cases(conn: psycopg.Connection, test_plan: TestPlan) -> T
     pending = set(pending_test_case_ids(conn, test_plan.run_key))
     test_cases = [case for case in test_plan.scenario.test_cases if case.test_case_id in pending]
     return dataclasses.replace(test_plan, scenario=test_plan.scenario.model_copy(update={"test_cases": test_cases}))
+
+
+def _start_environment_collection(
+    run_key: str, lifecycle: PipelineLifecycle
+) -> RunEnvironmentCollector | None:
+    """Capture observed target identity, state and responsiveness (Epic 4.7.2).
+
+    Best-effort only: a broken probe or logging failure must not affect a run.
+    """
+    try:
+        collector = RunEnvironmentCollector(run_key, lifecycle)
+        collector.start()
+        return collector
+    except Exception as error:
+        logger.warning("range_id=%s op=environment_collection event=start_failed error=%s", run_key, error)
+        return None
+
+
+def _stop_environment_collection(collector: RunEnvironmentCollector | None) -> None:
+    """Take a final observation before teardown, without interrupting evaluation."""
+    if collector is None:
+        return
+    try:
+        collector.stop()
+    except Exception as error:
+        logger.warning("range_id=%s op=environment_collection event=stop_failed error=%s", collector.run_id, error)
 
 
 def _start_monitor(
