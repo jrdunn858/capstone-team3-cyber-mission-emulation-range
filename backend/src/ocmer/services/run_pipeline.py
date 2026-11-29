@@ -82,6 +82,7 @@ from ocmer.services.range_lifecycle import (
     setup_lifecycle_logging,
 )
 from ocmer.services.resource_monitor import RunResourceMonitor
+from ocmer.services.attack_footprint_repository import generate_and_store_attack_footprint
 from ocmer.services.environment_collection import RunEnvironmentCollector
 
 logger = logging.getLogger("ocmer.lifecycle")
@@ -136,6 +137,7 @@ def run_pipeline(
             _end_as_error(conn, run_key, describe_failure("The environment couldn't be created", error))
             # Without the lifecycle nothing can be created, and nothing can be checked either.
             record_cleanup(conn, run_key, "failed", describe_failure("The teardown couldn't be checked", error))
+            _save_attack_footprint_nonfatal(conn, run_key)
             return
 
     logger.info("range_id=%s op=pipeline event=begin scenario=%s", run_key, test_plan.scenario.scenario_id)
@@ -186,9 +188,23 @@ def run_pipeline(
         # Every change above waited out any kill in progress, so the teardown never overlaps one.
         cleanup = tear_down_environment(run_key, lifecycle, remove=remove)
         record_cleanup(conn, run_key, cleanup.status, cleanup.error)
+        _save_attack_footprint_nonfatal(conn, run_key)
         logger.info(
             "range_id=%s op=pipeline event=end outcome=%s cleanup=%s", run_key, outcome, cleanup.status
         )
+
+
+
+def _save_attack_footprint_nonfatal(conn: psycopg.Connection, run_key: str) -> None:
+    """Save 4.8.3 snapshot after telemetry has stopped and cleanup is recorded.
+
+    Never change run outcome or block teardown when footprint I/O fails.
+    An ended run without attacker events is persisted as telemetry=incomplete.
+    """
+    try:
+        generate_and_store_attack_footprint(conn, run_key)
+    except Exception as error:
+        logger.warning("range_id=%s op=pipeline event=footprint_not_saved error=%s", run_key, error)
 
 
 def execute_test_cases(conn: psycopg.Connection, test_plan: TestPlan, environment: dict[str, Any]) -> None:

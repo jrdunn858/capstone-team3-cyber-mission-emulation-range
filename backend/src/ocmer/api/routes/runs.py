@@ -29,6 +29,10 @@ from ocmer.services.attack_footprint_correlation import (
     CorrelatedAttackFootprint,
     get_run_attack_footprint,
 )
+from ocmer.services.attack_footprint_repository import (
+    StoredAttackFootprint, RunNotFinished, StoredFootprintNotFound, InvalidStoredFootprint,
+    generate_and_store_attack_footprint, get_stored_attack_footprint,
+)
 from ocmer.services.environment_events import EnvironmentEvent
 from ocmer.services.kill_switch import Cleanup, TeardownUnavailable
 
@@ -137,6 +141,48 @@ def get_attack_footprint(
         return get_run_attack_footprint(conn, run_id)
     except RunNotFound:
         raise _run_not_found(run_id) from None
+
+
+@router.post(
+    "/{run_id}/attack-footprint/generate",
+    response_model=StoredAttackFootprint,
+    summary="Generate and store an evidence-labeled attack footprint for a finished run",
+    responses={404: RUN_NOT_FOUND, 409: {"description": "Run still active or saved artifact invalid"}},
+)
+def generate_attack_footprint(
+    run_id: str, conn: Annotated[psycopg.Connection, Depends(get_conn)]
+) -> StoredAttackFootprint:
+    """Save a snapshot derived from existing source logs (4.8.3).
+
+    A finished run with no attacker execution still gets a saved snapshot,
+    explicitly marked incomplete. This endpoint also backfills older runs.
+    """
+    try:
+        return generate_and_store_attack_footprint(conn, run_id)
+    except (RunNotFound, ValueError) as error:
+        if isinstance(error, RunNotFinished):
+            raise HTTPException(status.HTTP_409_CONFLICT, detail=str(error)) from None
+        if isinstance(error, RunNotFound):
+            raise _run_not_found(run_id) from None
+        raise
+
+
+@router.get(
+    "/{run_id}/attack-footprint/stored",
+    response_model=StoredAttackFootprint,
+    summary="Read the stored attack-footprint snapshot for a run",
+    responses={404: RUN_NOT_FOUND},
+)
+def read_stored_attack_footprint(
+    run_id: str, conn: Annotated[psycopg.Connection, Depends(get_conn)]
+) -> StoredAttackFootprint:
+    """Read an existing snapshot; never calculate a missing one behind the scenes."""
+    try:
+        return get_stored_attack_footprint(conn, run_id)
+    except (RunNotFound, StoredFootprintNotFound):
+        raise _run_not_found(run_id) from None
+    except InvalidStoredFootprint as error:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=str(error)) from None
 
 
 def _tear_down(
