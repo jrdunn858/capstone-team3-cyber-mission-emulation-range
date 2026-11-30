@@ -311,6 +311,8 @@ def test_pipeline_persists_snapshot_after_cleanup(monkeypatch):
 
     calls = []
     plan = SimpleNamespace(run_key=RUN, scenario=SimpleNamespace(scenario_id="scn-483"))
+    monkeypatch.setattr(pipeline, "hold_run", lambda *a: None)
+    monkeypatch.setattr(pipeline, "let_go_of_run", lambda *a: None)
     monkeypatch.setattr(pipeline, "provision_environment", lambda *a, **k: {"range_id": RUN})
     monkeypatch.setattr(pipeline, "_start_monitor", lambda *a, **k: None)
     monkeypatch.setattr(pipeline, "unless_killed", lambda conn, key, fn, **k: fn())
@@ -330,6 +332,8 @@ def test_failed_snapshot_write_does_not_turn_completed_run_into_error(monkeypatc
 
     calls = []
     plan = SimpleNamespace(run_key=RUN, scenario=SimpleNamespace(scenario_id="scn-483"))
+    monkeypatch.setattr(pipeline, "hold_run", lambda *a: None)
+    monkeypatch.setattr(pipeline, "let_go_of_run", lambda *a: None)
     monkeypatch.setattr(pipeline, "provision_environment", lambda *a, **k: {"range_id": RUN})
     monkeypatch.setattr(pipeline, "_start_monitor", lambda *a, **k: None)
     monkeypatch.setattr(pipeline, "unless_killed", lambda conn, key, fn, **k: fn())

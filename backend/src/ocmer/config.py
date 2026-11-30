@@ -33,5 +33,12 @@ class Settings(BaseSettings):
     #   Set OCMER_MIGRATE_ON_STARTUP=false to manage the database by hand instead.
     migrate_on_startup: bool = True
 
+    # Runs that get stuck (5.14.4). A run still pending or running this many minutes after it was
+    #   created is stopped and ends as error (OCMER_RUN_TIME_LIMIT_MINUTES). The API checks for
+    #   such runs this often, in seconds. Both need migrate_on_startup, as does stopping the runs
+    #   nothing is carrying out any more when the API starts.
+    run_time_limit_minutes: float = Field(default=30, gt=0)
+    stuck_run_check_seconds: float = Field(default=30, gt=0)
+
 
 settings = Settings()
