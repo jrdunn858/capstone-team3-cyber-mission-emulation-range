@@ -200,3 +200,124 @@ def test_invalid_json_response(mock_ollama):
 
     assert response.status_code == 502
     assert "invalid or empty response" in response.json()["detail"]
+
+
+# GET /api/ollama/status: the dashboard's System page shows whether Ollama answers and has the
+# configured model (task 5.6.2).
+
+
+def test_status_with_the_model_installed(mock_ollama):
+    def handler(request):
+        assert request.method == "GET"
+        assert str(request.url) == "http://ollama.test:11434/api/tags"
+        return httpx.Response(
+            200,
+            json={"models": [{"name": "other-model"}, {"name": "test-model"}]},
+        )
+
+    mock_ollama(handler)
+
+    with TestClient(app) as client:
+        response = client.get("/api/ollama/status")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "connected": True,
+        "model": "test-model",
+        "model_available": True,
+    }
+
+
+@pytest.mark.parametrize("models", [[{"name": "other-model"}], []])
+def test_status_without_the_model_installed(models, mock_ollama):
+    def handler(request):
+        return httpx.Response(200, json={"models": models})
+
+    mock_ollama(handler)
+
+    with TestClient(app) as client:
+        response = client.get("/api/ollama/status")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "connected": True,
+        "model": "test-model",
+        "model_available": False,
+    }
+
+
+def test_status_unavailable_service(mock_ollama):
+    def handler(request):
+        raise httpx.ConnectError("Service unavailable", request=request)
+
+    mock_ollama(handler)
+
+    with TestClient(app) as client:
+        response = client.get("/api/ollama/status")
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Could not connect to the Ollama service."}
+
+
+@pytest.mark.parametrize("upstream_status", [404, 500])
+def test_status_ollama_http_error(upstream_status, mock_ollama):
+    def handler(request):
+        return httpx.Response(upstream_status, json={"error": "Ollama failed"})
+
+    mock_ollama(handler)
+
+    with TestClient(app) as client:
+        response = client.get("/api/ollama/status")
+
+    assert response.status_code == 503
+
+
+def test_status_timeout(mock_ollama):
+    def handler(request):
+        raise httpx.ReadTimeout("Response timed out", request=request)
+
+    mock_ollama(handler)
+
+    with TestClient(app) as client:
+        response = client.get("/api/ollama/status")
+
+    assert response.status_code == 504
+    assert response.json() == {"detail": "Ollama took too long to respond."}
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        [],
+        {},
+        {"models": None},
+        {"models": "test-model"},
+        {"models": ["test-model"]},
+        {"models": [{"size": 1}]},
+        {"models": [{"name": None}]},
+    ],
+)
+def test_status_malformed_model_list(payload, mock_ollama):
+    def handler(request):
+        return httpx.Response(200, json=payload)
+
+    mock_ollama(handler)
+
+    with TestClient(app) as client:
+        response = client.get("/api/ollama/status")
+
+    assert response.status_code == 502
+    assert response.json() == {"detail": "Ollama returned an invalid model list."}
+
+
+def test_status_invalid_json_response(mock_ollama):
+    def handler(request):
+        return httpx.Response(200, text="This is not JSON.")
+
+    mock_ollama(handler)
+
+    with TestClient(app) as client:
+        response = client.get("/api/ollama/status")
+
+    assert response.status_code == 502
+    assert response.json() == {"detail": "Ollama returned an invalid model list."}
