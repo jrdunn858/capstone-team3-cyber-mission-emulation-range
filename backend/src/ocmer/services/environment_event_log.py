@@ -13,15 +13,14 @@ from typing import Any, Mapping
 
 from ocmer.config import settings
 from ocmer.services.environment_events import EnvironmentEvent, validate_environment_event
-from ocmer.services.event_log import event_log_path
-from ocmer.services.run_keys import is_valid_run_key
+from ocmer.services.event_log import event_log_path, is_run_id
 
 
 class EnvironmentEventLog:
     def __init__(self, run_id: str, *, data_dir: Path | None = None) -> None:
         # Share the attacker's validated run-directory convention, including
         # its strict path-traversal protection.
-        if not is_valid_run_key(run_id) or len(run_id) <= len("run-"):
+        if not is_run_id(run_id):
             raise ValueError("A valid run ID is required")
         event_log_path(run_id)
         self.run_id = run_id

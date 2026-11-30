@@ -1,6 +1,13 @@
 # Epic 4.6.1: optional local development OpenSearch, separate from the target range.
 # Start from repository root: docker compose -f compose.telemetry.yaml up -d
+# Stop it with: docker compose -f compose.telemetry.yaml down (add -v to delete its data too)
 # WARNING: no OpenSearch authentication. Keep this bound to localhost for development only.
+
+# Its own Compose project, so it isn't mixed up with the targets that scale.ps1 and exit.ps1 start
+# from the same folder. The name mustn't start with "ocmer-": the range lifecycle treats every
+# Compose project named ocmer-<id> as a range.
+name: opensearch-telemetry
+
 services:
   ocmer-opensearch:
     image: opensearchproject/opensearch:3.9.0

@@ -49,7 +49,7 @@ class EvaluationTelemetry(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     kind: Literal["evaluation"] = "evaluation"
-    run_id: str = Field(min_length=1, pattern=r"^run-[A-Za-z0-9][A-Za-z0-9_-]*$")
+    run_id: str = Field(min_length=1, pattern=r"^[a-z0-9][a-z0-9_-]*$")
     test_case_id: str = Field(min_length=1)
     timestamp: AwareDatetime
     result: Literal["pass", "fail", "error", "not_run"]
@@ -128,10 +128,26 @@ class OpenSearchTelemetryStore:
         LOGGER.warning("Could not configure telemetry index (HTTP %d)", response.status_code)
         return False
 
+    @staticmethod
+    def _check_document_id(document_id: str) -> None:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", document_id):
+            raise ValueError("Invalid OpenSearch document ID")
+
+    def refresh(self) -> bool:
+        """Make every document written so far searchable now, instead of within a second."""
+        response = self._request("POST", "/_refresh")
+        return response is not None and response.status_code == 200
+
+    def delete_document(self, document_id: str) -> bool:
+        """Remove one document, as the smoke check does with its samples. True if it was removed."""
+        self._check_document_id(document_id)
+        response = self._request("DELETE", f"/_doc/{document_id}")
+        return response is not None and response.status_code == 200
+
     def _send(self, document: dict[str, Any], *, document_id: str | None = None) -> bool:
         """Write a document. A stable ID makes forwarding/retries idempotent."""
-        if document_id is not None and not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", document_id):
-            raise ValueError("Invalid OpenSearch document ID")
+        if document_id is not None:
+            self._check_document_id(document_id)
         if not self.ensure_index():
             return False
         # The normal 4.6.1 API still uses POST; 4.6.2 supplies stable IDs.

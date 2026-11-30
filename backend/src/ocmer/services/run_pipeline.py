@@ -4,16 +4,28 @@ A run begins as a pending record with its test plan (build_test_plan in ocmer.db
 run_pipeline does everything after that, in this order:
 
     provision   create the run's environment under its run ID and start it   provision_environment
+    look        the first look at the targets (Epic 4.7.2)                   RunEnvironmentCollector
     start       the environment is up, so the run becomes running            mark_run_started
     execute     the test cases are executed                                  execute_test_cases
     finish      passed if every test case passed, otherwise failed           overall_result, finish_run
+    look        the last look at the targets, while they still exist
     tear down   remove the environment, check that nothing is left and       tear_down_environment,
                 record the result. This step always runs.                    record_cleanup
+    footprint   save the run's attack footprint (Epic 4.8.3)                 generate_and_store_attack_footprint
 
 From when the environment is up until the run is finished, the run's CPU and memory are measured
 with the Epic 4 resource monitor (RunResourceMonitor, 4.2), and the peaks are saved on the run with
 record_metrics (5.14.2). A sample that can't be taken is skipped, and nothing about measuring can
 stop a run.
+
+Each look records the targets' state, a probe of each running target and, the first time, the OS
+it reports, in the run's environment_events.jsonl (Epic 4.7.2). They come before the run starts
+and after it finishes, so their docker exec calls aren't counted in the run's time. After a kill
+or a failure the last look is made before the teardown, and finds nothing once a kill has removed
+the targets. The footprint pairs the run's attacker events with what the looks observed, and is
+saved in attack_footprint.json. Nothing about looking or the footprint can stop a run, change how
+it ended or keep its environment from being torn down: a look that fails is left out, and so is a
+footprint that can't be saved.
 
 When a step can't be done:
 
@@ -154,10 +166,10 @@ def run_pipeline(
             remove = not isinstance(error, DuplicateRangeError)
             return
         monitor = _start_monitor(run_key, lifecycle, save_each_sample)
+        # The first look at the targets (4.7.2), before the run starts, so it isn't in the run's time.
+        environment_collector = _start_environment_collection(run_key, lifecycle)
         # Each change waits out a kill in progress, and is made again if the kill fails.
         unless_killed(conn, run_key, lambda: mark_run_started(conn, run_key))
-        # Epic 4.7.2: collect directly while the run's targets exist.
-        environment_collector = _start_environment_collection(run_key, lifecycle)
         unless_killed(
             conn,
             run_key,
@@ -165,9 +177,6 @@ def run_pipeline(
             # After a failed kill: the test cases with no result yet, the refused one among them.
             again=lambda: execute_test_cases(conn, _with_pending_test_cases(conn, test_plan), environment),
         )
-        # Capture the final target state before the range is destroyed.
-        _stop_environment_collection(environment_collector)
-        environment_collector = None
         # Measured while the run is active, so stopped before it's finished.
         _stop_monitor(conn, run_key, monitor)
         monitor = None
@@ -181,7 +190,8 @@ def run_pipeline(
         _end_as_error(conn, run_key, describe_failure(what_failed, error))
         raise
     finally:
-        # This also handles failed/interrupted runs. Never collect after teardown.
+        # The last look at the targets (4.7.2): after the run's time, and while they still exist. After
+        # a kill or a failure too; a kill that removed the targets leaves nothing to look at.
         _stop_environment_collection(environment_collector)
         # A kill or a failure skipped the stop above. Measuring ends before the teardown.
         _stop_monitor(conn, run_key, monitor)
@@ -192,7 +202,6 @@ def run_pipeline(
         logger.info(
             "range_id=%s op=pipeline event=end outcome=%s cleanup=%s", run_key, outcome, cleanup.status
         )
-
 
 
 def _save_attack_footprint_nonfatal(conn: psycopg.Connection, run_key: str) -> None:

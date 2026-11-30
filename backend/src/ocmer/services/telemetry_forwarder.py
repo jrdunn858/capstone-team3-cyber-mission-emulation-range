@@ -25,10 +25,10 @@ from pydantic import ValidationError
 
 from ocmer.api.schemas.runs import AttackerEvent, RunDetail, TestCaseOutcome
 from ocmer.services.attacker_events import AttackerEventInput
+from ocmer.services.event_log import is_run_id
 from ocmer.services.opensearch_telemetry import EvaluationTelemetry, OpenSearchTelemetryStore
 
 LOGGER = logging.getLogger(__name__)
-_RUN_ID = re.compile(r"^run-[A-Za-z0-9][A-Za-z0-9_-]*$")
 _COMPLETED = {TestCaseOutcome.PASS, TestCaseOutcome.FAIL, TestCaseOutcome.ERROR}
 
 
@@ -96,7 +96,7 @@ class RunTelemetryForwarder:
         return f"{kind}-{digest}"
 
     def forward_run(self, run_id: str) -> ForwardReport:
-        if not isinstance(run_id, str) or not _RUN_ID.fullmatch(run_id):
+        if not is_run_id(run_id):
             raise ValueError("Invalid run ID")
 
         # Fetch both BEFORE publishing anything, so a missing/unavailable API
@@ -114,6 +114,9 @@ class RunTelemetryForwarder:
 
         evaluations_indexed = attacker_events_indexed = 0
         invalid_skipped = not_completed_skipped = ingestion_failed = 0
+        # Asked once: if OpenSearch is down, every document counts as failed straight away,
+        # instead of each one waiting for the connection to time out.
+        available = self.store.ensure_index()
         run_timestamp = run.ended_at or run.started_at
         valid_test_ids = {case.test_case_id for case in run.test_cases}
 
@@ -136,7 +139,7 @@ class RunTelemetryForwarder:
                 LOGGER.warning("Skipped invalid evaluation: run=%s test=%s", run_id, test.test_case_id)
                 continue
             doc_id = self._id("evaluation", run_id, test.test_case_id)
-            if self.store.publish_evaluation(payload, document_id=doc_id):
+            if available and self.store.publish_evaluation(payload, document_id=doc_id):
                 evaluations_indexed += 1
             else:
                 ingestion_failed += 1
@@ -166,7 +169,7 @@ class RunTelemetryForwarder:
             serialized = json.dumps(payload.model_dump(mode="json", exclude_none=True), sort_keys=True)
             seen_events[serialized] += 1
             doc_id = self._id("attacker", run_id, serialized, str(seen_events[serialized]))
-            if self.store.publish_attacker(payload, document_id=doc_id):
+            if available and self.store.publish_attacker(payload, document_id=doc_id):
                 attacker_events_indexed += 1
             else:
                 ingestion_failed += 1

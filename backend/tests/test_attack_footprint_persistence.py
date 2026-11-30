@@ -46,13 +46,16 @@ def attack(run_id=RUN, *, case="tc-01", timestamp=T0):
     }
 
 
-def response(run_id=RUN, *, case="tc-01", timestamp=T1):
-    return {
+def response(run_id=RUN, *, case="tc-01", timestamp=T1, outcome="responded"):
+    event = {
         "event_type": "target_response", "source": "target_probe", "run_id": run_id,
         "timestamp": timestamp, "test_case_id": case,
         "target_id": f"ocmer-{run_id}-linux-target-1", "probe": "tcp://127.0.0.1:22",
-        "outcome": "responded", "response_time_ms": 12.5,
+        "outcome": outcome,
     }
+    if outcome == "responded":
+        event["response_time_ms"] = 12.5
+    return event
 
 
 def analyzed(run_id=RUN, *, attacks=None, environments=None):
@@ -192,7 +195,8 @@ def test_other_test_case_id_not_assigned_to_real_test_case(scenario):
 
 def test_temporal_only_match_not_falsely_assigned_to_test_case(scenario):
     state, folder = scenario
-    state["analysis"] = analyzed(environments=[response(case=None)])
+    # A probe with no test case only counts when it got no answer (an answer is routine liveness).
+    state["analysis"] = analyzed(environments=[response(case=None, outcome="connection_refused")])
     stored = generate(state, folder)
     assert len(stored.footprint.correlations) == 1
     assert stored.telemetry_status == "incomplete"
@@ -341,3 +345,55 @@ def test_failed_snapshot_write_does_not_turn_completed_run_into_error(monkeypatc
     monkeypatch.setattr(pipeline, "generate_and_store_attack_footprint", bad_write)
     pipeline.run_pipeline(object(), plan, object())
     assert calls == ["cleanup", "attempted"]
+
+
+def test_a_run_with_no_cleanup_or_no_test_cases_says_so(scenario):
+    state, folder = scenario
+    state["run"] = run_detail(cleanup=None)
+    assert "run_cleanup_not_recorded" in generate(state, folder).missing_evidence
+    state["run"] = run_detail(results=())
+    assert "no_test_cases" in generate(state, folder).missing_evidence
+
+
+def test_a_snapshot_copied_from_another_run_is_rejected_on_read(scenario):
+    state, folder = scenario
+    # A whole, consistent snapshot of another run, copied into this run's folder.
+    state["run"], state["analysis"] = run_detail(OTHER), analyzed(OTHER)
+    other = repository.generate_and_store_attack_footprint(object(), OTHER, data_dir=folder)
+    target = folder / "runs" / RUN / "attack_footprint.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(other.model_dump_json(exclude_computed_fields=True), encoding="utf-8")
+    state["run"] = run_detail()
+    with pytest.raises(repository.InvalidStoredFootprint, match="different run"):
+        repository.get_stored_attack_footprint(object(), RUN, data_dir=folder)
+
+
+def test_a_test_case_labelled_complete_without_its_evidence_is_rejected():
+    with pytest.raises(ValidationError, match="Incomplete test case telemetry"):
+        repository.TestCaseFootprint(
+            run_id=RUN, test_case_id="tc-01", test_result="pass", correlations=[],
+            attacker_event_count=0, environment_event_count=0, evidence_status="complete",
+        )
+
+
+def test_api_says_which_404_it_is(api):
+    client, _, _ = api
+    no_run = client.get(f"/api/runs/{OTHER}/attack-footprint/stored")
+    no_footprint = client.get(f"/api/runs/{RUN}/attack-footprint/stored")
+    assert (no_run.status_code, no_run.json()["detail"]) == (404, f"Run {OTHER} not found")
+    assert (no_footprint.status_code, no_footprint.json()["detail"]) == (
+        404, f"No attack footprint is saved for run {RUN} yet"
+    )
+
+
+def test_api_unreadable_saved_footprint_is_409_with_what_to_do(api):
+    client, _, folder = api
+    target = folder / "runs" / RUN / "attack_footprint.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("{ not a footprint", encoding="utf-8")
+    response = client.get(f"/api/runs/{RUN}/attack-footprint/stored")
+    assert response.status_code == 409
+    assert response.json()["detail"] == f"The attack footprint saved for run {RUN} can't be read; generate it again."
+    # Generating it again replaces it.
+    assert client.post(f"/api/runs/{RUN}/attack-footprint/generate").status_code == 200
+    assert client.get(f"/api/runs/{RUN}/attack-footprint/stored").status_code == 200

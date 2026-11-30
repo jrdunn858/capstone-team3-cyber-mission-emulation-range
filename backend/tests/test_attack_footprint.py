@@ -280,3 +280,12 @@ def test_environment_only_run_has_no_correlation_candidates():
     # Still show observed changes, but do not attribute them to an attacker.
     assert len(footprint.affected_resources) == 1
     assert footprint.affected_resources[0].attribution == "unconfirmed"
+
+
+def test_a_routine_liveness_check_is_context_not_a_candidate():
+    # The collector's own check at the start and end of every run: no test case, and it answered.
+    liveness = response(test_case_id=None)
+    refused = response(test_case_id=None, outcome="connection_refused", timestamp=T2)
+    footprint = build([attacker()], [liveness, refused])
+    assert len(footprint.environment_events) == 2
+    assert [candidate.timestamp for candidate in footprint.correlation_candidates] == [T2]

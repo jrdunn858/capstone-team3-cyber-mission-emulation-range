@@ -28,15 +28,16 @@ from pydantic import (
 
 from ocmer.api.schemas.runs import AttackerEvent
 from ocmer.services.attacker_events import AttackerEventInput
+from ocmer.services.event_log import is_run_id
 from ocmer.services.environment_events import (
     EnvironmentEvent,
     EnvironmentEventType,
     RecoveryCheckEvent,
     ResourceObservationEvent,
+    ResponseOutcome,
     TargetResponseEvent,
     validate_environment_event,
 )
-from ocmer.services.run_keys import is_valid_run_key
 
 
 class CorrelationCandidate(BaseModel):
@@ -106,8 +107,8 @@ class AttackFootprint(BaseModel):
     @field_validator("run_id")
     @classmethod
     def validate_run_id(cls, value: str) -> str:
-        if not is_valid_run_key(value) or len(value) <= len("run-"):
-            raise ValueError("A valid run ID starting with 'run-' is required")
+        if not is_run_id(value):
+            raise ValueError("A valid run ID is required (the range ID rule, as in the attacker event log)")
         return value
 
     @model_validator(mode="after")
@@ -150,14 +151,9 @@ class AttackFootprint(BaseModel):
             return []
         candidates: list[CorrelationCandidate] = []
         for event in self.environment_events:
-            if isinstance(event, TargetResponseEvent):
-                resource_id = event.probe
-            elif isinstance(event, RecoveryCheckEvent) and event.recovered is not None:
-                resource_id = event.resource_id
-            elif isinstance(event, ResourceObservationEvent) and event.change_detected is True:
-                resource_id = event.resource_id
-            else:
-                continue  # identity, unchanged state, unknown baseline/recovery
+            if not is_correlation_candidate(event):
+                continue  # identity, routine liveness, unchanged state, unknown baseline/recovery
+            resource_id = event.probe if isinstance(event, TargetResponseEvent) else event.resource_id
             candidates.append(CorrelationCandidate(
                 run_id=event.run_id,
                 timestamp=event.timestamp,
@@ -192,6 +188,23 @@ class AttackFootprint(BaseModel):
                 source=event.source,
             ))
         return changes
+
+
+def is_correlation_candidate(event: EnvironmentEvent) -> bool:
+    """Whether an observation could show an attack's effect, and so can be paired with an action.
+
+    Identity and unchanged or unknown states are context only. So is a probe that simply answered
+    when no test case asked for it: that's the collector's routine liveness check at the start and
+    end of every run. A test case's own probe counts whatever it got, and so does any probe that
+    got no answer.
+    """
+    if isinstance(event, TargetResponseEvent):
+        return event.test_case_id is not None or event.outcome != ResponseOutcome.RESPONDED
+    if isinstance(event, RecoveryCheckEvent):
+        return event.recovered is not None
+    if isinstance(event, ResourceObservationEvent):
+        return event.change_detected is True
+    return False
 
 
 def build_attack_footprint_outline(

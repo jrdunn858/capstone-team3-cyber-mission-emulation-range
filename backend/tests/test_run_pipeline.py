@@ -37,6 +37,10 @@ from ocmer.db.runs import (
 from ocmer.db.scenarios import save_scenario
 from ocmer.db.setup import prepare_database
 from ocmer.services import run_pipeline as pipeline
+from ocmer.services.attack_footprint_repository import get_stored_attack_footprint
+from ocmer.services.environment_collection import RunEnvironmentCollector
+from ocmer.services.environment_event_log import EnvironmentEventLog
+from ocmer.services.environment_events import ResourceObservationEvent, TargetIdentityEvent, TargetResponseEvent
 from ocmer.services.kill_switch import Cleanup, TeardownUnavailable
 from ocmer.services.range_lifecycle import RangeOperationError
 
@@ -288,6 +292,8 @@ def test_a_lifecycle_that_cant_be_set_up_ends_the_run_as_error(conn, plan, tmp_p
     # For example, the backend was started without the repository's files.
     monkeypatch.setattr(settings, "compose_file", tmp_path / "compose.yaml")
     monkeypatch.setattr(pipeline, "setup_lifecycle_logging", lambda: None)
+    # The run's attack footprint is saved there, not in the repository's data folder (4.8.3).
+    monkeypatch.setattr(settings, "data_dir", tmp_path)
 
     pipeline.run_pipeline(conn, plan)
 
@@ -296,6 +302,8 @@ def test_a_lifecycle_that_cant_be_set_up_ends_the_run_as_error(conn, plan, tmp_p
     assert run.error_reason.startswith("The environment couldn't be created: Compose file not found")
     assert run.cleanup_status == "failed"
     assert run.cleanup_error.startswith("The teardown couldn't be checked: Compose file not found")
+    stored = get_stored_attack_footprint(conn, RUN)
+    assert (stored.run_status, stored.cleanup_status, stored.telemetry_status) == ("error", "failed", "incomplete")
 
 
 def test_without_the_pipeline_a_failed_start_saves_the_reason_and_leaves_the_environment(
@@ -1026,3 +1034,135 @@ def test_a_scenario_isnt_run_when_the_lifecycle_cant_be_set_up(conn, scenario_id
         pipeline.run_saved_scenario(conn, scenario_id)
 
     assert conn.execute("SELECT count(*) FROM ocmer.scenario_executions").fetchone()[0] == 0
+
+
+# ---- Looking at the targets, and the attack footprint (Epic 4.7.2 and 4.8.3, PR 72).
+
+
+def steps_in_order(monkeypatch):
+    """Record when the run starts and finishes, its targets are looked at, and it's torn down."""
+    steps = []
+    real_capture = RunEnvironmentCollector.capture
+    real_started, real_finish = pipeline.mark_run_started, pipeline._finish
+    real_tear_down = pipeline.tear_down_environment
+
+    def capture(self, **kwargs):
+        steps.append("look")
+        return real_capture(self, **kwargs)
+
+    def started(conn, run_key):
+        steps.append("start")
+        return real_started(conn, run_key)
+
+    def finish(conn, run_key):
+        steps.append("finish")
+        return real_finish(conn, run_key)
+
+    def tear_down(run_key, lifecycle, **kwargs):
+        steps.append("tear down")
+        return real_tear_down(run_key, lifecycle, **kwargs)
+
+    monkeypatch.setattr(RunEnvironmentCollector, "capture", capture)
+    monkeypatch.setattr(pipeline, "mark_run_started", started)
+    monkeypatch.setattr(pipeline, "_finish", finish)
+    monkeypatch.setattr(pipeline, "tear_down_environment", tear_down)
+    return steps
+
+
+def test_the_targets_are_looked_at_outside_the_runs_time_and_before_the_teardown(
+    conn, plan, docker, lifecycle, monkeypatch
+):
+    steps = steps_in_order(monkeypatch)
+    monkeypatch.setattr(pipeline, "execute_test_cases", pass_every_test_case)
+
+    pipeline.run_pipeline(conn, plan, lifecycle)
+
+    # Neither look is in the run's time, so neither adds to its duration, and the last one is
+    # made while the target still exists.
+    assert steps == ["look", "start", "finish", "look", "tear down"]
+    events = EnvironmentEventLog(RUN).read()
+    # First look: the container's state, the OS it reports and a probe. Last look: state and probe.
+    assert [type(event) for event in events] == [
+        ResourceObservationEvent, TargetIdentityEvent, TargetResponseEvent,
+        ResourceObservationEvent, TargetResponseEvent,
+    ]
+    assert (events[1].observed_os_id, events[1].observed_os_version_id) == ("ubuntu", "24.04")
+    assert all(event.target_id == CONTAINER and event.test_case_id is None for event in events)
+    assert events[3].change_detected is False
+    # The footprint is saved once the cleanup is recorded. Nothing attacked, so it's incomplete.
+    stored = get_stored_attack_footprint(conn, RUN)
+    assert (stored.run_status, stored.cleanup_status, stored.telemetry_status) == (
+        "passed", "verified", "incomplete"
+    )
+    assert the_run(conn).status == "passed"
+
+
+@pytest.mark.parametrize("broken", ["setting up", "the first look", "the last look"])
+def test_a_collector_that_fails_doesnt_change_the_run(conn, plan, docker, lifecycle, monkeypatch, broken):
+    looks = []
+
+    def capture(self, **kwargs):
+        looks.append(kwargs)
+        if broken == ("the first look" if len(looks) == 1 else "the last look"):
+            raise RuntimeError("the collector broke")
+
+    def cant_set_up(*args, **kwargs):
+        raise RuntimeError("the collector broke")
+
+    if broken == "setting up":
+        monkeypatch.setattr(pipeline, "RunEnvironmentCollector", cant_set_up)
+    else:
+        monkeypatch.setattr(RunEnvironmentCollector, "capture", capture)
+    monkeypatch.setattr(pipeline, "execute_test_cases", pass_every_test_case)
+
+    pipeline.run_pipeline(conn, plan, lifecycle)
+
+    run = the_run(conn)
+    assert (run.status, run.error_reason, run.cleanup_status) == ("passed", None, "verified")
+    assert docker.containers == {}
+    assert get_stored_attack_footprint(conn, RUN).run_status == "passed"
+
+
+def test_after_a_kill_the_targets_arent_looked_at_once_the_kill_removed_them(
+    conn, plan, docker, lifecycle, monkeypatch
+):
+    def killed_while_executing(conn, plan, environment):
+        record_test_result(conn, RUN, "tc-01", "pass")
+        kill(conn)
+        # What the kill's teardown does: the target and its network are gone.
+        docker.containers.clear()
+        docker.networks.clear()
+        record_test_result(conn, RUN, "tc-02", "pass")  # refused, since the run is killed
+
+    monkeypatch.setattr(pipeline, "execute_test_cases", killed_while_executing)
+
+    pipeline.run_pipeline(conn, plan, lifecycle)
+
+    run = the_run(conn)
+    assert (run.status, run.cleanup_status) == ("killed", "verified")
+    # Only the first look: after the kill there was nothing left to look at.
+    assert len(EnvironmentEventLog(RUN).read()) == 3
+    stored = get_stored_attack_footprint(conn, RUN)
+    assert stored.run_status == "killed"
+    assert "run_did_not_complete_normally" in stored.missing_evidence
+
+
+def test_a_target_that_stops_during_the_run_is_recorded_as_changed(conn, plan, docker, lifecycle, monkeypatch):
+    def target_stops(conn, plan, environment):
+        docker.containers[CONTAINER] = "exited"
+        pass_every_test_case(conn, plan, environment)
+
+    monkeypatch.setattr(pipeline, "execute_test_cases", target_stops)
+
+    pipeline.run_pipeline(conn, plan, lifecycle)
+
+    events = EnvironmentEventLog(RUN).read()
+    states = [event for event in events if isinstance(event, ResourceObservationEvent)]
+    assert [(e.baseline_state, e.observed_state, e.change_detected) for e in states] == [
+        (None, "running", None),
+        ("running", "stopped", True),
+    ]
+    # A stopped target isn't probed. With no attack logged, nothing is paired with the change.
+    assert not [event for event in events[3:] if isinstance(event, TargetResponseEvent)]
+    assert get_stored_attack_footprint(conn, RUN).footprint.correlations == []
+    assert the_run(conn).cleanup_status == "verified"

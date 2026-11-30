@@ -187,7 +187,7 @@ def test_473_missing_run_id_rejected_and_no_file_written():
     assert conn.lookups == []
 
 
-@pytest.mark.parametrize("bad_id", ["", "not-a-run", "run-../other", "run-../../etc/passwd"])
+@pytest.mark.parametrize("bad_id", ["", "Not-A-Run", "run-../other", "run-../../etc/passwd"])
 def test_473_invalid_run_id_cannot_be_persisted(bad_id):
     conn = FakeConn(RUN_A)
     with pytest.raises((ValidationError, ValueError)):
@@ -252,8 +252,8 @@ def test_473_472_collector_output_is_retrievable_via_api(client):
             return {"range_id": run_id, "containers": [{"name": target, "status": "running"}]}
 
     def fake_run(command, **kwargs):
-        assert command[:3] == ["docker", "exec", target]
-        if command[3:] == ["cat", "/etc/os-release"]:
+        assert command[:5] == ["docker", "exec", target, "timeout", "2"]
+        if "/etc/os-release" in command:
             return subprocess.CompletedProcess(command, 0, 'ID=ubuntu\nVERSION_ID="24.04"\n', "")
         return subprocess.CompletedProcess(command, 0, "", "")
 
@@ -279,3 +279,28 @@ def test_473_real_postgres_run_membership_if_available(api_client, conn, example
     assert len(valid.json()) == 1
     missing = api_client.get("/api/runs/run-473-not-in-db/environment-events")
     assert missing.status_code == 404
+
+
+def test_473_a_run_whose_id_has_no_run_prefix_is_read_like_its_attacker_events(
+    api_client, conn, example_data, tmp_path, monkeypatch
+):
+    # The database accepts the ID (migration 0004's rule), so every run endpoint reads it.
+    monkeypatch.setattr(settings, "data_dir", tmp_path)
+    plan_id = save_scenario(conn, Scenario.model_validate(example_data))
+    run_id = create_run(conn, plan_id, run_key="demo-473").run_key
+    for path in ("events", "environment-events", "attack-footprint"):
+        reply = api_client.get(f"/api/runs/{run_id}/{path}")
+        assert reply.status_code == 200, (path, reply.text)
+    assert api_client.get(f"/api/runs/{run_id}/environment-events").json() == []
+
+
+def test_473_a_model_changed_after_it_was_validated_is_checked_again():
+    from ocmer.services.environment_events import validate_environment_event
+
+    conn = FakeConn(RUN_A)
+    event = validate_environment_event(response())
+    # model_copy(update=...) skips validation: a probe that timed out can't have a response time.
+    tampered = event.model_copy(update={"outcome": "timed_out"})
+    with pytest.raises(ValidationError, match="without a response"):
+        persist_environment_event(conn, tampered)
+    assert not EnvironmentEventLog(RUN_A).path.exists()

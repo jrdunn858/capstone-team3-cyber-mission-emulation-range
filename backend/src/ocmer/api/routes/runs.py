@@ -147,7 +147,10 @@ def get_attack_footprint(
     "/{run_id}/attack-footprint/generate",
     response_model=StoredAttackFootprint,
     summary="Generate and store an evidence-labeled attack footprint for a finished run",
-    responses={404: RUN_NOT_FOUND, 409: {"description": "Run still active or saved artifact invalid"}},
+    responses={
+        404: RUN_NOT_FOUND,
+        409: _example("The run hasn't ended yet.", run_examples.RUN_NOT_ENDED, ErrorResponse),
+    },
 )
 def generate_attack_footprint(
     run_id: str, conn: Annotated[psycopg.Connection, Depends(get_conn)]
@@ -171,7 +174,19 @@ def generate_attack_footprint(
     "/{run_id}/attack-footprint/stored",
     response_model=StoredAttackFootprint,
     summary="Read the stored attack-footprint snapshot for a run",
-    responses={404: RUN_NOT_FOUND},
+    responses={
+        404: _example(
+            "No run has this ID, or the run has no saved footprint yet (a run from before footprints "
+            "were saved, or a sample run). The detail says which.",
+            run_examples.FOOTPRINT_NOT_SAVED,
+            ErrorResponse,
+        ),
+        409: _example(
+            "The saved footprint can't be read. Generating it again replaces it.",
+            run_examples.FOOTPRINT_UNREADABLE,
+            ErrorResponse,
+        ),
+    },
 )
 def read_stored_attack_footprint(
     run_id: str, conn: Annotated[psycopg.Connection, Depends(get_conn)]
@@ -179,10 +194,14 @@ def read_stored_attack_footprint(
     """Read an existing snapshot; never calculate a missing one behind the scenes."""
     try:
         return get_stored_attack_footprint(conn, run_id)
-    except (RunNotFound, StoredFootprintNotFound):
+    except RunNotFound:
         raise _run_not_found(run_id) from None
+    except StoredFootprintNotFound as error:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(error)) from None
     except InvalidStoredFootprint as error:
-        raise HTTPException(status.HTTP_409_CONFLICT, detail=str(error)) from None
+        logger.warning("%s", error)
+        detail = f"The attack footprint saved for run {run_id} can't be read; generate it again."
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=detail) from None
 
 
 def _tear_down(

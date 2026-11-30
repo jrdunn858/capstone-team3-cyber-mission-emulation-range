@@ -41,20 +41,28 @@ class FakeLifecycle:
 class FakeRunner:
     def __init__(self):
         self.calls = []
+        self.kwargs = []
         self.identity = 'NAME="Ubuntu"\nID=ubuntu\nVERSION_ID="24.04"\n'
+        self.identity_returncode = 0
         self.command_results = []
         self.tcp_results = []
 
     def __call__(self, cmd, **kwargs):
         self.calls.append(list(cmd))
+        self.kwargs.append(kwargs)
         assert cmd[:2] == ["docker", "exec"]
         assert kwargs["timeout"] <= 3
-        if cmd[3] == "cat":
-            return subprocess.CompletedProcess(cmd, 0, self.identity, "")
-        results = self.tcp_results if cmd[3] == "bash" else self.command_results
+        # Every probe is ended inside the target too: docker exec <target> timeout 2 <command>.
+        assert cmd[3:5] == ["timeout", "2"]
+        command = cmd[5:]
+        if "/etc/os-release" in command:
+            return subprocess.CompletedProcess(cmd, self.identity_returncode, self.identity, "")
+        results = self.tcp_results if command[0] == "bash" else self.command_results
         outcome = results.pop(0) if results else "responded"
         if outcome == "timed_out":
             raise subprocess.TimeoutExpired(cmd, 3)
+        if outcome == "ended_in_target":  # GNU timeout's exit code
+            return subprocess.CompletedProcess(cmd, 124, "", "")
         if outcome == "missing_docker":
             raise OSError("docker missing")
         if outcome == "refused":
@@ -196,7 +204,9 @@ def test_472_tcp_refusal_is_actual_response_outcome_no_latency(tmp_path):
     assert events[0].outcome == "connection_refused"
     assert events[0].response_time_ms is None
     assert events[0].test_case_id == "tc-02"
-    assert runner.calls[-1] == ["docker", "exec", TARGET, "bash", "-c", "echo > /dev/tcp/127.0.0.1/22"]
+    assert runner.calls[-1] == [
+        "docker", "exec", TARGET, "timeout", "2", "bash", "-c", "echo > /dev/tcp/127.0.0.1/22"
+    ]
 
 
 @pytest.mark.parametrize("bad", [0, -1, 65536, "22", True, None])
@@ -244,8 +254,72 @@ def test_472_logging_failure_does_not_stop_collection(tmp_path):
 def test_472_invalid_run_id_never_reaches_filesystem(tmp_path):
     with pytest.raises(ValueError):
         EnvironmentEventLog("run-../../another-run", data_dir=tmp_path)
-    with pytest.raises(ValueError):
-        RunEnvironmentCollector("bad-run-id", FakeLifecycle())
+    for bad in ("Run-0001", "../run-0001", "run 0001"):
+        with pytest.raises(ValueError):
+            RunEnvironmentCollector(bad, FakeLifecycle())
+
+
+def test_472_a_run_id_without_the_run_prefix_is_a_run_id(tmp_path):
+    # The database accepts any ID that follows the range ID rule, and /events reads it (5.3.2).
+    log = EnvironmentEventLog("demo-0001", data_dir=tmp_path)
+    assert log.path == tmp_path / "runs" / "demo-0001" / "environment_events.jsonl"
+
+
+def test_472_every_probe_ends_inside_the_target_and_reads_a_bounded_amount(tmp_path):
+    collector, _, runner, _ = make_collector(tmp_path)
+    collector.start()
+    identity_call = next(call for call in runner.calls if "/etc/os-release" in call)
+    assert identity_call[5:] == ["head", "-c", "4096", "/etc/os-release"]
+    assert all(call[3:5] == ["timeout", "2"] for call in runner.calls)
+    # Output that isn't valid text is replaced rather than raised.
+    assert all(kwargs["errors"] == "replace" for kwargs in runner.kwargs)
+
+
+def test_472_a_probe_ended_inside_the_target_is_timed_out_with_no_latency(tmp_path):
+    runner = FakeRunner()
+    runner.command_results = ["ended_in_target"]
+    collector, _, _, log = make_collector(tmp_path, runner=runner)
+    collector.start()
+    response = next(e for e in log.read() if isinstance(e, TargetResponseEvent))
+    assert response.outcome == "timed_out"
+    assert response.response_time_ms is None
+
+
+def test_472_stopped_targets_are_observed_but_not_probed(tmp_path):
+    collector, lifecycle, runner, log = make_collector(tmp_path)
+    second = f"ocmer-{RUN}-linux-target-2"
+    lifecycle.entries.append({"name": second, "status": "exited"})
+    collector.start()
+    assert all(call[2] == TARGET for call in runner.calls)
+    states = {e.target_id: e.observed_state for e in log.read() if isinstance(e, ResourceObservationEvent)}
+    assert states == {TARGET: "running", second: "exited"}
+
+
+def test_472_identity_from_a_failed_read_is_not_recorded(tmp_path):
+    runner = FakeRunner()
+    runner.identity_returncode = 1  # the read failed, whatever it printed
+    collector, _, _, log = make_collector(tmp_path, runner=runner)
+    collector.start()
+    assert not any(isinstance(e, TargetIdentityEvent) for e in log.read())
+
+
+def test_472_recovery_is_timed_from_the_first_failure(tmp_path):
+    runner = FakeRunner()
+    runner.command_results = ["unreachable", "unreachable", "responded"]
+    collector, _, _, log = make_collector(tmp_path, runner=runner)
+    collector.start()
+    collector.capture()
+    collector.stop()
+    failures = [e for e in log.read() if isinstance(e, TargetResponseEvent) and e.outcome == "unreachable"]
+    recovery = next(e for e in log.read() if isinstance(e, RecoveryCheckEvent))
+    assert len(failures) == 2
+    assert recovery.failure_observed_at == failures[0].timestamp
+
+
+def test_472_collector_refuses_another_runs_log(tmp_path):
+    other_log = EnvironmentEventLog("run-20261129-second", data_dir=tmp_path)
+    with pytest.raises(ValueError, match="same run"):
+        RunEnvironmentCollector(RUN, FakeLifecycle(), log=other_log)
 
 
 def test_472_environment_log_is_separate_from_attacker_events(tmp_path):
@@ -296,3 +370,19 @@ def test_472_recovery_is_distinguished_for_each_run(tmp_path):
     })
     assert log_first.path != log_second.path
     assert len(log_first.read()) == len(log_second.read()) == 1
+
+
+def test_472_the_baseline_is_always_the_first_look(tmp_path):
+    collector, lifecycle, _, log = make_collector(tmp_path)
+    collector.start()
+    lifecycle.entries = [{"name": TARGET, "status": "stopped"}]
+    collector.capture()
+    lifecycle.entries = [{"name": TARGET, "status": "running"}]
+    collector.stop()
+    states = [e for e in log.read() if isinstance(e, ResourceObservationEvent)]
+    assert [(e.baseline_state, e.observed_state, e.change_detected) for e in states] == [
+        (None, "running", None),
+        ("running", "stopped", True),
+        ("running", "running", False),  # back as it began, not compared with the look before
+    ]
+    assert states[2].baseline_observed_at == states[0].timestamp

@@ -1,11 +1,22 @@
 """Epic 4.7.2: observe real run-scoped Docker targets while they exist.
 
-The run pipeline starts this collector after provisioning and stops it before
-teardown. It does not independently poll for short-lived run environments.
-Observations are probes and Docker states, never scenario-requested settings.
-A command-response probe shows container responsiveness, NOT SSH/HTTP success.
-For actual service responses, the Testing Center may call probe_tcp() during
-an execution step once 2.6.3 implements that step.
+The run pipeline takes the first look right after the environment is up, before
+the run starts, and the last look after the run finishes, before the teardown, so
+neither is counted in the run's time. It does not independently poll for
+short-lived run environments. Observations are probes and Docker states, never
+scenario-requested settings.
+
+A command-response probe shows container responsiveness, NOT SSH/HTTP success. Its
+response_time_ms is the docker exec round trip, which on Docker Desktop is mostly
+Docker's own overhead. For a service's answer, capture(tcp_ports=...) opens a TCP
+connection from inside the target.
+
+Observations for one test case are 2.6.3's to take: once the pipeline hands this
+collector to the step that executes test cases, that step can call
+capture(test_case_id=..., tcp_ports=...).
+
+Every probe runs under GNU timeout inside the target, so a stuck command ends
+there too, and the host's own time limit is a backstop for Docker not answering.
 """
 
 from __future__ import annotations
@@ -25,14 +36,18 @@ from ocmer.services.environment_events import (
     TargetIdentityEvent,
     TargetResponseEvent,
 )
-from ocmer.services.event_log import event_log_path
-from ocmer.services.run_keys import is_valid_run_key
+from ocmer.services.event_log import event_log_path, is_run_id
 
 logger = logging.getLogger("ocmer.environment")
 
 # Each probe is bounded, including Docker daemon hangs. A failing probe only
 # loses that observation, not the run's evaluation or other records.
 PROBE_TIMEOUT_SECONDS = 3
+# How long a probe's command may run inside the target. GNU timeout ends it there (exit 124,
+# read as timed out), so nothing is left running in the target when the host gives up.
+TARGET_TIMEOUT_SECONDS = 2
+# At most this much of /etc/os-release is read.
+IDENTITY_READ_BYTES = 4096
 
 
 class LifecycleStatus(Protocol):
@@ -63,7 +78,7 @@ class RunEnvironmentCollector:
         timer: Callable[[], float] | None = None,
     ) -> None:
         # Validate before constructing paths or invoking Docker.
-        if not is_valid_run_key(run_id) or len(run_id) <= len("run-"):
+        if not is_run_id(run_id):
             raise ValueError("A valid run ID is required")
         event_log_path(run_id)
         self.run_id = run_id
@@ -131,6 +146,7 @@ class RunEnvironmentCollector:
                 args,
                 capture_output=True,
                 text=True,
+                errors="replace",  # bytes that aren't text can't abort a look at the targets
                 check=False,
                 timeout=PROBE_TIMEOUT_SECONDS,
             )
@@ -141,11 +157,18 @@ class RunEnvironmentCollector:
         except (OSError, subprocess.SubprocessError):
             return None, None, ResponseOutcome.UNREACHABLE
 
+    @staticmethod
+    def _in_target(name: str, *command: str) -> list[str]:
+        """docker exec of command in the target, ended there after TARGET_TIMEOUT_SECONDS."""
+        return ["docker", "exec", name, "timeout", str(TARGET_TIMEOUT_SECONDS), *command]
+
     def _identity(self, name: str, test_case_id: str | None) -> None:
         if name in self._identity_attempted:
             return
         self._identity_attempted.add(name)
-        result, _, failure = self._call(["docker", "exec", name, "cat", "/etc/os-release"])
+        result, _, failure = self._call(
+            self._in_target(name, "head", "-c", str(IDENTITY_READ_BYTES), "/etc/os-release")
+        )
         if failure is not None or result is None or result.returncode != 0:
             return
         fields: dict[str, str] = {}
@@ -216,12 +239,12 @@ class RunEnvironmentCollector:
                 continue
             self._identity(name, test_case_id)
             self._response(
-                name, ["docker", "exec", name, "/bin/true"],
+                name, self._in_target(name, "/bin/true"),
                 f"docker-exec://{name}/bin/true", test_case_id,
             )
             for port in tcp_ports:
                 self._response(
                     name,
-                    ["docker", "exec", name, "bash", "-c", f"echo > /dev/tcp/127.0.0.1/{port}"],
+                    self._in_target(name, "bash", "-c", f"echo > /dev/tcp/127.0.0.1/{port}"),
                     f"tcp://127.0.0.1:{port}", test_case_id,
                 )

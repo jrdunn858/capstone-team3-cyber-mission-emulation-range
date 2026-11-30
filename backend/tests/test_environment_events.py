@@ -153,10 +153,16 @@ def test_471_missing_required_identity_fields_rejected(removed):
         TargetIdentityEvent(**payload)
 
 
-@pytest.mark.parametrize("bad_run_id", ["", "   ", "other-123", "run-"])
+@pytest.mark.parametrize("bad_run_id", ["", "   ", "Run-123", "run 123", "../run-123", "-run-123"])
 def test_471_invalid_run_ids_rejected(bad_run_id):
     with pytest.raises(ValidationError):
         TargetIdentityEvent(**{**BASE, "run_id": bad_run_id}, observed_os_id="ubuntu")
+
+
+def test_471_any_id_the_database_accepts_is_a_run_id():
+    # Run IDs follow the range ID rule (migration 0004), as the attacker event log does (5.3.2).
+    event = TargetIdentityEvent(**{**BASE, "run_id": "demo-0001"}, observed_os_id="ubuntu")
+    assert event.run_id == "demo-0001"
 
 
 def test_471_naive_timestamp_rejected():
@@ -190,3 +196,22 @@ def test_471_multiple_runs_remain_distinguishable():
     )
     assert first.run_id != second.run_id
     assert first.observed_os_version_id != second.observed_os_version_id
+
+
+@pytest.mark.parametrize(
+    ("failure", "recovered", "observed"),
+    [
+        (5, 0, 8),  # recovered before the failure was seen
+        (0, 9, 8),  # recovered after the check that reports it
+    ],
+)
+def test_471_recovery_times_out_of_order_are_rejected(failure, recovered, observed):
+    with pytest.raises(ValidationError, match="observation order"):
+        RecoveryCheckEvent(
+            **{**BASE, "timestamp": T0 + timedelta(seconds=observed)},
+            source="target_probe",
+            resource_id="service:sshd",
+            recovered=True,
+            failure_observed_at=T0 + timedelta(seconds=failure),
+            recovered_at=T0 + timedelta(seconds=recovered),
+        )

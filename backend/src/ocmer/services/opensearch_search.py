@@ -15,13 +15,13 @@ import httpx
 from pydantic import ValidationError
 
 from ocmer.services.attacker_events import AttackerEventInput
+from ocmer.services.event_log import is_run_id
 from ocmer.services.opensearch_telemetry import (
     EvaluationTelemetry,
     OpenSearchTelemetryStore,
 )
 
 TelemetryKind = Literal["evaluation", "attacker"]
-_RUN_ID = re.compile(r"run-[A-Za-z0-9][A-Za-z0-9_-]*\Z")
 _TEST_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}\Z")
 
 
@@ -57,7 +57,7 @@ class OpenSearchTelemetrySearcher:
         if run_id is None and test_case_id is None:
             raise ValueError("Provide --run-id and/or --test-case-id")
         if run_id is not None and (
-            not isinstance(run_id, str) or _RUN_ID.fullmatch(run_id) is None
+            not is_run_id(run_id)
         ):
             raise ValueError("Invalid run ID")
         if test_case_id is not None and (

@@ -260,6 +260,334 @@
         }
       }
     },
+    "/api/runs/{run_id}/environment-events": {
+      "get": {
+        "tags": [
+          "runs"
+        ],
+        "summary": "List environment observations for a run",
+        "description": "Return stored environment observations for a real run (4.7.3).\n\nA run with no observations returns []; unknown runs return 404. Only\nevents whose embedded run_id matches the requested run can be returned.",
+        "operationId": "list_run_environment_events_api_runs__run_id__environment_events_get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "oneOf": [
+                      {
+                        "$ref": "#/components/schemas/TargetIdentityEvent"
+                      },
+                      {
+                        "$ref": "#/components/schemas/TargetResponseEvent"
+                      },
+                      {
+                        "$ref": "#/components/schemas/RecoveryCheckEvent"
+                      },
+                      {
+                        "$ref": "#/components/schemas/ResourceObservationEvent"
+                      }
+                    ],
+                    "discriminator": {
+                      "propertyName": "event_type",
+                      "mapping": {
+                        "target_identity": "#/components/schemas/TargetIdentityEvent",
+                        "target_response": "#/components/schemas/TargetResponseEvent",
+                        "recovery_check": "#/components/schemas/RecoveryCheckEvent",
+                        "resource_observation": "#/components/schemas/ResourceObservationEvent"
+                      }
+                    }
+                  },
+                  "title": "Response List Run Environment Events Api Runs  Run Id  Environment Events Get"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The database can't be reached.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "The database is not reachable."
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No run has this ID.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Run run-unknown not found"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/runs/{run_id}/attack-footprint": {
+      "get": {
+        "tags": [
+          "runs"
+        ],
+        "summary": "Correlate attacker actions with environment observations",
+        "description": "Return conservative, evidence-preserving correlations for an existing run (4.8.2).\n\nOnly same-run events are eligible; unmatched events do not appear as links.\nCorrelations are temporal/contextual candidates, NOT proven attack impact.",
+        "operationId": "get_attack_footprint_api_runs__run_id__attack_footprint_get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CorrelatedAttackFootprint"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The database can't be reached.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "The database is not reachable."
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No run has this ID.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Run run-unknown not found"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/runs/{run_id}/attack-footprint/generate": {
+      "post": {
+        "tags": [
+          "runs"
+        ],
+        "summary": "Generate and store an evidence-labeled attack footprint for a finished run",
+        "description": "Save a snapshot derived from existing source logs (4.8.3).\n\nA finished run with no attacker execution still gets a saved snapshot,\nexplicitly marked incomplete. This endpoint also backfills older runs.",
+        "operationId": "generate_attack_footprint_api_runs__run_id__attack_footprint_generate_post",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoredAttackFootprint"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The database can't be reached.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "The database is not reachable."
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No run has this ID.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Run run-unknown not found"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The run hasn't ended yet.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Run run-20261005-0008 has not finished (status=running)"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/runs/{run_id}/attack-footprint/stored": {
+      "get": {
+        "tags": [
+          "runs"
+        ],
+        "summary": "Read the stored attack-footprint snapshot for a run",
+        "description": "Read an existing snapshot; never calculate a missing one behind the scenes.",
+        "operationId": "read_stored_attack_footprint_api_runs__run_id__attack_footprint_stored_get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoredAttackFootprint"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The database can't be reached.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "The database is not reachable."
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No run has this ID, or the run has no saved footprint yet (a run from before footprints were saved, or a sample run). The detail says which.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "No attack footprint is saved for run run-20261005-0007 yet"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The saved footprint can't be read. Generating it again replaces it.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "The attack footprint saved for run run-20261005-0007 can't be read; generate it again."
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/runs/{run_id}/kill": {
       "post": {
         "tags": [
@@ -1558,6 +1886,22 @@
         "type": "object",
         "title": "ApproveRequest"
       },
+      "AttackerAction": {
+        "type": "string",
+        "enum": [
+          "exploit_attempt",
+          "command_execution",
+          "network_connection",
+          "file_read",
+          "file_write",
+          "credential_access",
+          "privilege_escalation",
+          "persistence_attempt",
+          "data_transfer"
+        ],
+        "title": "AttackerAction",
+        "description": "Supported attacker actions during test execution."
+      },
       "AttackerEvent": {
         "properties": {
           "timestamp": {
@@ -1607,6 +1951,61 @@
         "title": "AttackerEvent",
         "description": "One timestamped attacker action from the run's event log (4.4)."
       },
+      "AttackerEventInput": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "const": "attacker_execution",
+            "title": "Source"
+          },
+          "run_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Run Id"
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Timestamp"
+          },
+          "action": {
+            "$ref": "#/components/schemas/AttackerAction"
+          },
+          "test_case_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Test Case Id"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source",
+          "run_id",
+          "timestamp",
+          "action"
+        ],
+        "title": "AttackerEventInput",
+        "description": "Validate attacker activity before it is recorded."
+      },
       "CleanupStatus": {
         "type": "string",
         "enum": [
@@ -1614,6 +2013,166 @@
           "failed"
         ],
         "title": "CleanupStatus"
+      },
+      "CorrelatedAttackFootprint": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "correlations": {
+            "items": {
+              "$ref": "#/components/schemas/CorrelatedEventPair"
+            },
+            "type": "array",
+            "title": "Correlations"
+          },
+          "affected_resources": {
+            "items": {
+              "$ref": "#/components/schemas/ObservedResourceChange"
+            },
+            "type": "array",
+            "title": "Affected Resources"
+          },
+          "attacker_event_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Attacker Event Count"
+          },
+          "environment_event_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Environment Event Count"
+          },
+          "unmatched_attacker_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Unmatched Attacker Count"
+          },
+          "unmatched_environment_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Unmatched Environment Count"
+          },
+          "correlation_window_seconds": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Correlation Window Seconds"
+          },
+          "attribution": {
+            "type": "string",
+            "const": "unconfirmed",
+            "title": "Attribution",
+            "default": "unconfirmed"
+          },
+          "first_correlated_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Correlated At",
+            "readOnly": true
+          },
+          "last_correlated_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Correlated At",
+            "readOnly": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "attacker_event_count",
+          "environment_event_count",
+          "unmatched_attacker_count",
+          "unmatched_environment_count",
+          "correlation_window_seconds",
+          "first_correlated_at",
+          "last_correlated_at"
+        ],
+        "title": "CorrelatedAttackFootprint",
+        "description": "Only correlated pairs are in `correlations`; other events aren't linked.\n\nOriginal source models are embedded in each pair to preserve provenance,\ntimestamps, observed metrics, and exact event type. Affected resources\nare observed changes linked to these pairs, not proven attack damage."
+      },
+      "CorrelatedEventPair": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "attacker_event": {
+            "$ref": "#/components/schemas/AttackerEventInput"
+          },
+          "environment_event": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TargetIdentityEvent"
+              },
+              {
+                "$ref": "#/components/schemas/TargetResponseEvent"
+              },
+              {
+                "$ref": "#/components/schemas/RecoveryCheckEvent"
+              },
+              {
+                "$ref": "#/components/schemas/ResourceObservationEvent"
+              }
+            ],
+            "title": "Environment Event",
+            "discriminator": {
+              "propertyName": "event_type",
+              "mapping": {
+                "recovery_check": "#/components/schemas/RecoveryCheckEvent",
+                "resource_observation": "#/components/schemas/ResourceObservationEvent",
+                "target_identity": "#/components/schemas/TargetIdentityEvent",
+                "target_response": "#/components/schemas/TargetResponseEvent"
+              }
+            }
+          },
+          "time_delta_ms": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Time Delta Ms"
+          },
+          "match_basis": {
+            "type": "string",
+            "enum": [
+              "matching_test_case_and_time",
+              "unique_preceding_action_and_time"
+            ],
+            "title": "Match Basis"
+          },
+          "attribution": {
+            "type": "string",
+            "const": "unconfirmed",
+            "title": "Attribution",
+            "default": "unconfirmed"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "attacker_event",
+          "environment_event",
+          "time_delta_ms",
+          "match_basis"
+        ],
+        "title": "CorrelatedEventPair",
+        "description": "A temporal/scope association that explicitly does NOT prove causation."
       },
       "ErrorResponse": {
         "properties": {
@@ -1758,6 +2317,99 @@
         ],
         "title": "KillResponse",
         "description": "The run's kill record, once its environment has been torn down."
+      },
+      "ObservedResourceChange": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "test_case_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Test Case Id"
+          },
+          "target_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Id"
+          },
+          "resource_kind": {
+            "type": "string",
+            "enum": [
+              "container",
+              "file",
+              "process",
+              "service",
+              "network"
+            ],
+            "title": "Resource Kind"
+          },
+          "resource_id": {
+            "type": "string",
+            "title": "Resource Id"
+          },
+          "baseline_state": {
+            "type": "string",
+            "title": "Baseline State"
+          },
+          "observed_state": {
+            "type": "string",
+            "title": "Observed State"
+          },
+          "baseline_observed_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Baseline Observed At"
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Observed At"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "target_probe",
+              "docker_inspect",
+              "docker_stats",
+              "janitor_report"
+            ],
+            "title": "Source"
+          },
+          "attribution": {
+            "type": "string",
+            "const": "unconfirmed",
+            "title": "Attribution",
+            "default": "unconfirmed"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "resource_kind",
+          "resource_id",
+          "baseline_state",
+          "observed_state",
+          "baseline_observed_at",
+          "observed_at",
+          "source"
+        ],
+        "title": "ObservedResourceChange",
+        "description": "An observed state change, not proof that an attacker caused it."
       },
       "PlanDecision": {
         "properties": {
@@ -2081,6 +2733,121 @@
         "title": "RangeSummary",
         "description": "One range as shown in the System page's table."
       },
+      "RecoveryCheckEvent": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Run Id"
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Timestamp"
+          },
+          "test_case_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Test Case Id"
+          },
+          "target_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Id"
+          },
+          "event_type": {
+            "type": "string",
+            "const": "recovery_check",
+            "title": "Event Type",
+            "default": "recovery_check"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "target_probe",
+              "janitor_report"
+            ],
+            "title": "Source"
+          },
+          "resource_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Resource Id"
+          },
+          "recovered": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recovered"
+          },
+          "failure_observed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure Observed At"
+          },
+          "recovered_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recovered At"
+          },
+          "recovery_time_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recovery Time Ms",
+            "readOnly": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "timestamp",
+          "source",
+          "resource_id",
+          "recovery_time_ms"
+        ],
+        "title": "RecoveryCheckEvent",
+        "description": "Recovery determined by an observed re-check, not an expected time.\n\nThe duration is calculated from timestamps of a failure and confirmed\nrecovery; a failed or unknown recovery check cannot claim a duration."
+      },
       "RejectRequest": {
         "properties": {
           "decided_by": {
@@ -2104,6 +2871,164 @@
           "reason"
         ],
         "title": "RejectRequest"
+      },
+      "ResourceObservationEvent": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Run Id"
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Timestamp"
+          },
+          "test_case_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Test Case Id"
+          },
+          "target_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Id"
+          },
+          "event_type": {
+            "type": "string",
+            "const": "resource_observation",
+            "title": "Event Type",
+            "default": "resource_observation"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "target_probe",
+              "docker_inspect",
+              "docker_stats",
+              "janitor_report"
+            ],
+            "title": "Source"
+          },
+          "resource_kind": {
+            "type": "string",
+            "enum": [
+              "container",
+              "file",
+              "process",
+              "service",
+              "network"
+            ],
+            "title": "Resource Kind"
+          },
+          "resource_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Resource Id"
+          },
+          "observed_state": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Observed State"
+          },
+          "baseline_state": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Baseline State"
+          },
+          "baseline_observed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Baseline Observed At"
+          },
+          "cpu_percent": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cpu Percent"
+          },
+          "memory_mb": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Memory Mb"
+          },
+          "change_detected": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Change Detected",
+            "readOnly": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "timestamp",
+          "source",
+          "resource_kind",
+          "resource_id",
+          "observed_state",
+          "change_detected"
+        ],
+        "title": "ResourceObservationEvent",
+        "description": "Observed resource state, optionally compared to an *observed* baseline.\n\nBaseline state must come from a prior target/Janitor/Docker inspection,\nnever from the scenario's desired state. Without that observation the\nchange_detected field remains null (unknown), not False."
+      },
+      "ResponseOutcome": {
+        "type": "string",
+        "enum": [
+          "responded",
+          "connection_refused",
+          "timed_out",
+          "unreachable"
+        ],
+        "title": "ResponseOutcome"
       },
       "RunDetail": {
         "properties": {
@@ -2572,6 +3497,256 @@
         "title": "ScenarioSummary",
         "description": "One saved scenario as shown when listing scenarios (2.3.2, and GET /api/scenarios in 5.5.5)."
       },
+      "StoredAttackFootprint": {
+        "properties": {
+          "schema_version": {
+            "type": "integer",
+            "const": 1,
+            "title": "Schema Version",
+            "default": 1
+          },
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "generated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Generated At"
+          },
+          "run_status": {
+            "$ref": "#/components/schemas/RunStatus"
+          },
+          "run_ended_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Ended At"
+          },
+          "cleanup_status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CleanupStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "telemetry_status": {
+            "type": "string",
+            "enum": [
+              "complete",
+              "incomplete"
+            ],
+            "title": "Telemetry Status"
+          },
+          "missing_evidence": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Missing Evidence"
+          },
+          "test_cases": {
+            "items": {
+              "$ref": "#/components/schemas/TestCaseFootprint"
+            },
+            "type": "array",
+            "title": "Test Cases"
+          },
+          "footprint": {
+            "$ref": "#/components/schemas/CorrelatedAttackFootprint"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "generated_at",
+          "run_status",
+          "telemetry_status",
+          "footprint"
+        ],
+        "title": "StoredAttackFootprint",
+        "description": "On-disk snapshot with explicit evidence completeness, never causal proof."
+      },
+      "TargetIdentityEvent": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Run Id"
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Timestamp"
+          },
+          "test_case_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Test Case Id"
+          },
+          "target_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Id"
+          },
+          "event_type": {
+            "type": "string",
+            "const": "target_identity",
+            "title": "Event Type",
+            "default": "target_identity"
+          },
+          "source": {
+            "type": "string",
+            "const": "target_probe",
+            "title": "Source",
+            "default": "target_probe"
+          },
+          "observed_os_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Observed Os Id"
+          },
+          "observed_os_version_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observed Os Version Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "timestamp",
+          "observed_os_id"
+        ],
+        "title": "TargetIdentityEvent",
+        "description": "Identity read from the running target, e.g. /etc/os-release.\n\nObserved OS values must not be copied from scenario.environment_config."
+      },
+      "TargetResponseEvent": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Run Id"
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Timestamp"
+          },
+          "test_case_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Test Case Id"
+          },
+          "target_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Id"
+          },
+          "event_type": {
+            "type": "string",
+            "const": "target_response",
+            "title": "Event Type",
+            "default": "target_response"
+          },
+          "source": {
+            "type": "string",
+            "const": "target_probe",
+            "title": "Source",
+            "default": "target_probe"
+          },
+          "probe": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Probe",
+            "description": "Actual probe target, e.g. tcp://target:22"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/ResponseOutcome"
+          },
+          "response_time_ms": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Response Time Ms"
+          },
+          "http_status_code": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 599.0,
+                "minimum": 100.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Http Status Code"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "timestamp",
+          "probe",
+          "outcome"
+        ],
+        "title": "TargetResponseEvent",
+        "description": "Result of a real probe (TCP/HTTP or command-based service check).\n\nresponse_time_ms means time until an actual response, *not* a timeout\nduration. A timed-out/unreachable/refused probe has no response-time\nmeasurement. An HTTP status code needs an actual response."
+      },
       "TestCase": {
         "properties": {
           "test_case_id": {
@@ -2609,6 +3784,65 @@
         ],
         "title": "TestCase",
         "description": "One action to perform against the target and the outcome expected from it."
+      },
+      "TestCaseFootprint": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "test_case_id": {
+            "type": "string",
+            "title": "Test Case Id"
+          },
+          "test_result": {
+            "$ref": "#/components/schemas/TestCaseOutcome"
+          },
+          "correlations": {
+            "items": {
+              "$ref": "#/components/schemas/CorrelatedEventPair"
+            },
+            "type": "array",
+            "title": "Correlations"
+          },
+          "attacker_event_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Attacker Event Count"
+          },
+          "environment_event_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Environment Event Count"
+          },
+          "evidence_status": {
+            "type": "string",
+            "enum": [
+              "complete",
+              "incomplete"
+            ],
+            "title": "Evidence Status"
+          },
+          "missing_evidence": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Missing Evidence"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "test_case_id",
+          "test_result",
+          "attacker_event_count",
+          "environment_event_count",
+          "evidence_status"
+        ],
+        "title": "TestCaseFootprint",
+        "description": "Only explicitly test-case-scoped pairs may be associated with this case."
       },
       "TestCaseOutcome": {
         "type": "string",

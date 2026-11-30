@@ -29,13 +29,18 @@ logger = logging.getLogger("ocmer.events")
 EVENT_LOG_NAME = "events.jsonl"
 
 
+def is_run_id(run_id: object) -> bool:
+    """Whether run_id can name a run's files: run IDs follow the range ID rule (migration 0004)."""
+    return isinstance(run_id, str) and _RANGE_ID_PATTERN.fullmatch(run_id) is not None
+
+
 def event_log_path(run_id: str) -> Path:
     """Where the run's event log is: ``data/runs/<run_id>/events.jsonl``.
 
     Raises ValueError for an ID that breaks the range ID rule, so an ID like ``../run-0002`` can't
     reach another run's file.
     """
-    if not _RANGE_ID_PATTERN.fullmatch(run_id):
+    if not is_run_id(run_id):
         raise ValueError(f"{run_id!r} is not a valid run ID")
     return Path(settings.data_dir) / "runs" / run_id / EVENT_LOG_NAME
 

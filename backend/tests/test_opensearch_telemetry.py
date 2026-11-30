@@ -155,3 +155,46 @@ def test_461_existing_index_is_accepted():
         assert store.publish_evaluation(EVALUATION) is True
     finally:
         client.close()
+
+
+def test_461_a_400_other_than_an_existing_index_leaves_it_not_ready():
+    store, client = store_with_transport(
+        lambda request: httpx.Response(400, json={"error": {"type": "mapper_parsing_exception"}})
+    )
+    try:
+        assert store.ensure_index() is False
+        assert store.publish_evaluation(EVALUATION) is False
+    finally:
+        client.close()
+
+
+def test_461_documents_can_be_made_searchable_and_deleted():
+    calls = []
+
+    def handle(request):
+        calls.append((request.method, request.url.path))
+        return httpx.Response(404 if request.url.path.endswith("/gone") else 200, json={})
+
+    store, client = store_with_transport(handle)
+    try:
+        assert store.refresh() is True
+        assert store.delete_document("smoke-evaluation-run-a") is True
+        assert store.delete_document("gone") is False
+        with pytest.raises(ValueError):
+            store.delete_document("../other-index")
+    finally:
+        client.close()
+    assert calls == [
+        ("POST", "/ocmer-telemetry-v1/_refresh"),
+        ("DELETE", "/ocmer-telemetry-v1/_doc/smoke-evaluation-run-a"),
+        ("DELETE", "/ocmer-telemetry-v1/_doc/gone"),
+    ]
+
+
+def test_461_a_refresh_or_delete_opensearch_refuses_is_reported():
+    store, client = store_with_transport(lambda request: httpx.Response(503, json={"error": "unavailable"}))
+    try:
+        assert store.refresh() is False
+        assert store.delete_document("smoke-evaluation-run-a") is False
+    finally:
+        client.close()

@@ -365,3 +365,22 @@ def test_service_checks_db_before_reading_events():
     with pytest.raises(Exception) as error:
         get_run_attack_footprint(FakeConn(OTHER), RUN)
     assert "not found" in str(error.value).lower()
+
+
+def test_routine_liveness_check_is_not_paired_with_an_attack():
+    # The review's case: an exploit, then the collector's own /bin/true answering 5 s later.
+    target = f"ocmer-{RUN}-linux-target-1"
+    liveness = {
+        "event_type": "target_response", "source": "target_probe", "run_id": RUN,
+        "timestamp": T0 + timedelta(seconds=5), "test_case_id": None, "target_id": target,
+        "probe": f"docker-exec://{target}/bin/true", "outcome": "responded", "response_time_ms": 390.0,
+    }
+    result = combine([attack(action="exploit_attempt")], [liveness])
+    assert result.correlations == []
+    assert result.unmatched_environment_count == 1
+
+
+def test_a_test_cases_own_answered_probe_is_still_paired():
+    result = combine([attack()], [response(outcome="responded")])
+    assert len(result.correlations) == 1
+    assert result.correlations[0].match_basis == "matching_test_case_and_time"

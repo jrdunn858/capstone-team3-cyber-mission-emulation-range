@@ -208,10 +208,11 @@ export const STEPS: LifecycleStep[] = [
           forNow: 'If the backend stops during a run, the run stays active: Kill run ends it and cleans up.',
         },
         {
-          title: 'Centralized telemetry and environment events',
-          task: '4.6, 4.7',
-          epic: 4,
-          jira: ['SCRUM-150', 'SCRUM-154'],
+          // 4.6 and 4.7 are built (PR 72): each run records what its targets were seen doing
+          // (GET /api/runs/{run_id}/environment-events), and saved runs can be copied to OpenSearch and
+          // searched from the command line. No ticket covers showing them in the dashboard yet.
+          title: "Show a run's environment events in the dashboard",
+          jira: [],
         },
       ],
     },
@@ -235,7 +236,12 @@ export const STEPS: LifecycleStep[] = [
           pr: 67,
           forNow: "A real run's peak CPU and memory show Not recorded. The sample runs show what they'll look like.",
         },
-        { title: 'Attack footprint analysis', task: '4.8', epic: 4, jira: ['SCRUM-158'] },
+        {
+          // 4.8 is built (PR 72): each run saves an attack footprint when it ends
+          // (GET /api/runs/{run_id}/attack-footprint/stored). No ticket covers showing it yet.
+          title: "Show a run's attack footprint on its page",
+          jira: [],
+        },
         { title: 'Sort and filter runs', task: '5.9.1, 5.9.2', epic: 5, jira: ['SCRUM-56', 'SCRUM-57'] },
         { title: 'AI summary and evaluation of results', task: '3.5, 3.6', epic: 3, jira: ['SCRUM-169', 'SCRUM-170'] },
       ],

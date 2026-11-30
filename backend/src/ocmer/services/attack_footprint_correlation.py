@@ -18,6 +18,7 @@ from ocmer.services.attack_footprint import (
     AttackFootprint,
     ObservedResourceChange,
     build_attack_footprint_outline,
+    is_correlation_candidate,
 )
 from ocmer.services.attacker_events import AttackerEventInput
 from ocmer.services.environment_event_repository import get_run_environment_events
@@ -27,8 +28,7 @@ from ocmer.services.environment_events import (
     ResourceObservationEvent,
     TargetResponseEvent,
 )
-from ocmer.services.event_log import read_events
-from ocmer.services.run_keys import is_valid_run_key
+from ocmer.services.event_log import is_run_id, read_events
 
 # Only near-future observations can be associated with an earlier action.
 # This is a configurable screening policy, NOT a claim of cause or effect.
@@ -85,7 +85,7 @@ class CorrelatedAttackFootprint(BaseModel):
     @field_validator("run_id")
     @classmethod
     def valid_run(cls, value: str) -> str:
-        if not is_valid_run_key(value) or len(value) <= len("run-"):
+        if not is_run_id(value):
             raise ValueError("A valid run ID is required")
         return value
 
@@ -109,12 +109,8 @@ class CorrelatedAttackFootprint(BaseModel):
 
 
 def _eligible_environment_event(event: EnvironmentEvent) -> bool:
-    """Use 4.8.1's explicitly supported candidates, never identity or no-change."""
-    return (
-        isinstance(event, TargetResponseEvent)
-        or isinstance(event, RecoveryCheckEvent) and event.recovered is not None
-        or isinstance(event, ResourceObservationEvent) and event.change_detected is True
-    )
+    """Use 4.8.1's candidates: never identity, no-change or routine liveness."""
+    return is_correlation_candidate(event)
 
 
 def _target_in_run(event: EnvironmentEvent, run_id: str) -> bool:

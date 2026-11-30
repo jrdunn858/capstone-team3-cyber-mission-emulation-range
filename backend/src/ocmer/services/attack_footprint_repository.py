@@ -292,7 +292,7 @@ def get_stored_attack_footprint(
     try:
         payload = target.read_text(encoding="utf-8")
     except FileNotFoundError:
-        raise StoredFootprintNotFound(f"No attack footprint saved for run {run_id}") from None
+        raise StoredFootprintNotFound(f"No attack footprint is saved for run {run_id} yet") from None
     try:
         snapshot = StoredAttackFootprint.model_validate_json(payload)
         if snapshot.run_id != run_id:

@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from enum import StrEnum
 from typing import Annotated, Literal, Mapping, Any
 
+from ocmer.services.event_log import is_run_id
 from pydantic import (
     AwareDatetime,
     BaseModel,
@@ -25,7 +26,6 @@ from pydantic import (
     model_validator,
 )
 
-from ocmer.services.run_keys import is_valid_run_key
 
 
 class EnvironmentEventType(StrEnum):
@@ -55,8 +55,8 @@ class EnvironmentEventBase(BaseModel):
     @field_validator("run_id")
     @classmethod
     def valid_run_key(cls, value: str) -> str:
-        if not is_valid_run_key(value) or len(value) <= len("run-"):
-            raise ValueError("A valid run ID starting with 'run-' is required")
+        if not is_run_id(value):
+            raise ValueError("A valid run ID is required (the range ID rule, as in the attacker event log)")
         return value
 
     @field_validator("timestamp")

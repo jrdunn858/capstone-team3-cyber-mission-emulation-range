@@ -302,3 +302,104 @@ def test_463_cli_json_contains_actual_matching_records(capsys, monkeypatch):
     output = json.loads(capsys.readouterr().out)
     assert output["total"] == 2
     assert {d["kind"] for d in output["records"]} == {"evaluation", "attacker"}
+
+
+def answering(body):
+    """A searcher whose OpenSearch answers every search with body."""
+    client = httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(200, json=body)))
+    return OpenSearchTelemetrySearcher(OpenSearchTelemetryStore(client=client)), client
+
+
+ONE_HIT = {"total": {"value": 1, "relation": "eq"}, "hits": [{"_source": deepcopy(DOCS[1])}]}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"timed_out": True, "hits": ONE_HIT},
+        {"_shards": {"total": 2, "successful": 1, "failed": 1}, "hits": ONE_HIT},
+        {"hits": {"total": {"value": 10000, "relation": "gte"}, "hits": ONE_HIT["hits"]}},
+        {"hits": {"total": {"value": 3, "relation": "eq"}, "hits": []}},
+    ],
+    ids=["timed out", "a shard failed", "an inexact total", "matches without documents"],
+)
+def test_463_an_answer_that_cant_be_trusted_is_an_error_not_a_result(body):
+    searcher, client = answering(body)
+    try:
+        with pytest.raises(TelemetrySearchError):
+            searcher.search(run_id="run-demo-0002")
+    finally:
+        client.close()
+
+
+def test_463_rejects_another_test_cases_hit_even_if_opensearch_sends_it():
+    searcher, client = answering(
+        {"hits": {"total": {"value": 1, "relation": "eq"}, "hits": [{"_source": deepcopy(DOCS[0])}]}}
+    )
+    try:
+        with pytest.raises(TelemetrySearchError, match="unrelated"):
+            searcher.search(test_case_id="tc-02")  # DOCS[0] is tc-01's
+    finally:
+        client.close()
+
+
+def fake_index():
+    """An OpenSearch index kept in a dict: documents written by ID, searched by term, deleted."""
+    documents = {}
+
+    def handler(request):
+        path = request.url.path
+        if request.method == "PUT" and path == "/ocmer-telemetry-v1":
+            return httpx.Response(200, json={"acknowledged": True})
+        if "/_doc/" in path:
+            document_id = path.rsplit("/", 1)[1]
+            if request.method == "PUT":
+                documents[document_id] = json.loads(request.content)
+                return httpx.Response(201, json={"result": "created"})
+            return httpx.Response(200 if documents.pop(document_id, None) else 404, json={})
+        if path.endswith("/_refresh"):
+            return httpx.Response(200, json={})
+        filters = json.loads(request.content)["query"]["bool"]["filter"]
+        hits = [d for d in documents.values() if all(d.get(k) == v for f in filters for k, v in f["term"].items())]
+        return httpx.Response(200, json={
+            "hits": {"total": {"value": len(hits), "relation": "eq"}, "hits": [{"_source": d} for d in hits]}
+        })
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    return OpenSearchTelemetryStore(client=client), client, documents
+
+
+def test_461_the_smoke_check_finds_its_samples_and_leaves_nothing_behind(capsys, monkeypatch):
+    from scripts import check_opensearch_telemetry
+
+    store, client, documents = fake_index()
+    monkeypatch.setattr(check_opensearch_telemetry, "OpenSearchTelemetryStore", lambda url: store)
+    try:
+        assert check_opensearch_telemetry.main(["--send-sample"]) == 0
+    finally:
+        client.close()
+    output = capsys.readouterr().out
+    assert "Found again by run ID: 2 of 2" in output
+    assert "Sample documents removed: 2 of 2" in output
+    # Nothing is left for a later search for tc-01 to return.
+    assert documents == {}
+
+
+def test_461_the_smoke_check_fails_when_its_samples_cant_be_found_again(capsys, monkeypatch):
+    from scripts import check_opensearch_telemetry
+
+    store, client, documents = fake_index()
+    real_send = store._send
+
+    def accepted_but_not_kept(document, *, document_id=None):
+        assert real_send(document, document_id=document_id)
+        documents.clear()  # OpenSearch said it was written, but it can't be found
+        return True
+
+    monkeypatch.setattr(store, "_send", accepted_but_not_kept)
+    monkeypatch.setattr(check_opensearch_telemetry, "OpenSearchTelemetryStore", lambda url: store)
+    try:
+        assert check_opensearch_telemetry.main(["--send-sample"]) == 1
+    finally:
+        client.close()
+    assert "Found again by run ID: 0 of 2" in capsys.readouterr().out

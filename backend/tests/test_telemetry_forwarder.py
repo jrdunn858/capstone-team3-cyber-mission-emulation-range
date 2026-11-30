@@ -245,3 +245,60 @@ def test_462_bad_document_id_rejected_before_network():
     finally:
         client.close()
     assert calls == []
+
+
+def test_462_identical_events_are_kept_as_separate_documents():
+    run, events = api_data()
+    fwd, api, index, _, index_calls = make_forwarder(run, [events[0], deepcopy(events[0])])
+    try:
+        result = fwd.forward_run(RUN_ID)
+    finally:
+        close_clients(api, index)
+    attacker_paths = {path for path, doc in indexed_documents(index_calls) if doc["kind"] == "attacker"}
+    assert result.attacker_events_indexed == 2
+    assert len(attacker_paths) == 2
+
+
+def test_462_a_document_opensearch_refuses_makes_the_forward_unsuccessful():
+    run, events = api_data()
+
+    def refuse_documents(request):
+        if "/_doc/" in request.url.path:
+            return httpx.Response(400, json={"error": {"type": "strict_dynamic_mapping_exception"}})
+        return httpx.Response(200)
+
+    fwd, api, index, _, _ = make_forwarder(run, events, on_index=refuse_documents)
+    try:
+        result = fwd.forward_run(RUN_ID)
+    finally:
+        close_clients(api, index)
+    assert result.ingestion_failed == 4
+    assert not result.success
+
+
+def test_462_with_opensearch_down_it_is_asked_once_not_for_every_document():
+    run, events = api_data()
+
+    def offline(request):
+        raise httpx.ConnectError("offline", request=request)
+
+    fwd, api, index, _, index_calls = make_forwarder(run, events, on_index=offline)
+    try:
+        result = fwd.forward_run(RUN_ID)
+    finally:
+        close_clients(api, index)
+    # One attempt, then every document counts as failed instead of waiting for its own timeout.
+    assert len(index_calls) == 1
+    assert (result.evaluations_indexed, result.attacker_events_indexed, result.ingestion_failed) == (0, 0, 4)
+
+
+@pytest.mark.parametrize("bad_id", ["", "../run-0001", "Run-0001", "run 0001"])
+def test_462_an_invalid_run_id_is_refused_before_any_request(bad_id):
+    run, events = api_data()
+    fwd, api, index, api_calls, index_calls = make_forwarder(run, events)
+    try:
+        with pytest.raises(ValueError, match="Invalid run ID"):
+            fwd.forward_run(bad_id)
+    finally:
+        close_clients(api, index)
+    assert api_calls == [] and index_calls == []
