@@ -357,6 +357,46 @@ For the API only, leave out the three `-v` options and the `OCMER_COMPOSE_FILE` 
   docker exec ocmer-backend docker-entrypoint.sh docker ps
   ```
 
+### Telemetry in OpenSearch (optional)
+
+Saved runs' test case results and attacker events can be copied into OpenSearch and searched there
+(Epic 4.6). It's optional: `./run-backend.ps1` doesn't start it, the backend works the same without
+it, and nothing is sent to it on its own.
+
+Start and stop it from the repository root. The first start downloads the image, about 1.2 GB:
+
+```powershell
+docker compose -f compose.telemetry.yaml up -d    # OpenSearch at http://127.0.0.1:9200, ready in about 20 seconds
+docker compose -f compose.telemetry.yaml down     # stop it; add -v to delete its data too
+```
+
+It has no sign-in, so it's published on `127.0.0.1` only. Its data is kept in the
+`opensearch-telemetry_ocmer-telemetry-data` volume.
+
+The scripts run in the backend container, like the commands above. Inside the container
+`127.0.0.1` is the container itself, so `OCMER_OPENSEARCH_URL` tells them where OpenSearch is:
+
+```powershell
+# Check that OpenSearch is ready. --send-sample also writes two sample records, finds them and deletes them.
+docker exec -e OCMER_OPENSEARCH_URL=http://host.docker.internal:9200 ocmer-backend docker-entrypoint.sh python /repo/backend/scripts/check_opensearch_telemetry.py --send-sample
+
+# Copy saved runs into OpenSearch, read through the API. Running it again doesn't duplicate anything.
+docker exec -e OCMER_OPENSEARCH_URL=http://host.docker.internal:9200 ocmer-backend docker-entrypoint.sh python /repo/backend/scripts/forward_run_telemetry.py run-demo-0001 run-demo-0002
+
+# Search by run, by test case, or both. --kind evaluation or attacker narrows it, --json prints whole records.
+docker exec -e OCMER_OPENSEARCH_URL=http://host.docker.internal:9200 ocmer-backend docker-entrypoint.sh python /repo/backend/scripts/search_telemetry.py --run-id run-demo-0002
+docker exec -e OCMER_OPENSEARCH_URL=http://host.docker.internal:9200 ocmer-backend docker-entrypoint.sh python /repo/backend/scripts/search_telemetry.py --test-case-id tc-02 --kind attacker
+```
+
+- Test cases that passed, failed or ended as error are copied as evaluation records, and each
+  attacker event as an attacker record. A run's environment events and attack footprint aren't
+  copied: they stay in its folder (see [docs/api/dashboard-api.md](docs/api/dashboard-api.md)).
+- Until 2.6.3 executes test cases, only the sample runs have results and events to copy.
+- In Git Bash, start each command with `MSYS_NO_PATHCONV=1`, as for the sample runs.
+- Run on this computer instead (from `backend/`, for example
+  `uv run python -m scripts.search_telemetry --run-id run-demo-0002`), the scripts need no URL,
+  since there `127.0.0.1` is this computer.
+
 ### Run locally (without Docker)
 
 Requires [uv](https://docs.astral.sh/uv/), which installs the pinned Python version (3.13) and

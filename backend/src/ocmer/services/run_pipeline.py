@@ -4,16 +4,28 @@ A run begins as a pending record with its test plan (build_test_plan in ocmer.db
 run_pipeline does everything after that, in this order:
 
     provision   create the run's environment under its run ID and start it   provision_environment
+    look        the first look at the targets (Epic 4.7.2)                   RunEnvironmentCollector
     start       the environment is up, so the run becomes running            mark_run_started
     execute     the test cases are executed                                  execute_test_cases
     finish      passed if every test case passed, otherwise failed           overall_result, finish_run
+    look        the last look at the targets, while they still exist
     tear down   remove the environment, check that nothing is left and       tear_down_environment,
                 record the result. This step always runs.                    record_cleanup
+    footprint   save the run's attack footprint (Epic 4.8.3)                 generate_and_store_attack_footprint
 
 From when the environment is up until the run is finished, the run's CPU and memory are measured
 with the Epic 4 resource monitor (RunResourceMonitor, 4.2), and the peaks are saved on the run with
 record_metrics (5.14.2). A sample that can't be taken is skipped, and nothing about measuring can
 stop a run.
+
+Each look records the targets' state, a probe of each running target and, the first time, the OS
+it reports, in the run's environment_events.jsonl (Epic 4.7.2). They come before the run starts
+and after it finishes, so their docker exec calls aren't counted in the run's time. After a kill
+or a failure the last look is made before the teardown, and finds nothing once a kill has removed
+the targets. The footprint pairs the run's attacker events with what the looks observed, and is
+saved in attack_footprint.json. Nothing about looking or the footprint can stop a run, change how
+it ended or keep its environment from being torn down: a look that fails is left out, and so is a
+footprint that can't be saved.
 
 When a step can't be done:
 
@@ -82,6 +94,8 @@ from ocmer.services.range_lifecycle import (
     setup_lifecycle_logging,
 )
 from ocmer.services.resource_monitor import RunResourceMonitor
+from ocmer.services.attack_footprint_repository import generate_and_store_attack_footprint
+from ocmer.services.environment_collection import RunEnvironmentCollector
 
 logger = logging.getLogger("ocmer.lifecycle")
 
@@ -135,12 +149,14 @@ def run_pipeline(
             _end_as_error(conn, run_key, describe_failure("The environment couldn't be created", error))
             # Without the lifecycle nothing can be created, and nothing can be checked either.
             record_cleanup(conn, run_key, "failed", describe_failure("The teardown couldn't be checked", error))
+            _save_attack_footprint_nonfatal(conn, run_key)
             return
 
     logger.info("range_id=%s op=pipeline event=begin scenario=%s", run_key, test_plan.scenario.scenario_id)
     outcome = "provisioning_failed"  # for the log; the run record says how the run ended
     remove = True
     monitor = None
+    environment_collector = None
     try:
         try:
             environment = provision_environment(conn, test_plan, lifecycle, start=True)
@@ -150,6 +166,8 @@ def run_pipeline(
             remove = not isinstance(error, DuplicateRangeError)
             return
         monitor = _start_monitor(run_key, lifecycle, save_each_sample)
+        # The first look at the targets (4.7.2), before the run starts, so it isn't in the run's time.
+        environment_collector = _start_environment_collection(run_key, lifecycle)
         # Each change waits out a kill in progress, and is made again if the kill fails.
         unless_killed(conn, run_key, lambda: mark_run_started(conn, run_key))
         unless_killed(
@@ -172,14 +190,30 @@ def run_pipeline(
         _end_as_error(conn, run_key, describe_failure(what_failed, error))
         raise
     finally:
+        # The last look at the targets (4.7.2): after the run's time, and while they still exist. After
+        # a kill or a failure too; a kill that removed the targets leaves nothing to look at.
+        _stop_environment_collection(environment_collector)
         # A kill or a failure skipped the stop above. Measuring ends before the teardown.
         _stop_monitor(conn, run_key, monitor)
         # Every change above waited out any kill in progress, so the teardown never overlaps one.
         cleanup = tear_down_environment(run_key, lifecycle, remove=remove)
         record_cleanup(conn, run_key, cleanup.status, cleanup.error)
+        _save_attack_footprint_nonfatal(conn, run_key)
         logger.info(
             "range_id=%s op=pipeline event=end outcome=%s cleanup=%s", run_key, outcome, cleanup.status
         )
+
+
+def _save_attack_footprint_nonfatal(conn: psycopg.Connection, run_key: str) -> None:
+    """Save 4.8.3 snapshot after telemetry has stopped and cleanup is recorded.
+
+    Never change run outcome or block teardown when footprint I/O fails.
+    An ended run without attacker events is persisted as telemetry=incomplete.
+    """
+    try:
+        generate_and_store_attack_footprint(conn, run_key)
+    except Exception as error:
+        logger.warning("range_id=%s op=pipeline event=footprint_not_saved error=%s", run_key, error)
 
 
 def execute_test_cases(conn: psycopg.Connection, test_plan: TestPlan, environment: dict[str, Any]) -> None:
@@ -309,6 +343,32 @@ def _with_pending_test_cases(conn: psycopg.Connection, test_plan: TestPlan) -> T
     pending = set(pending_test_case_ids(conn, test_plan.run_key))
     test_cases = [case for case in test_plan.scenario.test_cases if case.test_case_id in pending]
     return dataclasses.replace(test_plan, scenario=test_plan.scenario.model_copy(update={"test_cases": test_cases}))
+
+
+def _start_environment_collection(
+    run_key: str, lifecycle: PipelineLifecycle
+) -> RunEnvironmentCollector | None:
+    """Capture observed target identity, state and responsiveness (Epic 4.7.2).
+
+    Best-effort only: a broken probe or logging failure must not affect a run.
+    """
+    try:
+        collector = RunEnvironmentCollector(run_key, lifecycle)
+        collector.start()
+        return collector
+    except Exception as error:
+        logger.warning("range_id=%s op=environment_collection event=start_failed error=%s", run_key, error)
+        return None
+
+
+def _stop_environment_collection(collector: RunEnvironmentCollector | None) -> None:
+    """Take a final observation before teardown, without interrupting evaluation."""
+    if collector is None:
+        return
+    try:
+        collector.stop()
+    except Exception as error:
+        logger.warning("range_id=%s op=environment_collection event=stop_failed error=%s", collector.run_id, error)
 
 
 def _start_monitor(

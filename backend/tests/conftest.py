@@ -110,17 +110,22 @@ DAEMON_DOWN = "Cannot connect to the Docker daemon"
 # What docker stats reports for a target that only runs sleep, as measured on real Docker.
 IDLE_USAGE = ("0.00%", "412KiB / 15.18GiB")
 
+# Lines of the target image's /etc/os-release (Ubuntu 24.04), which the environment collector reads.
+OS_RELEASE = 'PRETTY_NAME="Ubuntu 24.04.5 LTS"\nNAME="Ubuntu"\nVERSION_ID="24.04"\nID=ubuntu\n'
+
 
 class FakeDocker:
     """Stands in for subprocess.run, answering the lifecycle's Docker commands from a small state.
 
     With it the real DockerComposeRangeLifecycle runs in a test without Docker, through the docker
-    and lifecycle fixtures below. Sean's resource monitor asks it too (docker stats).
+    and lifecycle fixtures below. Sean's resource monitor asks it too (docker stats), and so does his
+    environment collector (docker exec, 4.7.2).
 
     Commands are named like "ps", "network ls" or "compose up". Those in hang time out and those in
     fail exit with an error. A function in after[command] runs as that command is called, to change
     what the following commands do. usage[container] is what docker stats reports for a running
-    container, as (CPU, memory) in Docker's wording; IDLE_USAGE by default.
+    container, as (CPU, memory) in Docker's wording; IDLE_USAGE by default. exec answers a running
+    container, with OS_RELEASE for a read of /etc/os-release, and fails as Docker does otherwise.
 
     It can be called from several threads at once, as by the pipeline and its monitor.
     """
@@ -162,6 +167,11 @@ class FakeDocker:
 
     def _answer(self, command, cmd):
         """The return code, stdout and stderr."""
+        if command == "exec":
+            container = cmd[2]
+            if self.containers.get(container) != "running":
+                return 1, "", f"Error response from daemon: container {container} is not running"
+            return 0, OS_RELEASE if "/etc/os-release" in cmd else "", ""
         if command == "ps":
             output = cmd[cmd.index("--format") + 1]
             if "Label" in output:

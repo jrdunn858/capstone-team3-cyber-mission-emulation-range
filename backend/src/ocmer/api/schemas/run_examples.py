@@ -105,3 +105,11 @@ RUN_NOT_FOUND = {"detail": "Run run-unknown not found"}
 DATABASE_UNAVAILABLE = {"detail": "The database is not reachable."}
 
 RUN_NOT_ACTIVE = {"detail": "Run run-20261005-0007 is failed; only pending or running runs can be killed"}
+
+FOOTPRINT_NOT_SAVED = {"detail": "No attack footprint is saved for run run-20261005-0007 yet"}
+
+FOOTPRINT_UNREADABLE = {
+    "detail": "The attack footprint saved for run run-20261005-0007 can't be read; generate it again."
+}
+
+RUN_NOT_ENDED = {"detail": "Run run-20261005-0008 has not finished (status=running)"}

@@ -24,6 +24,16 @@ from ocmer.api.schemas.runs import (
 from ocmer.db.run_queries import get_run_detail, list_run_summaries, run_exists
 from ocmer.db.runs import InvalidRunTransition, KillClaim, RunNotFound, claim_kill, finish_kill, release_kill
 from ocmer.services.event_log import read_events
+from ocmer.services.environment_event_repository import get_run_environment_events
+from ocmer.services.attack_footprint_correlation import (
+    CorrelatedAttackFootprint,
+    get_run_attack_footprint,
+)
+from ocmer.services.attack_footprint_repository import (
+    StoredAttackFootprint, RunNotFinished, StoredFootprintNotFound, InvalidStoredFootprint,
+    generate_and_store_attack_footprint, get_stored_attack_footprint,
+)
+from ocmer.services.environment_events import EnvironmentEvent
 from ocmer.services.kill_switch import Cleanup, TeardownUnavailable
 
 logger = logging.getLogger("uvicorn.error")
@@ -91,6 +101,107 @@ def list_run_events(run_id: str, conn: Annotated[psycopg.Connection, Depends(get
     if not run_exists(conn, run_id):
         raise _run_not_found(run_id)
     return read_events(run_id)
+
+
+@router.get(
+    "/{run_id}/environment-events",
+    response_model=list[EnvironmentEvent],
+    summary="List environment observations for a run",
+    responses={404: RUN_NOT_FOUND},
+)
+def list_run_environment_events(
+    run_id: str, conn: Annotated[psycopg.Connection, Depends(get_conn)]
+) -> list[EnvironmentEvent]:
+    """Return stored environment observations for a real run (4.7.3).
+
+    A run with no observations returns []; unknown runs return 404. Only
+    events whose embedded run_id matches the requested run can be returned.
+    """
+    try:
+        return get_run_environment_events(conn, run_id)
+    except RunNotFound:
+        raise _run_not_found(run_id) from None
+
+
+@router.get(
+    "/{run_id}/attack-footprint",
+    response_model=CorrelatedAttackFootprint,
+    summary="Correlate attacker actions with environment observations",
+    responses={404: RUN_NOT_FOUND},
+)
+def get_attack_footprint(
+    run_id: str, conn: Annotated[psycopg.Connection, Depends(get_conn)]
+) -> CorrelatedAttackFootprint:
+    """Return conservative, evidence-preserving correlations for an existing run (4.8.2).
+
+    Only same-run events are eligible; unmatched events do not appear as links.
+    Correlations are temporal/contextual candidates, NOT proven attack impact.
+    """
+    try:
+        return get_run_attack_footprint(conn, run_id)
+    except RunNotFound:
+        raise _run_not_found(run_id) from None
+
+
+@router.post(
+    "/{run_id}/attack-footprint/generate",
+    response_model=StoredAttackFootprint,
+    summary="Generate and store an evidence-labeled attack footprint for a finished run",
+    responses={
+        404: RUN_NOT_FOUND,
+        409: _example("The run hasn't ended yet.", run_examples.RUN_NOT_ENDED, ErrorResponse),
+    },
+)
+def generate_attack_footprint(
+    run_id: str, conn: Annotated[psycopg.Connection, Depends(get_conn)]
+) -> StoredAttackFootprint:
+    """Save a snapshot derived from existing source logs (4.8.3).
+
+    A finished run with no attacker execution still gets a saved snapshot,
+    explicitly marked incomplete. This endpoint also backfills older runs.
+    """
+    try:
+        return generate_and_store_attack_footprint(conn, run_id)
+    except (RunNotFound, ValueError) as error:
+        if isinstance(error, RunNotFinished):
+            raise HTTPException(status.HTTP_409_CONFLICT, detail=str(error)) from None
+        if isinstance(error, RunNotFound):
+            raise _run_not_found(run_id) from None
+        raise
+
+
+@router.get(
+    "/{run_id}/attack-footprint/stored",
+    response_model=StoredAttackFootprint,
+    summary="Read the stored attack-footprint snapshot for a run",
+    responses={
+        404: _example(
+            "No run has this ID, or the run has no saved footprint yet (a run from before footprints "
+            "were saved, or a sample run). The detail says which.",
+            run_examples.FOOTPRINT_NOT_SAVED,
+            ErrorResponse,
+        ),
+        409: _example(
+            "The saved footprint can't be read. Generating it again replaces it.",
+            run_examples.FOOTPRINT_UNREADABLE,
+            ErrorResponse,
+        ),
+    },
+)
+def read_stored_attack_footprint(
+    run_id: str, conn: Annotated[psycopg.Connection, Depends(get_conn)]
+) -> StoredAttackFootprint:
+    """Read an existing snapshot; never calculate a missing one behind the scenes."""
+    try:
+        return get_stored_attack_footprint(conn, run_id)
+    except RunNotFound:
+        raise _run_not_found(run_id) from None
+    except StoredFootprintNotFound as error:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(error)) from None
+    except InvalidStoredFootprint as error:
+        logger.warning("%s", error)
+        detail = f"The attack footprint saved for run {run_id} can't be read; generate it again."
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=detail) from None
 
 
 def _tear_down(

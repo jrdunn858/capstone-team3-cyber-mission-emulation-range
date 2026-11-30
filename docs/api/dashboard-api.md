@@ -40,6 +40,10 @@ remains.
 | GET | `/api/runs` | 200 array of `RunSummary`, newest first | 503 | 5.2.1 |
 | GET | `/api/runs/{run_id}` | 200 `RunDetail` | 404, 503 | 5.3.1 |
 | GET | `/api/runs/{run_id}/events` | 200 array of `AttackerEvent`, oldest first | 404, 503 | 5.3.2 |
+| GET | `/api/runs/{run_id}/environment-events` | 200 array of `EnvironmentEvent`, what the run's targets were seen doing, in the order recorded | 404, 503 | 4.7.3 |
+| GET | `/api/runs/{run_id}/attack-footprint` | 200 `CorrelatedAttackFootprint`, worked out from the run's logs on each request | 404, 503 | 4.8.2 |
+| POST | `/api/runs/{run_id}/attack-footprint/generate` | 200 `StoredAttackFootprint`, saved again from the run's logs | 404, 409 if the run hasn't ended, 503 | 4.8.3 |
+| GET | `/api/runs/{run_id}/attack-footprint/stored` | 200 `StoredAttackFootprint`, as the pipeline saved it when the run ended | 404 if there's no run or it has no saved footprint yet (the detail says which), 409 if the saved file can't be read, 503 | 4.8.3 |
 | POST | `/api/runs/{run_id}/kill` | 202 `KillResponse` | 404, 409 if not pending or running, 422, 502, 503 | 5.4.1 |
 | GET | `/api/ranges` | 200 array of `RangeSummary`, the ones that need attention first, then by ID | 502, 503 | 5.11.1 |
 | GET | `/api/ranges/{range_id}` | 200 `RangeDetail` | 404, 502, 503 | 5.11.1 |
@@ -188,10 +192,13 @@ pending run with its test plan (`build_test_plan`, 2.3.3) and does these steps i
 | Step | What happens | Shown in `RunDetail` as |
 |---|---|---|
 | Provision | The lifecycle creates the run's environment under its run ID and starts it (`provision_environment`). | `status` still `pending` |
+| Look | The first look at the targets (Epic 4.7.2): see [A run's environment events and attack footprint](#a-runs-environment-events-and-attack-footprint). | `status` still `pending`; what it saw is in `GET .../environment-events`, not `RunDetail` |
 | Start | `mark_run_started` | `status` `running`, `started_at` |
 | Execute | `execute_test_cases` executes the test cases and records each result. It does nothing until 2.6.3 is built. | `test_cases[]` |
 | Finish | `passed` if the run has at least one test case and every one passed, otherwise `failed` (`overall_result`, the Evaluation Framework's `evaluate_run` rule). | `status`, `ended_at` |
+| Look | The last look at the targets, while they still exist. After a kill or a failure it's made before the teardown, and finds nothing once a kill has removed them. | Not in `RunDetail`: `GET .../environment-events` |
 | Tear down | The lifecycle's `destroy` removes the environment, and its `verify_teardown` report (1.4) is saved with `record_cleanup`. This step always runs, but never while a kill is in progress. | `cleanup_status`, `cleanup_error` |
+| Footprint | The run's attack footprint is saved (Epic 4.8.3), once the cleanup is recorded. | Not in `RunDetail`: `GET .../attack-footprint/stored` |
 
 Until 2.6.3 executes test cases, every run the pipeline finishes is `failed` with its test cases
 `not_run`.
@@ -204,6 +211,12 @@ seconds, so before finishing, the pipeline waits up to 10 seconds for the one in
 a run whose test cases take no time, as every run does until 2.6.3, still gets a measurement.
 Nothing about measuring can stop a run: a sample that can't be taken is skipped, and peaks that
 can't be saved are left out.
+
+**Looking at the targets.** The two looks come before Start and after Finish, so their `docker exec`
+calls aren't counted in the run's time. On Docker Desktop each look takes a second or two, and
+about half a second more for each extra target. Nothing about looking or the footprint can stop a
+run, change how it ended or keep its environment from being torn down: a look that fails is left
+out, and so is a footprint that can't be saved.
 
 **When a step can't be done:**
 
@@ -268,6 +281,41 @@ where it is and how it's read:
 A run with no file yet returns `[]`, and an ID with no run record returns 404 even if a file
 exists. The `ocmer.execution_telemetry_logs` table from migration 0001 isn't used for attacker
 events.
+
+## A run's environment events and attack footprint
+
+The run pipeline writes two more files next to `events.jsonl`, both under `data/runs/<run_id>/`
+(Epic 4.7 and 4.8). Their endpoints read only the run's own files, after checking the run exists,
+as `/events` does, and they accept the same run IDs.
+
+- **`environment_events.jsonl`**, read by `GET /api/runs/{run_id}/environment-events`. Each look
+  at the targets records, for each of the run's containers (`ocmer-<run_id>-linux-target-<n>`):
+  - its state, with the first look's state as the baseline, so `change_detected` is true when a
+    target stopped during the run;
+  - for a running target, the OS it reports from `/etc/os-release`, the first time;
+  - for a running target, a `docker exec /bin/true` probe. Its `response_time_ms` is the
+    `docker exec` round trip, mostly Docker's own overhead, not a service's response time.
+
+  It's JSON Lines too, returned in the order written. An unfinished line, a line that isn't a
+  valid event, or one naming another run is skipped. Every probe runs under `timeout` inside the
+  target, so a stuck one doesn't stay behind.
+- **`attack_footprint.json`**, read by `GET .../attack-footprint/stored` and saved again by
+  `POST .../attack-footprint/generate`. `GET .../attack-footprint` works the same pairs out on each
+  request without saving them.
+  - An observation is paired with an attacker action from the 60 seconds before it: one with the
+    same test case, or, for an observation with no test case, the only action in that window.
+  - Only an observation that could show an effect is paired: a probe that got no answer, a test
+    case's own probe, a confirmed or failed recovery, or a changed state.
+  - A probe that simply answered, with no test case, is the routine look and is never paired.
+  - Every pair has `"attribution": "unconfirmed"`: it's timing, not proof.
+  - `telemetry_status` is `complete` only when:
+    - the run passed or failed;
+    - its cleanup is recorded;
+    - every test case passed or failed, with paired evidence of its own.
+
+    Otherwise it's `incomplete`, and `missing_evidence` says what's missing.
+  - Until 2.6.3 executes test cases and looks at the targets during them, every run's footprint
+    is `incomplete`.
 
 ## Saving scenarios and approving plans
 
