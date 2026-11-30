@@ -84,8 +84,31 @@ EXAMPLE_SCENARIOS = [
                 }
             ],
         },
+        "supported_goals": ["Check the Linux target operating system", "Verify that the target runs Ubuntu 24.04"],
     },
 ]
+
+# POST /api/scenarios/drafts (5.5.2): a goal from an AI template's supported_goals, and the draft it
+# saved. The AI kept its template's ID and name, which a saved scenario already had, so -2 and (2)
+# were added.
+DRAFT_REQUEST = {"goal": "Verify that the target runs Ubuntu 24.04"}
+
+SAVED_DRAFT = {
+    "scenario_id": "scn-linux-basic-os-check-2",
+    "scenario_name": "Linux target operating system check (2)",
+    "approval_status": "pending_approval",
+    "template_id": "linux-basic-os-check",
+    "model": "llama3.2:3b",
+}
+
+# The AI planner's own answers (POST /api/ollama/scenario, Epic 3), which drafting passes on as they are.
+DRAFT_UNSUPPORTED_GOAL = {"detail": "The goal is not supported by the available scenario templates."}
+DRAFT_UNUSABLE = {"detail": "Ollama returned an invalid scenario response structure."}
+DRAFT_AI_UNREACHABLE = {"detail": "Could not reach Ollama. Start the Ollama service and check OCMER_OLLAMA_BASE_URL."}
+DRAFT_TIMEOUT = {
+    "detail": "Ollama took too long to generate a response. Try a shorter prompt or increase "
+    "OCMER_OLLAMA_GENERATION_TIMEOUT_SECONDS."
+}
 
 SCENARIO = {
     "scenario_format_version": "1.0",

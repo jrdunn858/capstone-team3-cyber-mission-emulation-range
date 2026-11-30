@@ -8,6 +8,10 @@
 // Starting from an example fills the form with it, with its ID and name left empty for the
 // operator's own, since a saved scenario may already have them.
 //
+// Draft with AI has the AI planner draft a scenario for one of the goals its templates support
+// (POST /api/scenarios/drafts), which is saved waiting for approval, so it never goes through the
+// form's own save, which approves. What's typed in the form isn't touched by it.
+//
 // The format's rules are checked here as the operator types (utils/scenarioFormat.ts), with three of
 // the backend's own: test case IDs differ, the scenario ID isn't saved already, and no other scenario
 // has the name. A field shows its problems once the operator has been in it and left it, or once they
@@ -23,7 +27,14 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 
-import { ApiError, getScenarioSchema, listExampleScenarios, listScenarios, saveScenario } from '@/api/client'
+import {
+  ApiError,
+  draftScenario,
+  getScenarioSchema,
+  listExampleScenarios,
+  listScenarios,
+  saveScenario,
+} from '@/api/client'
 import type { ExampleScenario, FieldError, ScenarioSchema } from '@/api/types'
 import {
   checkValue,
@@ -89,6 +100,22 @@ export const useScenarioFormStore = defineStore('scenarioForm', () => {
 
   /** Whether the operator has changed the form since it was emptied or filled from an example. */
   const changed = computed(() => draft.value !== null && JSON.stringify(draft.value) !== started.value)
+
+  /** True while Draft with AI waits for the AI planner, which can take a minute or two. */
+  const drafting = ref(false)
+
+  /** Why Draft with AI's last draft wasn't made, or null. */
+  const draftError = ref<string | null>(null)
+
+  /**
+   * The goals Draft with AI offers: each AI template's supported goals, under the template's scenario
+   * name, in the examples' order. Empty until the examples load, and if they couldn't be.
+   */
+  const goalGroups = computed(() =>
+    (examples.value ?? [])
+      .filter((example) => example.source === 'ai_template' && (example.supported_goals ?? []).length > 0)
+      .map((example) => ({ label: example.scenario.scenario_name, goals: [...(example.supported_goals ?? [])] })),
+  )
 
   /** What Save would send, in the format's shape. */
   const sent = computed(() =>
@@ -296,6 +323,41 @@ export const useScenarioFormStore = defineStore('scenarioForm', () => {
     }
   }
 
+  /**
+   * Have the AI planner draft a scenario for a goal (one of goalGroups') and save it waiting for approval
+   * (POST /api/scenarios/drafts). Called by the page's Draft with AI.
+   *
+   * Returns the draft's ID, for the page to open its review page. Returns null when no draft was saved,
+   * with draftError saying why; after a 502, drafting again often works. What's typed in the form stays
+   * as it is either way. Never throws.
+   */
+  async function draftWithAi(goal: string): Promise<string | null> {
+    if (drafting.value || saving.value) return null
+    drafting.value = true
+    draftError.value = null
+    try {
+      const result = await draftScenario(goal)
+      savedIds.value?.add(result.scenario_id)
+      savedNames.value?.set(result.scenario_name, result.scenario_id)
+      return result.scenario_id
+    } catch (caught) {
+      draftError.value = draftFailure(caught)
+      return null
+    } finally {
+      drafting.value = false
+    }
+  }
+
+  /** What to tell the operator when no draft was saved: the backend's message, and what to do about it. */
+  function draftFailure(caught: unknown): string {
+    if (!(caught instanceof ApiError)) return 'No draft was saved: something went wrong drafting it.'
+    if (caught.status === 502) {
+      return `No draft was saved: the AI's answer couldn't be used. Drafting again often works. (${caught.detail})`
+    }
+    if (caught.status === 504) return `No draft was saved: the AI took too long to answer. Try again. (${caught.detail})`
+    return `No draft was saved. ${caught.detail}`
+  }
+
   return {
     schema,
     loading,
@@ -312,6 +374,9 @@ export const useScenarioFormStore = defineStore('scenarioForm', () => {
     examplesError,
     changed,
     startedFrom,
+    drafting,
+    draftError,
+    goalGroups,
     problems,
     backendProblems,
     unplacedProblems,
@@ -324,5 +389,6 @@ export const useScenarioFormStore = defineStore('scenarioForm', () => {
     edited,
     reshaped,
     save,
+    draftWithAi,
   }
 })

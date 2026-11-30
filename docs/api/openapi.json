@@ -1271,7 +1271,11 @@
                           "expected_outcome": "ID is ubuntu and VERSION_ID is 24.04."
                         }
                       ]
-                    }
+                    },
+                    "supported_goals": [
+                      "Check the Linux target operating system",
+                      "Verify that the target runs Ubuntu 24.04"
+                    ]
                   }
                 ]
               }
@@ -1331,6 +1335,104 @@
                       "type": "string_too_short"
                     }
                   ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scenarios/drafts": {
+      "post": {
+        "tags": [
+          "scenarios"
+        ],
+        "summary": "Draft a scenario with AI and save it for review",
+        "description": "Draft a scenario for a goal with the AI planner and save it waiting for approval (5.5.2).\n\nThe New scenario form's Draft with AI box sends one of the goals the AI templates support, which\nGET /api/scenarios/examples lists. The AI planner (POST /api/ollama/scenario, Epic 3) picks a\ntemplate and drafts the scenario, and its errors are answered as they are. The draft is checked with\nthe shared validator, then saved waiting for approval: it can't be run until a person approves it on\nits review page, and the form's own save, which approves, isn't used. It never replaces a saved\nscenario: when its ID or name is taken, -2 or (2) and so on is added. The goal, template and model\ngo to the server log, since the database doesn't keep them yet.",
+        "operationId": "draft_scenario_endpoint_api_scenarios_drafts_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScenarioGenerateRequest"
+              },
+              "examples": {
+                "goal": {
+                  "value": {
+                    "goal": "Verify that the target runs Ubuntu 24.04"
+                  }
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The draft is saved, waiting for a person to approve or reject it on its review page.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedDraft"
+                },
+                "example": {
+                  "scenario_id": "scn-linux-basic-os-check-2",
+                  "scenario_name": "Linux target operating system check (2)",
+                  "approval_status": "pending_approval",
+                  "template_id": "linux-basic-os-check",
+                  "model": "llama3.2:3b"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The goal is missing, blank or over 1,000 characters, or the AI planner has no template for it. Nothing was saved.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "detail": "The goal is not supported by the available scenario templates."
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The AI's answer couldn't be used as a scenario. Nothing was saved. Trying again often works.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "detail": "Ollama returned an invalid scenario response structure."
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Ollama or the database can't be reached. Nothing was saved.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "detail": "Could not reach Ollama. Start the Ollama service and check OCMER_OLLAMA_BASE_URL."
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Ollama took too long to answer. Nothing was saved.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "detail": "Ollama took too long to generate a response. Try a shorter prompt or increase OCMER_OLLAMA_GENERATION_TIMEOUT_SECONDS."
                 }
               }
             }
@@ -2210,6 +2312,27 @@
           "scenario": {
             "$ref": "#/components/schemas/Scenario",
             "description": "The example, in the shape POST /api/scenarios takes. It passes the scenario check."
+          },
+          "supported_goals": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supported Goals",
+            "description": "An AI catalog template's goals: the goals POST /api/scenarios/drafts can draft this template for. Left out for an example file.",
+            "examples": [
+              [
+                "Check the Linux target operating system",
+                "Verify that the target runs Ubuntu 24.04"
+              ]
+            ]
           }
         },
         "type": "object",
@@ -3317,6 +3440,44 @@
         "title": "RunSummary",
         "description": "One run as shown in the runs list."
       },
+      "SavedDraft": {
+        "properties": {
+          "scenario_id": {
+            "type": "string",
+            "title": "Scenario Id",
+            "description": "The draft's ID: the AI's, or with -2, -3... added when a saved scenario already has it."
+          },
+          "scenario_name": {
+            "type": "string",
+            "title": "Scenario Name",
+            "description": "The draft's name: the AI's, or with (2), (3)... added when a saved scenario already has it."
+          },
+          "approval_status": {
+            "$ref": "#/components/schemas/ApprovalStatus",
+            "description": "pending_approval: it can't be run until a person approves it on its review page."
+          },
+          "template_id": {
+            "type": "string",
+            "title": "Template Id",
+            "description": "The AI catalog template the draft was made from."
+          },
+          "model": {
+            "type": "string",
+            "title": "Model",
+            "description": "The Ollama model that drafted it."
+          }
+        },
+        "type": "object",
+        "required": [
+          "scenario_id",
+          "scenario_name",
+          "approval_status",
+          "template_id",
+          "model"
+        ],
+        "title": "SavedDraft",
+        "description": "An AI draft that was just saved, waiting for a person to approve or reject it (5.5.2)."
+      },
       "SavedScenario": {
         "properties": {
           "scenario_id": {
@@ -3436,6 +3597,22 @@
         ],
         "title": "Scenario",
         "description": "A scenario file. A scenario whose test cases share an ID is invalid."
+      },
+      "ScenarioGenerateRequest": {
+        "properties": {
+          "goal": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Goal"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "goal"
+        ],
+        "title": "ScenarioGenerateRequest"
       },
       "ScenarioInvalid": {
         "properties": {

@@ -15,6 +15,11 @@
 // example files and the AI planner's templates), with the ID and name left for the operator's own. If
 // they've typed anything since the form was emptied or filled, it asks before replacing it.
 //
+// Above that, Draft with AI has the AI planner draft a scenario for one of the goals its templates
+// support, offered as a list rather than free text, since other wording often fails. The draft is saved
+// waiting for approval, never through the form's Save, and its review page opens. What's typed in the
+// form stays in the store, so Back finds it as it was.
+//
 // Each test case has a greyed-out Steps and pass check area (StepsPlaceholder) until 2.6.1
 // (SCRUM-251) adds steps to the format. It shows only while the format's test case has just today's
 // three fields, so once 2.6.1 adds some, the form draws them like any other field instead.
@@ -51,8 +56,41 @@ const {
   examplesError,
   changed,
   startedFrom,
+  drafting,
+  draftError,
+  goalGroups,
 } = storeToRefs(store)
 const router = useRouter()
+
+/** The goal chosen for Draft with AI, or null. */
+const goal = ref<string | null>(null)
+
+/** The goals as Draft with AI's list shows them: under each AI template's name. */
+const goalOptions = computed(() =>
+  goalGroups.value.map(({ label, goals }) => ({
+    label,
+    items: goals.map((supported) => ({ label: supported, value: supported })),
+  })),
+)
+
+/** Why Draft with AI has no goals to offer, once the examples have loaded, or null when it has some. */
+const noGoals = computed(() => {
+  if (examples.value === null || goalOptions.value.length > 0) return null
+  return examplesError.value
+    ? "No goals to draft for: the AI planner's templates couldn't be loaded."
+    : "No goals to draft for: none of the AI planner's templates lists one."
+})
+
+/** Draft a scenario for the chosen goal, then open its review page, where it waits for approval. */
+async function draftWithAi() {
+  if (!goal.value) return
+  const scenarioId = await store.draftWithAi(goal.value)
+  // Open the review page unless the operator has gone to another page in the meantime. The New scenario
+  // page stays in the history, so Back returns to the form.
+  if (scenarioId !== null && router.currentRoute.value.name === 'scenario-new') {
+    await router.push({ name: 'scenario-review', params: { scenarioId } })
+  }
+}
 
 /** An example's value in the list: its source and ID, which together are unique. */
 function exampleKey(example: ExampleScenario): string {
@@ -174,8 +212,8 @@ function focusFirstProblem() {
 <template>
   <h1>New scenario</h1>
   <p class="intro">
-    Write down what to test and how to tell it worked. A scenario you write here is saved as approved, so it
-    can be run straight away.
+    Write down what to test and how to tell it worked, or have the AI draft it. A scenario you write here is
+    saved as approved, so it can be run straight away. An AI draft waits for your approval first.
   </p>
 
   <!-- Error: the format couldn't be loaded, so there's nothing to draw the form from. -->
@@ -186,6 +224,48 @@ function focusFirstProblem() {
   </div>
 
   <form v-else novalidate @submit.prevent="save">
+    <!-- Draft with AI: the AI planner drafts a scenario for one of its goals, saved waiting for approval. -->
+    <section class="draft-ai" aria-labelledby="draft-ai-heading">
+      <h2 id="draft-ai-heading"><span class="pi pi-sparkles" aria-hidden="true" /> Draft with AI</h2>
+      <p id="draft-ai-help" class="help">
+        Choose a goal, and the AI planner drafts a scenario for it from one of its templates. The draft is saved
+        waiting for your approval, and opens for you to review. The form below stays as it is.
+      </p>
+      <label for="draft-goal">Goal</label>
+      <div class="draft-ai-row">
+        <Select
+          v-model="goal"
+          input-id="draft-goal"
+          :options="goalOptions"
+          option-group-label="label"
+          option-group-children="items"
+          option-label="label"
+          option-value="value"
+          placeholder="Choose a goal"
+          :loading="examples === null"
+          :disabled="drafting || saving || goalOptions.length === 0"
+          aria-describedby="draft-ai-help"
+          class="draft-goal"
+        />
+        <Button
+          type="button"
+          label="Draft with AI"
+          icon="pi pi-sparkles"
+          :loading="drafting"
+          :disabled="!goal || drafting || saving"
+          @click="draftWithAi"
+        />
+      </div>
+      <!-- Kept in the page, so a screen reader announces the text when drafting starts. -->
+      <small class="help" role="status">{{ drafting ? 'Drafting… this can take a minute or two.' : '' }}</small>
+      <small v-if="noGoals" class="help">{{ noGoals }}</small>
+      <Message v-if="draftError" severity="error" icon="pi pi-exclamation-triangle" class="draft-error">
+        {{ draftError }}
+      </Message>
+    </section>
+
+    <h2 class="write-heading">Write it yourself</h2>
+
     <!-- Start from an example: fills the form with it, asking first if something's been typed. -->
     <div class="start-from">
       <label for="start-from">Start from an example<span class="optional"> (optional)</span></label>
@@ -199,7 +279,7 @@ function focusFirstProblem() {
         option-value="key"
         placeholder="Choose an example"
         :loading="examples === null"
-        :disabled="saving || examples?.length === 0"
+        :disabled="saving || drafting || examples?.length === 0"
         aria-describedby="start-from-help"
         class="start-from-list"
         @update:model-value="pick"
@@ -240,7 +320,13 @@ function focusFirstProblem() {
     </Message>
 
     <div class="save-row">
-      <Button type="submit" label="Save scenario" icon="pi pi-save" :loading="saving" :disabled="fieldsToFix > 0" />
+      <Button
+        type="submit"
+        label="Save scenario"
+        icon="pi pi-save"
+        :loading="saving"
+        :disabled="fieldsToFix > 0 || drafting"
+      />
       <span v-if="fieldsToFix > 0" class="remaining">
         {{ fieldsToFix === 1 ? '1 field' : `${fieldsToFix} fields` }} to fill in or fix before saving.
         <a href="#" @click.prevent="showProblems">Show {{ fieldsToFix === 1 ? 'it' : 'them' }}</a>
@@ -252,6 +338,53 @@ function focusFirstProblem() {
 <style scoped>
 .intro {
   max-width: 42rem;
+}
+
+/* Draft with AI: a framed box above the form, its list and button side by side (one under the other in
+   narrow windows). */
+.draft-ai {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  max-width: 40rem;
+  margin-bottom: 1.5rem;
+  padding: 1rem;
+  border: 1px solid var(--p-content-border-color);
+  border-radius: var(--p-content-border-radius);
+}
+
+.draft-ai h2,
+.write-heading {
+  margin: 0 0 0.25rem;
+  font-size: 1.125rem;
+}
+
+.draft-ai p {
+  margin: 0 0 0.5rem;
+}
+
+.draft-ai label {
+  font-weight: 500;
+}
+
+.draft-ai-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.draft-goal {
+  flex: 1 1 18rem;
+  min-width: 0;
+}
+
+.draft-error {
+  margin-top: 0.5rem;
+  overflow-wrap: anywhere;
+}
+
+.write-heading {
+  margin-bottom: 0.75rem;
 }
 
 /* Start from an example: its label, list, help and any problem, one under another. */

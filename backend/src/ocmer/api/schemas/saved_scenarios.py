@@ -32,6 +32,22 @@ class SavedScenario(BaseModel):
     approval_status: ApprovalStatus = Field(description="approved, since a person wrote the scenario.")
 
 
+class SavedDraft(SavedScenario):
+    """An AI draft that was just saved, waiting for a person to approve or reject it (5.5.2)."""
+
+    scenario_id: str = Field(
+        description="The draft's ID: the AI's, or with -2, -3... added when a saved scenario already has it."
+    )
+    scenario_name: str = Field(
+        description="The draft's name: the AI's, or with (2), (3)... added when a saved scenario already has it."
+    )
+    approval_status: ApprovalStatus = Field(
+        description="pending_approval: it can't be run until a person approves it on its review page."
+    )
+    template_id: str = Field(description="The AI catalog template the draft was made from.")
+    model: str = Field(description="The Ollama model that drafted it.")
+
+
 class ApprovalCounts(BaseModel):
     """How many saved scenarios have each approval status. A status no scenario has counts 0."""
 
@@ -117,4 +133,10 @@ class ExampleScenario(BaseModel):
     )
     scenario: Scenario = Field(
         description="The example, in the shape POST /api/scenarios takes. It passes the scenario check."
+    )
+    supported_goals: list[str] | None = Field(
+        default=None,
+        description="An AI catalog template's goals: the goals POST /api/scenarios/drafts can draft this "
+        "template for. Left out for an example file.",
+        examples=[["Check the Linux target operating system", "Verify that the target runs Ubuntu 24.04"]],
     )

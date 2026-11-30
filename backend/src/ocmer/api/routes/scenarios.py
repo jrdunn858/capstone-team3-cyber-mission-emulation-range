@@ -10,7 +10,9 @@ validator. An invalid scenario gets a 422 that lists each problem and its field
 form (5.5.2) is drawn from the format the validator checks against, which
 GET /api/scenarios/schema serves with the allowed target templates listed, and
 GET /api/scenarios/examples lists the example scenarios the form can start
-from. Saved scenarios can be listed,
+from, with the goals the AI templates support. POST /api/scenarios/drafts has
+the AI planner (Epic 3) draft a scenario for one of those goals and saves it
+waiting for approval, for the form's Draft with AI box. Saved scenarios can be listed,
 read and, until they're run, deleted (5.5.5). An approved one can be run (5.5.4):
 its run is created here and carried out in the background by the run pipeline
 (ocmer.services.run_pipeline). The System page counts saved scenarios by approval
@@ -25,9 +27,12 @@ from typing import Annotated, Any
 
 import psycopg
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response, status
+from fastapi.concurrency import run_in_threadpool
 
 from ocmer.api.deps import get_conn, get_start_pipeline
+from ocmer.api.routes.ollama import generate_scenario
 from ocmer.api.schemas import run_examples, scenario_examples
+from ocmer.api.schemas.ai_scenarios import ScenarioGenerateRequest
 from ocmer.api.schemas.common import ErrorResponse, example_response
 from ocmer.api.schemas.runs import RunSummary
 from ocmer.api.schemas.saved_scenarios import (
@@ -37,6 +42,7 @@ from ocmer.api.schemas.saved_scenarios import (
     ExampleScenario,
     PlanDecision,
     RejectRequest,
+    SavedDraft,
     SavedScenario,
     SavedScenarioDetail,
     ScenarioInvalid,
@@ -64,11 +70,13 @@ from ocmer.db.scenarios import (
     save_scenario,
 )
 from ocmer.services.example_scenarios import list_example_scenarios
+from ocmer.services.scenario_rejection import log_scenario_rejection
 from ocmer.services.scenario_validation import (
     EPIC1_TEMPLATE_CATALOG,
     ScenarioValidationError,
     ValidationIssue,
     load_scenario_schema,
+    validate_candidate_scenario,
     validate_scenario,
 )
 
@@ -99,6 +107,14 @@ SCENARIO_BODY = {
 # under one could never be opened, so saving refuses them. The dashboard's router ignores case, so
 # they're compared in lower case.
 RESERVED_SCENARIO_IDS = frozenset({"new", "schema", "approval-counts", "examples"})
+
+# The longest scenario_id and scenario_name the format allows (data/scenario.schema.json), so a draft's
+# -2 or (2) still fits.
+SCENARIO_ID_MAX_LENGTH = 93
+SCENARIO_NAME_MAX_LENGTH = 150
+
+# How many free ID and name pairs saving a draft tries, when another save takes the first ones meanwhile.
+DRAFT_SAVE_TRIES = 5
 
 
 def _invalid(path: str, message: str, error_type: str) -> ScenarioValidationError:
@@ -313,6 +329,140 @@ def save_scenario_endpoint(
     logger.info("Scenario %s saved", scenario.scenario_id)
     return SavedScenario(
         scenario_id=scenario.scenario_id, scenario_name=scenario.scenario_name, approval_status="approved"
+    )
+
+
+def _first_free(value: str, taken: Callable[[str], bool], suffix: Callable[[int], str], max_length: int) -> str:
+    """value if it isn't taken, or else value with the first free suffix, shortened so it fits max_length."""
+    if not taken(value):
+        return value
+    number = 2
+    while True:
+        ending = suffix(number)
+        candidate = value[: max_length - len(ending)] + ending
+        if not taken(candidate):
+            return candidate
+        number += 1
+
+
+def _save_draft(conn: psycopg.Connection, draft: Scenario) -> Scenario:
+    """Save an AI draft waiting for approval, under an ID and a name no saved scenario has (5.5.2).
+
+    The AI often keeps its template's ID and name, which an earlier draft, or the template saved from
+    the examples, may already have. A draft never replaces a saved scenario (save_scenario's
+    update_existing stays False), so it gets the first free ID with -2, -3... added and a name with
+    (2), (3)... added instead. If another save takes them first, the next free ones are tried.
+    """
+    for _ in range(DRAFT_SAVE_TRIES):
+        saved = list_saved_scenarios(conn)
+        ids = {summary.scenario_id for summary in saved}
+        names = {summary.scenario_name for summary in saved}
+        free = draft.model_copy(
+            update={
+                "scenario_id": _first_free(
+                    draft.scenario_id,
+                    lambda value: value in ids or value.lower() in RESERVED_SCENARIO_IDS,
+                    lambda number: f"-{number}",
+                    SCENARIO_ID_MAX_LENGTH,
+                ),
+                "scenario_name": _first_free(
+                    draft.scenario_name, names.__contains__, lambda number: f" ({number})", SCENARIO_NAME_MAX_LENGTH
+                ),
+            }
+        )
+        try:
+            save_scenario(conn, free, approval_status=ApprovalStatus.PENDING_APPROVAL.value)
+        except ScenarioAlreadyExists:
+            continue
+        return free
+    raise HTTPException(
+        status.HTTP_409_CONFLICT,
+        detail="Other scenarios kept taking the draft's ID and name, so it wasn't saved. Try again.",
+    )
+
+
+@router.post(
+    "/drafts",
+    response_model=SavedDraft,
+    status_code=status.HTTP_201_CREATED,
+    summary="Draft a scenario with AI and save it for review",
+    responses={
+        201: example_response(
+            "The draft is saved, waiting for a person to approve or reject it on its review page.",
+            scenario_examples.SAVED_DRAFT,
+        ),
+        422: example_response(
+            "The goal is missing, blank or over 1,000 characters, or the AI planner has no template for it. "
+            "Nothing was saved.",
+            scenario_examples.DRAFT_UNSUPPORTED_GOAL,
+            ErrorResponse,
+        ),
+        502: example_response(
+            "The AI's answer couldn't be used as a scenario. Nothing was saved. Trying again often works.",
+            scenario_examples.DRAFT_UNUSABLE,
+            ErrorResponse,
+        ),
+        503: example_response(
+            "Ollama or the database can't be reached. Nothing was saved.",
+            scenario_examples.DRAFT_AI_UNREACHABLE,
+            ErrorResponse,
+        ),
+        504: example_response(
+            "Ollama took too long to answer. Nothing was saved.", scenario_examples.DRAFT_TIMEOUT, ErrorResponse
+        ),
+    },
+)
+async def draft_scenario_endpoint(
+    request: Annotated[
+        ScenarioGenerateRequest, Body(openapi_examples={"goal": {"value": scenario_examples.DRAFT_REQUEST}})
+    ],
+    conn: Annotated[psycopg.Connection, Depends(get_conn)],
+) -> SavedDraft:
+    """Draft a scenario for a goal with the AI planner and save it waiting for approval (5.5.2).
+
+    The New scenario form's Draft with AI box sends one of the goals the AI templates support, which
+    GET /api/scenarios/examples lists. The AI planner (POST /api/ollama/scenario, Epic 3) picks a
+    template and drafts the scenario, and its errors are answered as they are. The draft is checked with
+    the shared validator, then saved waiting for approval: it can't be run until a person approves it on
+    its review page, and the form's own save, which approves, isn't used. It never replaces a saved
+    scenario: when its ID or name is taken, -2 or (2) and so on is added. The goal, template and model
+    go to the server log, since the database doesn't keep them yet.
+    """
+    drafted = await generate_scenario(request)
+    try:
+        draft = validate_candidate_scenario(drafted.candidate)
+    except ScenarioValidationError as error:
+        candidate_id = drafted.candidate.get("scenario_id")
+        log_scenario_rejection(
+            source="POST /api/scenarios/drafts",
+            scenario_id=candidate_id if isinstance(candidate_id, str) else None,
+            template_id=drafted.template_id,
+            reason=str(error),
+            errors=error.errors,
+        )
+        raise HTTPException(
+            status.HTTP_502_BAD_GATEWAY, detail=f"The AI's draft isn't a valid scenario, so nothing was saved. {error}"
+        ) from None
+    try:
+        saved = await run_in_threadpool(_save_draft, conn, draft)
+    except UnknownTargetTemplate as error:
+        raise HTTPException(
+            status.HTTP_502_BAD_GATEWAY,
+            detail=f"The AI's draft uses a target template this server doesn't have, so nothing was saved. {error}",
+        ) from None
+    logger.info(
+        "AI draft %s saved waiting for approval (goal %r, template %s, model %s)",
+        saved.scenario_id,
+        request.goal,
+        drafted.template_id,
+        drafted.model,
+    )
+    return SavedDraft(
+        scenario_id=saved.scenario_id,
+        scenario_name=saved.scenario_name,
+        approval_status=ApprovalStatus.PENDING_APPROVAL,
+        template_id=drafted.template_id,
+        model=drafted.model,
     )
 
 

@@ -23,6 +23,7 @@
 //   GET  /api/scenarios/schema        -> the repo's own data/scenario.schema.json, with TARGET_TEMPLATES listed (see servedSchema)
 //   GET  /api/scenarios/examples      -> the repo's own example files and AI templates (see mockExamples)
 //   POST /api/scenarios               -> checked and added to the fixtures (see mockSave)
+//   POST /api/scenarios/drafts        -> the AI template for the goal, added to the fixtures waiting for approval (see mockDraft)
 //   POST /api/scenarios/{scenario_id}/runs -> built from the scenario's fixture (see mockStartRun)
 //   POST /api/scenarios/{scenario_id}/approve and /reject -> recorded on the scenario's fixture (see mockDecide)
 //   GET  /api/ollama/status           -> ollama/status.json
@@ -30,8 +31,8 @@
 // The only state the mock keeps is kills, started runs, decisions and saved scenarios: a successful
 // kill marks the run killed and removes its range in memory (see markKilled), Run on a scenario adds
 // a pending run in memory (see addRun), Approve or Reject records the decision in memory (see
-// recordDecision), and Save on the New scenario page adds the scenario in memory (see addScenario),
-// so all four can be demonstrated. Reloading the page restores the fixture files' data. To change
+// recordDecision), and Save or Draft with AI on the New scenario page adds the scenario in memory (see
+// addScenario), so all four can be demonstrated. Reloading the page restores the fixture files' data. To change
 // the sample data, edit the fixture files and follow the rules in src/mocks/fixtures/README.md.
 
 // The scenario format: the same file the backend serves and checks scenarios against, so mock mode
@@ -54,6 +55,7 @@ import type {
   RangeSummary,
   RunDetail,
   RunSummary,
+  SavedDraft,
   SavedScenario,
   SavedScenarioDetail,
   Scenario,
@@ -156,6 +158,31 @@ const TARGET_TEMPLATES = ['linux-basic']
 const RESERVED_SCENARIO_IDS = new Set(['new', 'schema', 'approval-counts', 'examples'])
 
 /**
+ * How much longer Draft with AI takes than other requests in mock mode, so its "Drafting" state shows.
+ * The real AI planner takes from a few seconds to a minute or two.
+ */
+const DRAFT_DELAY_MS = 1200
+
+/** The AI planner's message for a goal none of its templates supports (UnsupportedGoalError, Epic 3). */
+const UNSUPPORTED_GOAL = 'The goal is not supported by the available scenario templates.'
+
+/**
+ * The longest scenario_id and scenario_name the format allows, so a draft's -2 or (2) still fits
+ * (SCENARIO_ID_MAX_LENGTH and SCENARIO_NAME_MAX_LENGTH in backend/src/ocmer/api/routes/scenarios.py).
+ */
+const SCENARIO_ID_MAX_LENGTH = 93
+const SCENARIO_NAME_MAX_LENGTH = 150
+
+/** An AI catalog template, as data/ai/approved-templates.json has it. */
+interface AiTemplate {
+  template_id: string
+  supported_goals?: string[]
+  scenario: unknown
+}
+
+const AI_TEMPLATES = aiCatalogFile.templates as AiTemplate[]
+
+/**
  * The scenario format as GET /api/scenarios/schema answers it: the file, with TARGET_TEMPLATES as
  * target_template's allowed values, and the only one as its default, as the backend lists them
  * (_with_target_templates in backend/src/ocmer/api/routes/scenarios.py). A new copy each time.
@@ -183,10 +210,11 @@ function mockExamples(): ExampleScenario[] {
       source: 'example_file' as const,
       scenario,
     }))
-  const templates = (aiCatalogFile.templates as { template_id: string; scenario: unknown }[]).map((template) => ({
+  const templates = AI_TEMPLATES.map((template) => ({
     example_id: template.template_id,
     source: 'ai_template' as const,
     scenario: template.scenario,
+    supported_goals: template.supported_goals ?? [],
   }))
   return structuredClone(
     [...files, ...templates].filter((example) => savingTakes(example.scenario)),
@@ -250,6 +278,9 @@ export async function mockRequest(method: string, path: string, body?: unknown):
   }
   if (method === 'POST' && pathname === '/api/scenarios') {
     return mockSave(body)
+  }
+  if (method === 'POST' && pathname === '/api/scenarios/drafts') {
+    return mockDraft(body)
   }
 
   // Map the API path to its fixture file: drop the "/api/" prefix and add ".json", so
@@ -438,11 +469,11 @@ function scenarioInvalid(problems: FieldError[]): ApiError {
 }
 
 /**
- * Add a saved scenario to the fixtures, in memory, as the backend saves one: approved, with nobody's
- * decision, last in the Scenarios list (which is oldest first), with no runs, and counted on the
- * System page. Reloading the page undoes this.
+ * Add a saved scenario to the fixtures, in memory, as the backend saves one: approved (or, for an AI
+ * draft, waiting for approval), with nobody's decision, last in the Scenarios list (which is oldest
+ * first), with no runs, and counted on the System page. Reloading the page undoes this.
  */
-function addScenario(scenario: Scenario): SavedScenario {
+function addScenario(scenario: Scenario, approval_status: 'approved' | 'pending_approval' = 'approved'): SavedScenario {
   const { scenario_id, scenario_name, target_template } = scenario
   const saved: SavedScenarioDetail = {
     // As the backend reads it back: an optional field that wasn't sent is null.
@@ -451,18 +482,82 @@ function addScenario(scenario: Scenario): SavedScenario {
       description: scenario.description ?? null,
       vulnerability: { ...scenario.vulnerability, id: scenario.vulnerability.id ?? null },
     },
-    approval: { scenario_id, approval_status: 'approved', decided_by: null, decided_at: null, reason: null },
+    approval: { scenario_id, approval_status, decided_by: null, decided_at: null, reason: null },
   }
   fixtures[`../mocks/fixtures/scenarios/${scenario_id}.json`] = saved
   ;(fixtures['../mocks/fixtures/scenarios.json'] as ScenarioSummary[]).push({
     scenario_id,
     scenario_name,
     target_template,
-    approval_status: 'approved',
+    approval_status,
     run_count: 0,
   })
-  ;(fixtures['../mocks/fixtures/scenarios/approval-counts.json'] as ApprovalCounts).approved += 1
-  return { scenario_id, scenario_name, approval_status: 'approved' }
+  ;(fixtures['../mocks/fixtures/scenarios/approval-counts.json'] as ApprovalCounts)[approval_status] += 1
+  return { scenario_id, scenario_name, approval_status }
+}
+
+/**
+ * Answer a request to draft a scenario with AI (POST /api/scenarios/drafts) as the backend does, with
+ * the AI planner standing in for itself: the catalog template whose supported_goals has the goal is the
+ * draft. Checked in the backend's order:
+ *
+ * 1. 422 when the body isn't {"goal": ...} with 1 to 1,000 characters that aren't all spaces, as the
+ *    backend's request model refuses it before the AI is asked.
+ * 2. 422 with the AI planner's message when no template supports the goal. (The real planner reads the
+ *    goal's meaning, so other wording can work there; mock mode takes only a template's own goals.)
+ * 3. Otherwise the template's scenario is saved in memory waiting for approval (addScenario), under the
+ *    first ID and name no saved scenario has, with -2 or (2) and so on added, as the backend saves a draft.
+ *
+ * Takes DRAFT_DELAY_MS longer than other requests, as drafting does.
+ */
+async function mockDraft(body: unknown): Promise<SavedDraft> {
+  const goal = draftGoal(body)
+  const wanted = goal.trim().toLowerCase()
+  const template = AI_TEMPLATES.find((candidate) =>
+    (candidate.supported_goals ?? []).some((supported) => supported.trim().toLowerCase() === wanted),
+  )
+  await new Promise((resolve) => setTimeout(resolve, DRAFT_DELAY_MS))
+  if (!template || !savingTakes(template.scenario)) throw new ApiError(422, UNSUPPORTED_GOAL)
+
+  const draft = structuredClone(template.scenario) as Scenario
+  const listed = fixtures['../mocks/fixtures/scenarios.json'] as ScenarioSummary[]
+  const ids = new Set(listed.map((entry) => entry.scenario_id))
+  const names = new Set(listed.map((entry) => entry.scenario_name))
+  draft.scenario_id = firstFree(
+    draft.scenario_id,
+    (value) => ids.has(value) || RESERVED_SCENARIO_IDS.has(value.toLowerCase()),
+    (number) => `-${number}`,
+    SCENARIO_ID_MAX_LENGTH,
+  )
+  draft.scenario_name = firstFree(draft.scenario_name, (value) => names.has(value), (number) => ` (${number})`, SCENARIO_NAME_MAX_LENGTH)
+  const saved = addScenario(draft, 'pending_approval')
+  const status = fixtures['../mocks/fixtures/ollama/status.json'] as { model?: string } | undefined
+  return { ...saved, template_id: template.template_id, model: status?.model ?? 'llama3.2:3b' }
+}
+
+/** The goal in a draft request, or the backend's 422 for a body its request model refuses. */
+function draftGoal(body: unknown): string {
+  const fields = typeof body === 'object' && body !== null && !Array.isArray(body) ? (body as Record<string, unknown>) : null
+  if (!fields) throw new ApiError(422, 'Input should be a valid dictionary or object to extract fields from')
+  const extra = Object.keys(fields).filter((name) => name !== 'goal')
+  if (extra.length > 0) throw new ApiError(422, extra.map(() => 'Extra inputs are not permitted').join('; '))
+  const { goal } = fields
+  if (goal === undefined) throw new ApiError(422, 'Field required')
+  if (typeof goal !== 'string') throw new ApiError(422, 'Input should be a valid string')
+  if (goal.length < 1) throw new ApiError(422, 'String should have at least 1 character')
+  if (goal.length > 1000) throw new ApiError(422, 'String should have at most 1000 characters')
+  if (!goal.trim()) throw new ApiError(422, 'Value error, Enter a goal containing more than whitespace.')
+  return goal
+}
+
+/** value if it isn't taken, or else value with the first free ending, shortened so it fits maxLength (as _first_free in the backend). */
+function firstFree(value: string, taken: (value: string) => boolean, ending: (n: number) => string, maxLength: number): string {
+  if (!taken(value)) return value
+  for (let number = 2; ; number += 1) {
+    const end = ending(number)
+    const candidate = value.slice(0, maxLength - end.length) + end
+    if (!taken(candidate)) return candidate
+  }
 }
 
 /** A decision on a scenario, named as its approval_status is once the decision is made. */

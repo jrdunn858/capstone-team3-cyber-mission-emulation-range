@@ -4,7 +4,8 @@ They come from two places already in the repo:
 
 - the documented example files in data/examples/valid/ (Epic 2), in file name order;
 - the scenarios in the AI planner's approved template catalog, data/ai/approved-templates.json
-  (Epic 3), in the catalog's order, read with the catalog's own loader.
+  (Epic 3), in the catalog's order, read with the catalog's own loader. Each comes with the goals
+  the AI planner drafts it for, which the form's Draft with AI list offers.
 
 Each one is checked with the shared validator first, so the form is never offered a scenario that
 saving would refuse. One that can't be read or doesn't pass is left out, and the server log says why.
@@ -66,7 +67,28 @@ def _catalog_scenarios() -> Iterator[ExampleScenario]:
             continue
         scenario = _checked(template.get("scenario"), f"AI template {template_id}")
         if scenario is not None:
-            yield ExampleScenario(example_id=template_id, source="ai_template", scenario=scenario)
+            yield ExampleScenario(
+                example_id=template_id,
+                source="ai_template",
+                scenario=scenario,
+                supported_goals=_goals(template.get("supported_goals"), template_id),
+            )
+
+
+def _goals(goals: Any, template_id: str) -> list[str]:
+    """A template's supported goals, for the New scenario form's Draft with AI list (5.5.2).
+
+    The AI planner drafts a template only for a goal worded like these, so the form offers these
+    rather than free text. One that isn't text is left out, and the server log says so.
+    """
+    if not isinstance(goals, list):
+        logger.warning("AI template %s lists no supported goals, so Draft with AI can't offer it", template_id)
+        return []
+    usable = [goal for goal in goals if isinstance(goal, str) and goal.strip()]
+    if len(usable) < len(goals):
+        left_out = len(goals) - len(usable)
+        logger.warning("AI template %s: %d supported goal(s) that aren't text left out", template_id, left_out)
+    return usable
 
 
 def _checked(data: Any, name: str) -> Scenario | None:

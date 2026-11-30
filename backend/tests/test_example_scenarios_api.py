@@ -72,6 +72,35 @@ def test_an_example_without_a_description_has_none_rather_than_null(client):
     assert "id" not in examples["minimal-baseline"]["scenario"]["vulnerability"]
 
 
+def test_each_ai_template_lists_the_goals_draft_with_ai_offers_and_an_example_file_has_none(client):
+    examples = client.get("/api/scenarios/examples").json()
+
+    assert {example["example_id"]: example.get("supported_goals") for example in examples} == {
+        **{path.stem: None for path in EXAMPLE_FILES},
+        **{template["template_id"]: template["supported_goals"] for template in CATALOG["templates"]},
+    }
+    # Left out rather than null for an example file, as the format's own fields are.
+    assert all("supported_goals" not in example for example in examples if example["source"] == "example_file")
+
+
+def test_a_templates_goals_that_arent_text_are_left_out_and_the_log_says_so(client, data_dir, caplog):
+    path = data_dir / "ai" / "approved-templates.json"
+    catalog = json.loads(path.read_text(encoding="utf-8"))
+    first, second = catalog["templates"]
+    first["supported_goals"] = [first["supported_goals"][0], 7, "   "]
+    del second["supported_goals"]
+    path.write_text(json.dumps(catalog), encoding="utf-8")
+
+    examples = client.get("/api/scenarios/examples").json()
+
+    assert {example["example_id"]: example["supported_goals"] for example in examples if example["source"] == "ai_template"} == {
+        first["template_id"]: [first["supported_goals"][0]],
+        second["template_id"]: [],
+    }
+    assert f"AI template {first['template_id']}: 2 supported goal(s) that aren't text left out" in caplog.text
+    assert f"AI template {second['template_id']} lists no supported goals" in caplog.text
+
+
 def test_an_example_that_saving_would_refuse_is_left_out(client, data_dir):
     path = data_dir / "examples" / "valid" / "minimal-baseline.json"
     scenario = json.loads(path.read_text(encoding="utf-8"))
