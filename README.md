@@ -431,6 +431,10 @@ npm run build     # type-check and build for production into dashboard/dist
 npm test          # run the unit tests once (needs Node.js 22.22+ or 24.15+, for jsdom)
 ```
 
+On GitHub, every pull request that changes `dashboard/` or `data/` runs `npm ci`, `npm test` and
+`npm run build` on Node.js 24 ([.github/workflows/dashboard.yml](.github/workflows/dashboard.yml)).
+The check fails if any of them does.
+
 `npm run dev` runs in **mock mode**: API requests are answered from the sample responses in
 `dashboard/src/mocks/fixtures/`, so no backend is needed, and a "Mock data" tag shows in the
 menu bar. `npm run dev:api` sends API requests to the backend instead, so start the backend

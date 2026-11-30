@@ -1,0 +1,59 @@
+# Dashboard checks (task 5.6.3). For every pull request that could change the dashboard, and every
+# such push to main: install the dashboard's locked dependencies, run its unit tests, then
+# type-check it and build it for production. If any step fails, the check fails on the pull request.
+name: Dashboard
+
+on:
+  pull_request:
+    paths:
+      - "dashboard/**"
+      # The dashboard's tests import the scenario format, the AI catalog and the example scenarios
+      # from data/, so a change there can break them.
+      - "data/**"
+      - ".github/workflows/dashboard.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "dashboard/**"
+      - "data/**"
+      - ".github/workflows/dashboard.yml"
+
+permissions:
+  contents: read
+
+# A newer push to the same pull request makes its older run pointless. Every commit on main is
+# still checked.
+concurrency:
+  group: dashboard-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test-and-build:
+    name: Unit tests and production build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: dashboard
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v5
+
+      # package.json needs Node.js 22.18+ or 24.12+, and the tests' jsdom 22.22+ or 24.15+.
+      # "24" is the newest 24.x release.
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+
+      - name: Install the locked dependencies
+        run: npm ci
+
+      - name: Run the unit tests
+        run: npm test
+
+      - name: Type-check and build for production
+        run: npm run build
