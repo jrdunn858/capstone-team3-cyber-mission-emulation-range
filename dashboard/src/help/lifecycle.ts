@@ -4,8 +4,8 @@
 //
 // Keeping it current:
 // - Describe main as it is. Work in an open pull request is listed with its PR number.
-// - When a PR merges work listed here, delete its row. A row shown under two parts is a constant
-//   (EXECUTE_TEST_CASES), so delete that too. The row's "For now" line goes with it, and the part's
+// - When a PR merges work listed here, delete its row. A row shown under two parts is a constant,
+//   so delete that too. The row's "For now" line goes with it, and the part's
 //   status follows by itself (statusOf). When a step gets its page in the dashboard, give it a link,
 //   and say what the page does in its details.
 // - Rows carry no sprints or Jira statuses, because those change more often than the code: Jira has
@@ -94,17 +94,6 @@ const RUNS: HelpLink = { label: 'Open Runs', to: '/runs' }
 const WAITING_SCENARIOS: HelpLink = { label: 'Open Scenarios', to: '/scenarios?approval_status=pending_approval' }
 const APPROVED_SCENARIOS: HelpLink = { label: 'Open Scenarios', to: '/scenarios?approval_status=approved' }
 
-/** Under Watch and Review: until test cases run, a run has no results or events. */
-const EXECUTE_TEST_CASES: WorkItem = {
-  title: 'Run each test case and record its result and events',
-  task: '2.6.3',
-  epic: 2,
-  jira: ['SCRUM-246'],
-  forNow:
-    "Nothing runs a scenario's test cases yet, so every run ends as failed, with each test case Not run. " +
-    'The run still creates its target, starts it, removes it and checks the cleanup.',
-}
-
 /** The steps, in order. */
 export const STEPS: LifecycleStep[] = [
   {
@@ -175,11 +164,11 @@ export const STEPS: LifecycleStep[] = [
     details: {
       dashboard:
         "An active run's page shows its status, timing and settings, with Kill run. Select Refresh to see it " +
-        "change. Once test cases run, the page also shows each result and the attacker's actions as they're " +
-        'recorded. A run still going after 30 minutes, or left behind when the backend restarts, is stopped ' +
-        'and ends as error, and its page says why.',
+        "change. The run carries out each test case's steps in order, and the page shows each test case's " +
+        'result, what was observed and how long it took, and each command as an attacker action. A test case ' +
+        'with no steps is Not run. A run still going after 30 minutes, or left behind when the backend ' +
+        'restarts, is stopped and ends as error, and its page says why.',
       remaining: [
-        EXECUTE_TEST_CASES,
         {
           title: 'Refresh an active run every 2 seconds',
           task: '5.7.1',
@@ -207,7 +196,6 @@ export const STEPS: LifecycleStep[] = [
         "The Runs list, and each run's page: its test case results, measurements, cleanup check and events, " +
         'why it ended as error, and the kill record.',
       remaining: [
-        EXECUTE_TEST_CASES,
         {
           title: "Record the run's peak CPU and memory",
           task: '5.14.2',
