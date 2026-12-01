@@ -82,11 +82,15 @@ const SHAPING_KEYWORDS = [
 /** What a reference can add to the part it points to: its wording, never its rules. */
 const ANNOTATIONS = ['title', 'description', 'examples', 'default']
 
-/** The two patterns the format uses, in words. Any other pattern is shown as it is. */
+/** The patterns the format uses, in words. Any other pattern is shown as it is. */
 const PATTERN_WORDS: Record<string, string> = {
   '^[A-Za-z0-9][A-Za-z0-9._-]*$':
     'Start with a letter or number, then use only letters, numbers, dots, dashes and underscores (no spaces).',
   '\\S': "Can't be only spaces.",
+  // A tool image (2.6.2): a Docker image name.
+  '^(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*(?::[0-9]+)?/)?[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(?:@sha256:[a-f0-9]{64})?$':
+    'A Docker image name, such as alpine:3.20 or ghcr.io/owner/tool:1.0: lowercase letters and numbers, ' +
+    'with an optional registry, tag and digest, and no spaces.',
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {

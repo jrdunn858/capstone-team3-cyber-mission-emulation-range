@@ -1,8 +1,9 @@
-// Unit tests for how the scenario and review pages word a test case's steps (2.6.1).
+// Unit tests for how the scenario and review pages word a test case's steps (2.6.1), and where each
+// runs (2.6.2).
 import { describe, expect, it } from 'vitest'
 
 import type { ScenarioTestStep } from '@/api/types'
-import { STEP_TIME_LIMIT_DEFAULT, passCheckText, timeLimitText } from '@/utils/scenarioSteps'
+import { STEP_TIME_LIMIT_DEFAULT, passCheckText, placeText, timeLimitText } from '@/utils/scenarioSteps'
 import formatFile from '../../../../data/scenario.schema.json'
 
 const step = (overrides: Partial<ScenarioTestStep> = {}): ScenarioTestStep => ({
@@ -33,5 +34,18 @@ describe('timeLimitText', () => {
   it('uses the default the format says', () => {
     const timeout = formatFile.$defs.test_step.properties.timeout_seconds
     expect(timeout.description).toContain(`${STEP_TIME_LIMIT_DEFAULT} when it's left out`)
+  })
+})
+
+describe('placeText (2.6.2)', () => {
+  it('says where each step runs when the scenario has a tool container', () => {
+    expect(placeText(step({ run_in: 'tool' }), true)).toBe('Runs in the tool container.')
+    expect(placeText(step({ run_in: 'target' }), true)).toBe('Runs in a target, as root.')
+    expect(placeText(step(), true)).toBe('Runs in a target, as root.')
+  })
+
+  it("says nothing when there's no tool container, since every step runs in a target", () => {
+    expect(placeText(step(), false)).toBeUndefined()
+    expect(placeText(step({ run_in: 'target' }), false)).toBeUndefined()
   })
 })

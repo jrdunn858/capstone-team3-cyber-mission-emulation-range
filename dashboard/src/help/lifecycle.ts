@@ -117,8 +117,10 @@ export const STEPS: LifecycleStep[] = [
         "The New scenario page. Draft with AI: choose one of the AI planner's goals, and the draft it makes " +
         'opens for review, waiting for your approval. Or write one yourself: choose the target template from a ' +
         'list, or start from one of the examples and change it, then save it. Each test case can have steps: ' +
-        'the commands that check it, and the exit code and output that count as a pass. A scenario you write is ' +
-        'approved, so it can be run straight away. Every saved scenario is on the Scenarios page.',
+        'the commands that check it, and the exit code and output that count as a pass. A scenario can also ' +
+        'name a tool image, any Docker image, for a tool container next to the targets that steps can run in. ' +
+        'A scenario you write is approved, so it can be run straight away. Every saved scenario is on the ' +
+        'Scenarios page.',
       remaining: [
         {
           title: 'Change or delete a saved scenario from the dashboard',
@@ -149,15 +151,16 @@ export const STEPS: LifecycleStep[] = [
     details: {
       dashboard:
         "Run on an approved scenario's page starts a run on a new, isolated target and opens the run's page. " +
-        "The target is removed when the run ends. A run that can't start ends as error, and its page says why.",
+        'A scenario with a tool image also gets its tool container, on the same private network, which has no ' +
+        "internet. Both are removed when the run ends. A run that can't start ends as error, and its page says why.",
       remaining: [
         {
           title: "Targets with something to test, and the scenario's other settings applied",
           jira: [],
           forNow:
-            'The target is Ubuntu 24.04 with a shell and ping, and nothing listening (no SSH server). Only two ' +
-            'settings change it: profile (baseline or lab) and replicas (how many targets). The others are ' +
-            'recorded on the run but not applied.',
+            'The target is Ubuntu 24.04 with a shell and ping, and nothing listening (no SSH server). Only three ' +
+            'settings change the environment: profile (baseline or lab), replicas (how many targets) and ' +
+            'tool_image (the tool container). The others are recorded on the run but not applied.',
         },
         { title: 'Kata container isolation', task: '1.7', epic: 1, jira: ['SCRUM-64'] },
         { title: 'Other kinds of environment', task: '1.8', epic: 1, jira: ['SCRUM-65'] },

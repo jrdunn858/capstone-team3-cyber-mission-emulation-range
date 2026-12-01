@@ -202,6 +202,56 @@ describe('named settings', () => {
   })
 })
 
+describe('the tool container (2.6.2)', () => {
+  const TOOL_IMAGE = resolve(SERVED, SETTINGS)!.properties!.tool_image as SchemaNode
+  const problemsWith = (environment_config: Record<string, unknown>) =>
+    checkValue(SERVED, scenario({ environment_config })).map(({ path, type, message }) => ({ path, type, message }))
+
+  it('has a tool image setting: text that must be a Docker image name, which is left out when empty', () => {
+    expect(kindOf(SERVED, TOOL_IMAGE)).toBe('text')
+    expect(requires(SERVED, SETTINGS, 'tool_image')).toBe(false)
+
+    const settings: NamedSettings = { named: { profile: null, replicas: null, tool_image: '' }, rows: [] }
+    expect(sentValue(SERVED, SETTINGS, settings, true)).toEqual({})
+    settings.named.tool_image = ' nicolaka/netshoot:v0.13 '
+    expect(sentValue(SERVED, SETTINGS, settings, true)).toEqual({ tool_image: 'nicolaka/netshoot:v0.13' })
+  })
+
+  it('takes any Docker image name, and says in words what one is when it gets something else', () => {
+    for (const image of ['alpine', 'alpine:3.20', 'ghcr.io/owner/tool:1.0', 'localhost:5000/tools/scan', `alpine@sha256:${'a'.repeat(64)}`]) {
+      expect(problemsWith({ tool_image: image }), image).toEqual([])
+    }
+    for (const image of ['Alpine:3.20', 'alpine:', '-h', 'alpine;id', 'alpine 3.20', 'foo//bar']) {
+      expect(problemsWith({ tool_image: image }), image).toEqual([
+        {
+          path: 'environment_config.tool_image',
+          type: 'string_pattern_mismatch',
+          message:
+            'A Docker image name, such as alpine:3.20 or ghcr.io/owner/tool:1.0: lowercase letters and numbers, ' +
+            'with an optional registry, tag and digest, and no spaces.',
+        },
+      ])
+    }
+  })
+
+  it('gives each step an optional choice of where it runs, empty meaning the target', () => {
+    const runIn = resolve(SERVED, STEP)!.properties!.run_in as SchemaNode
+
+    expect(kindOf(SERVED, runIn)).toBe('choice')
+    expect(resolve(SERVED, runIn)!.enum).toEqual(['target', 'tool'])
+    expect((emptyValue(SERVED, STEP) as Record<string, unknown>).run_in).toBeNull()
+    expect(requires(SERVED, STEP, 'run_in')).toBe(false)
+  })
+
+  it("fills a step that doesn't say where it runs as unchosen, so Save sends it back without run_in", () => {
+    const steps = [{ action_type: 'CLI_COMMAND', command: 'true', expected_exit_code: 0 }]
+    const value = scenario({ test_cases: [{ test_case_id: 'tc-01', action: 'a', expected_outcome: 'b', steps }] })
+    const form = toFormValue(SERVED, SERVED, value) as Record<string, unknown>
+
+    expect(sentValue(SERVED, SERVED, form, true)).toEqual(value)
+  })
+})
+
 describe('steps (2.6.1)', () => {
   it('are an optional list, and a new step is a command that has to exit with 0', () => {
     expect(kindOf(SERVED, STEPS)).toBe('list')

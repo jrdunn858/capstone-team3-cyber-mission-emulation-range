@@ -1,8 +1,9 @@
 <script setup lang="ts">
 // A saved scenario's contents (tasks 5.5.6 and 5.5.3): its ID, target template, vulnerability,
-// approval decision, description, environment settings and test cases, each with its steps (2.6.1):
-// the exact commands a run would carry out, which is what a reviewer approves. A scenario's page and
-// its review page both show a scenario this way, so they always agree on what it holds.
+// approval decision, description, environment settings, its tool container (2.6.2) and test cases,
+// each with its steps (2.6.1): the exact commands a run would carry out and where, which is what a
+// reviewer approves. A scenario's page and its review page both show a scenario this way, so they
+// always agree on what it holds.
 //
 // Usage: <ScenarioContents :detail="detail" />, or :show-decision="false" to leave the Decision out,
 // as the review page does while the scenario is still waiting for one.
@@ -10,9 +11,9 @@ import { computed } from 'vue'
 import Column from 'primevue/column'
 import DataTable from 'primevue/datatable'
 
-import type { SavedScenarioDetail } from '@/api/types'
+import type { SavedScenarioDetail, ScenarioTestStep } from '@/api/types'
 import { formatDateTime, formatUtc } from '@/utils/format'
-import { passCheckText, timeLimitText } from '@/utils/scenarioSteps'
+import { passCheckText, placeText, timeLimitText } from '@/utils/scenarioSteps'
 
 const props = withDefaults(
   defineProps<{
@@ -26,6 +27,16 @@ const props = withDefaults(
 
 // The scenario's environment settings as [name, value] pairs, in the order the API sends them.
 const settings = computed(() => Object.entries(props.detail.scenario.environment_config))
+
+// The Docker image a run starts as the tool container (2.6.2), or undefined when the scenario has none.
+const toolImage = computed(() => props.detail.scenario.environment_config.tool_image)
+
+// Under a step's command: where it runs (only said when there's a tool container), when it passes,
+// and its time limit.
+function checkText(step: ScenarioTestStep): string {
+  const place = placeText(step, toolImage.value !== undefined)
+  return [place, passCheckText(step), `${timeLimitText(step)}.`].filter(Boolean).join(' ')
+}
 </script>
 
 <template>
@@ -72,6 +83,14 @@ const settings = computed(() => Object.entries(props.detail.scenario.environment
         <template v-else>None</template>
       </dd>
     </div>
+    <!-- Any image can be named, so the image a run would download and start is spelled out for the reviewer. -->
+    <div v-if="toolImage" class="wide-field">
+      <dt>Tool container</dt>
+      <dd>
+        <code class="image">{{ toolImage }}</code>, started next to the targets on the run's private network,
+        which has no internet, and removed with them. Docker downloads the image if this computer doesn't have it.
+      </dd>
+    </div>
   </dl>
 
   <h2>Test cases</h2>
@@ -79,13 +98,14 @@ const settings = computed(() => Object.entries(props.detail.scenario.environment
     <Column field="test_case_id" header="ID" class="nowrap" />
     <Column field="action" header="Action" />
     <Column field="expected_outcome" header="Expected outcome" />
-    <!-- In order: each command, then when it passes and how long it may take. -->
+    <!-- In order: each command, where it runs when the scenario has a tool container, then when it
+         passes and how long it may take. -->
     <Column header="Steps" class="steps-column">
       <template #body="{ data }">
         <ol v-if="data.steps?.length" class="steps">
           <li v-for="(step, index) in data.steps" :key="index">
             <code class="command">{{ step.command }}</code>
-            <span class="check">{{ passCheckText(step) }} {{ timeLimitText(step) }}.</span>
+            <span class="check">{{ checkText(step) }}</span>
           </li>
         </ol>
         <span v-else class="no-steps">None, so a run records it as not run.</span>
@@ -180,5 +200,10 @@ h2 {
   margin-top: 0.25rem;
   font-size: 0.875rem;
   color: var(--p-text-muted-color);
+}
+
+.image {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  overflow-wrap: anywhere;
 }
 </style>
