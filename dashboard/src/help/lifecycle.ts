@@ -116,10 +116,10 @@ export const STEPS: LifecycleStep[] = [
       dashboard:
         "The New scenario page. Draft with AI: choose one of the AI planner's goals, and the draft it makes " +
         'opens for review, waiting for your approval. Or write one yourself: choose the target template from a ' +
-        'list, or start from one of the examples and change it, then save it. A scenario you write is approved, ' +
-        'so it can be run straight away. Every saved scenario is on the Scenarios page.',
+        'list, or start from one of the examples and change it, then save it. Each test case can have steps: ' +
+        'the commands that check it, and the exit code and output that count as a pass. A scenario you write is ' +
+        'approved, so it can be run straight away. Every saved scenario is on the Scenarios page.',
       remaining: [
-        { title: 'Steps and a pass check in the scenario format', task: '2.6.1', epic: 2, jira: ['SCRUM-251'] },
         {
           title: 'Change or delete a saved scenario from the dashboard',
           jira: [],

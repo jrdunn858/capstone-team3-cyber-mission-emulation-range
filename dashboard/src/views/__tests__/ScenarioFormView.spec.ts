@@ -283,3 +283,41 @@ describe('Start from an example', () => {
     expect(dropdown(wrapper, 'field-target_template').props('modelValue')).toBe('linux-basic')
   })
 })
+
+describe('steps and run settings (2.6.1)', () => {
+  it("draws an example's steps as fields, and its profile in a dropdown of the format's profiles", async () => {
+    const { wrapper } = await page()
+
+    await pick(wrapper, 'example_file:multi-step-audit')
+
+    const command = wrapper.find<HTMLTextAreaElement>('#field-test_cases-0-steps-0-command')
+    expect(command.element.value).toBe(multiStepAudit.test_cases[0]!.steps![0]!.command)
+    expect(wrapper.find<HTMLInputElement>('#field-test_cases-3-steps-0-expected_output').element.value).toBe('profile=lab')
+    expect(dropdown(wrapper, 'field-test_cases-0-steps-0-action_type').props('modelValue')).toBe('CLI_COMMAND')
+    expect(dropdown(wrapper, 'field-environment_config-profile').props('modelValue')).toBe('lab')
+    expect(dropdown(wrapper, 'field-environment_config-profile').props('options')).toEqual(['baseline', 'default', 'lab'])
+    expect(dropdown(wrapper, 'field-environment_config-replicas').props('options')).toEqual(['1', '2', '3', '4', '5'])
+    expect(wrapper.text()).not.toContain('Coming with 2.6.1')
+  })
+
+  it("shows the API's problem with a whole step on that step", async () => {
+    const { wrapper, store } = await page()
+    await pick(wrapper, 'example_file:multi-step-audit')
+    store.draft!.scenario_id = 'scn-audit-copy'
+    store.draft!.scenario_name = 'Audit copy'
+    await flushPromises()
+    const problem = { path: 'test_cases[0].steps[0]', message: 'This step is refused.', type: 'value_error' }
+    api.reply('POST', '/api/scenarios', {
+      status: 422,
+      json: { detail: `Scenario validation failed (1 error(s)): ${problem.path}: ${problem.message}`, errors: [problem] },
+    })
+
+    await button(wrapper, 'Save scenario')!.trigger('click')
+    await settle()
+    await flushPromises()
+
+    const shown = wrapper.find('#field-test_cases-0-steps-0')
+    expect(shown.exists()).toBe(true)
+    expect(shown.text()).toBe('This step is refused.')
+  })
+})

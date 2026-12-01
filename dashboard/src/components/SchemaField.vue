@@ -77,7 +77,6 @@ const group = computed(() => model.value as Record<string, unknown>)
 const shownFields = computed(() =>
   fieldsOf(props.root, props.node).filter(([, child]) => kindOf(props.root, child) !== 'fixed'),
 )
-const after = computed(() => (kind.value === 'group' && part.value ? form.after(props.path, part.value) : null))
 
 // A list: its items, never fewer than the format's minItems.
 const items = computed(() => model.value as unknown[])
@@ -140,8 +139,21 @@ const choices = computed(() => (part.value?.enum ?? []) as (string | number)[])
 </script>
 
 <template>
-  <!-- The whole scenario, or a test case inside its list: its fields, one after another. -->
+  <!-- The whole scenario, or an item of a list such as a test case or a step: its fields, one after another. -->
   <template v-if="kind === 'group' && (path === '' || inList)">
+    <!--
+      Problems with the item as a whole, such as a field the format doesn't have, which no field of its
+      own can show. The first can take focus, so Save can bring the operator to it.
+    -->
+    <p
+      v-for="(message, index) in messages"
+      :id="index === 0 ? id : undefined"
+      :key="index"
+      class="problem"
+      tabindex="-1"
+    >
+      <span class="pi pi-exclamation-circle" aria-hidden="true" /> {{ message }}
+    </p>
     <SchemaField
       v-for="[fieldName, child] in shownFields"
       :key="fieldName"
@@ -152,7 +164,6 @@ const choices = computed(() => (part.value?.enum ?? []) as (string | number)[])
       :name="fieldName"
       :required="requires(root, node, fieldName)"
     />
-    <component :is="after" v-if="after" />
   </template>
 
   <!-- A group of fields, such as the vulnerability. -->
@@ -172,7 +183,6 @@ const choices = computed(() => (part.value?.enum ?? []) as (string | number)[])
       :name="fieldName"
       :required="requires(root, node, fieldName)"
     />
-    <component :is="after" v-if="after" />
   </fieldset>
 
   <!-- A list, such as the test cases: each item under its title, with Remove, then Add. -->

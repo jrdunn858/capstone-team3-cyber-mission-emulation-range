@@ -11,8 +11,8 @@
 // "vulnerability.name", "test_cases[0].action", and "environment_config.profile" for one setting.
 // locate() turns such a path into the field the form shows it under.
 //
-// The form draws the parts of JSON Schema the format uses, plus numbers, a fixed list of choices and
-// yes or no, which 2.6.1's steps are likely to need. A part that needs anything else is
+// The form draws the parts of JSON Schema the format uses, numbers and fixed lists of choices among
+// them (2.6.1's steps and named settings), plus yes or no. A part that needs anything else is
 // "unsupported": the form says it can't fill it in yet, and leaves it out.
 
 import type { FieldError, ScenarioSchema, SchemaNode } from '@/api/types'

@@ -17,7 +17,21 @@
       {
         "test_case_id": "tc-01",
         "action": "Placeholder action 1",
-        "expected_outcome": "Placeholder expected outcome 1"
+        "expected_outcome": "Placeholder expected outcome 1",
+        "steps": [
+          {
+            "action_type": "CLI_COMMAND",
+            "command": "cat /etc/ocmer/config/target.conf",
+            "expected_exit_code": 0,
+            "expected_output": "profile=baseline"
+          },
+          {
+            "action_type": "CLI_COMMAND",
+            "command": "test -e /root/.ssh/id_rsa",
+            "expected_exit_code": 1,
+            "timeout_seconds": 10
+          }
+        ]
       },
       {
         "test_case_id": "tc-02",
