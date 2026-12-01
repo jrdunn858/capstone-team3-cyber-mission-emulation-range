@@ -36,6 +36,7 @@
                     {
                       "action_type": "CLI_COMMAND",
                       "command": "cat /etc/os-release",
+                      "expected_exit_code": 0,
                       "expected_output": "Ubuntu 24.04"
                     }
                   ]

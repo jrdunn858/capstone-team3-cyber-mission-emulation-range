@@ -166,7 +166,7 @@ def test_invalid_model_response(client, mock_ollama, output):
 
 @pytest.mark.parametrize(
     "change",
-    ["action", "config", "required_field", "selected_template"],
+    ["required_field", "bad_id", "unknown_field"],
 )
 def test_invalid_candidate_is_not_returned(
     client, catalog, mock_ollama, change
@@ -174,14 +174,13 @@ def test_invalid_candidate_is_not_returned(
     template = catalog["templates"][0]
     candidate = deepcopy(template["scenario"])
 
-    if change == "action":
-        candidate["test_cases"][0]["action"] = "An unapproved action"
-    elif change == "config":
-        candidate["environment_config"]["ssh_password_auth"] = "yes"
-    elif change == "required_field":
+    # What the model writes itself: the editable fields, and any field it adds.
+    if change == "required_field":
         del candidate["scenario_id"]
-    elif change == "selected_template":
-        candidate = deepcopy(catalog["templates"][1]["scenario"])
+    elif change == "bad_id":
+        candidate["scenario_id"] = "has spaces"
+    elif change == "unknown_field":
+        candidate["template_id"] = template["template_id"]
 
     output = json.dumps(
         {
@@ -199,6 +198,67 @@ def test_invalid_candidate_is_not_returned(
 
     assert response.status_code == 502
     assert "candidate" not in response.json()
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["action", "step_command", "steps_left_out", "config", "version_left_out", "selected_template"],
+)
+def test_fixed_fields_come_from_the_template(
+    client, catalog, mock_ollama, caplog, change
+):
+    """Whatever the model writes for a fixed field, the draft has the template's (2.6.1).
+
+    So a draft can't carry a command or setting the catalog doesn't have, and a model that leaves
+    out the format version or a step still gives a usable draft.
+    """
+    template = catalog["templates"][0]
+    candidate = deepcopy(template["scenario"])
+    candidate["scenario_id"] = "scn-drafted"
+    candidate["scenario_name"] = "Drafted check"
+
+    if change == "action":
+        candidate["test_cases"][0]["action"] = "An unapproved action"
+    elif change == "step_command":
+        candidate["test_cases"][0]["steps"][0]["command"] = "cat /etc/shadow"
+    elif change == "steps_left_out":
+        del candidate["test_cases"][0]["steps"]
+    elif change == "config":
+        candidate["environment_config"]["ssh_password_auth"] = "yes"
+    elif change == "version_left_out":
+        del candidate["scenario_format_version"]
+    elif change == "selected_template":
+        # The model named one template but copied another. Its name and description are kept, as
+        # for any draft, and a person reviews every draft before it can run (5.5.1).
+        candidate = deepcopy(catalog["templates"][1]["scenario"])
+
+    output = json.dumps(
+        {
+            "supported": True,
+            "template_id": template["template_id"],
+            "candidate": candidate,
+        }
+    )
+    mock_ollama(lambda request: generation_response(output))
+
+    with caplog.at_level("INFO", logger="uvicorn.error"):
+        response = client.post(
+            "/api/ollama/scenario",
+            json={"goal": "Check the target operating system"},
+        )
+
+    assert response.status_code == 200
+    drafted = response.json()["candidate"]
+    for field in catalog["generation_policy"]["fixed_fields"]:
+        assert drafted[field] == template["scenario"][field]
+    for field in catalog["generation_policy"]["editable_fields"]:
+        assert drafted.get(field) == candidate.get(field)
+    assert any(
+        record.getMessage().startswith(
+            f"AI candidate for template {template['template_id']}: used the template's "
+        )
+        for record in caplog.records
+    )
 
 
 @pytest.mark.parametrize(
@@ -244,7 +304,7 @@ def test_missing_catalog(client, monkeypatch):
         "malformed_json",
         "missing_field",
         "unknown_template",
-        "changed_action",
+        "bad_id",
         "unsupported_goal",
     ],
 )
@@ -259,8 +319,8 @@ def test_rejection_is_logged(
         del candidate["scenario_name"]
     elif failure == "unknown_template":
         template_id = "unknown-template"
-    elif failure == "changed_action":
-        candidate["test_cases"][0]["action"] = "Unapproved action"
+    elif failure == "bad_id":
+        candidate["scenario_id"] = "has spaces"
 
     if failure == "malformed_json":
         output = "{invalid JSON"
@@ -303,7 +363,7 @@ def test_rejection_is_logged(
     assert rejection["request_id"] == response.headers["X-Request-ID"]
     assert rejection["reason"] == response.json()["detail"]
 
-    if failure in {"missing_field", "changed_action"}:
+    if failure in {"missing_field", "bad_id"}:
         assert rejection["scenario_id"] == candidate["scenario_id"]
         assert rejection["template_id"] == template["template_id"]
         assert rejection["errors"]

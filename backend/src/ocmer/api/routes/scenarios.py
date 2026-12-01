@@ -298,7 +298,18 @@ def validate_scenario_endpoint(
     openapi_extra=SCENARIO_BODY,
 )
 def save_scenario_endpoint(
-    payload: Annotated[Any, Body(openapi_examples={"scenario": {"value": scenario_examples.SCENARIO}})],
+    payload: Annotated[
+        Any,
+        Body(
+            openapi_examples={
+                "scenario": {"value": scenario_examples.SCENARIO},
+                "with_steps": {
+                    "summary": "With steps, a profile and replicas",
+                    "value": scenario_examples.SCENARIO_WITH_STEPS,
+                },
+            }
+        ),
+    ],
     conn: Annotated[psycopg.Connection, Depends(get_conn)],
 ) -> SavedScenario:
     """Save a scenario a person wrote, so it can be run (5.5.1).

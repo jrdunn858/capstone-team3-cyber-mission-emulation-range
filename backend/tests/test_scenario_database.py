@@ -736,7 +736,7 @@ def test_cli_generate_scenario_saves_candidate_and_creates_nothing_when_unavaila
 
 
 def test_scenario_steps_and_pass_checks_round_trip_and_update_in_database(conn, example_data):
-    """AC1 & AC3: test case steps with exit code or output match save and load back identically on PostgreSQL 17 and 18."""
+    """AC1 & AC3: test case steps with an exit code, output text and a time limit save and load back identically."""
     from ocmer.api.schemas.scenarios import (
         STEP_ACTION_TYPE_MAX,
         STEP_COMMAND_MAX,
@@ -750,7 +750,9 @@ def test_scenario_steps_and_pass_checks_round_trip_and_update_in_database(conn, 
         {
             "action_type": "CLI_COMMAND",
             "command": "sshd -T | grep -i '^passwordauthentication'",
+            "expected_exit_code": 0,
             "expected_output": "passwordauthentication no",
+            "timeout_seconds": 10,
         },
         {
             "action_type": "CLI_COMMAND",
@@ -777,7 +779,7 @@ def test_scenario_steps_and_pass_checks_round_trip_and_update_in_database(conn, 
     rows = conn.execute(
         """
         SELECT pc.test_case_key, ts.step_number, ts.action_type, ts.payload_template,
-               ts.expected_status_code, ts.expected_output
+               ts.expected_status_code, ts.expected_output, ts.timeout_seconds
         FROM ocmer.test_plan_cases pc
         JOIN ocmer.test_steps ts ON ts.test_case_id = pc.test_case_id
         WHERE pc.plan_id = %s
@@ -786,9 +788,9 @@ def test_scenario_steps_and_pass_checks_round_trip_and_update_in_database(conn, 
         (plan_id,),
     ).fetchall()
     assert rows == [
-        ("tc-01", 1, "CLI_COMMAND", "sshd -T | grep -i '^passwordauthentication'", None, "passwordauthentication no"),
-        ("tc-01", 2, "CLI_COMMAND", "grep -i '^profile=' /etc/ocmer/config/target.conf", 0, "profile=baseline"),
-        ("tc-01", 3, "CLI_COMMAND", "test -f /etc/ocmer/config/target.conf", 0, None),
+        ("tc-01", 1, "CLI_COMMAND", "sshd -T | grep -i '^passwordauthentication'", 0, "passwordauthentication no", 10),
+        ("tc-01", 2, "CLI_COMMAND", "grep -i '^profile=' /etc/ocmer/config/target.conf", 0, "profile=baseline", None),
+        ("tc-01", 3, "CLI_COMMAND", "test -f /etc/ocmer/config/target.conf", 0, None, None),
     ]
 
     # Updating the scenario in place replaces the old test_steps rows via ON DELETE CASCADE.
@@ -797,6 +799,7 @@ def test_scenario_steps_and_pass_checks_round_trip_and_update_in_database(conn, 
         {
             "action_type": "CLI_COMMAND",
             "command": "cat /etc/ocmer/config/target.conf",
+            "expected_exit_code": 0,
             "expected_output": "purpose=default-emulation-target",
         }
     ]
@@ -822,28 +825,31 @@ def test_scenario_steps_and_pass_checks_round_trip_and_update_in_database(conn, 
         "expected_output": STEP_EXPECTED_OUTPUT_MAX,
     }
 
-    # Verify table constraints on ocmer.test_steps enforce non-empty strings, valid exit codes, and a pass check.
+    # The table's own checks (0007 and 0008): a CLI_COMMAND step has a command and an exit code from 0 to
+    # 255, texts aren't blank, and a time limit is 1 to 600 seconds.
     tc_id = conn.execute("SELECT test_case_id FROM ocmer.test_plan_cases WHERE plan_id = %s LIMIT 1", (plan_id,)).fetchone()[0]
-    rejects(
-        conn,
-        "INSERT INTO ocmer.test_steps (test_case_id, step_number, action_type, payload_template)"
-        " VALUES (%s, 9, 'CLI_COMMAND', 'echo no check')",
-        (tc_id,),
-        errors.CheckViolation,
+    insert_step = (
+        "INSERT INTO ocmer.test_steps"
+        " (test_case_id, step_number, action_type, payload_template, expected_status_code, expected_output, timeout_seconds)"
+        " VALUES (%s, 9, %s, %s, %s, %s, %s)"
     )
-    rejects(
-        conn,
-        "INSERT INTO ocmer.test_steps (test_case_id, step_number, action_type, payload_template, expected_status_code)"
-        " VALUES (%s, 9, 'CLI_COMMAND', 'echo bad code', 256)",
+    for action_type, command, exit_code, output, timeout in [
+        ("CLI_COMMAND", "echo no exit code", None, "no exit code", None),
+        ("CLI_COMMAND", None, 0, None, None),
+        ("CLI_COMMAND", "echo bad code", 256, None, None),
+        ("CLI_COMMAND", "echo bad code", -1, None, None),
+        ("CLI_COMMAND", "echo blank output", 0, "   ", None),
+        ("CLI_COMMAND", "   ", 0, None, None),
+        ("CLI_COMMAND", "sleep 1", 0, None, 0),
+        ("CLI_COMMAND", "sleep 1", 0, None, 601),
+    ]:
+        rejects(conn, insert_step, (tc_id, action_type, command, exit_code, output, timeout), errors.CheckViolation)
+
+    # The exit code range is for commands only: another kind of step can expect an HTTP status like 404.
+    conn.execute(
+        "INSERT INTO ocmer.test_steps (test_case_id, step_number, action_type, target_endpoint, expected_status_code)"
+        " VALUES (%s, 9, 'HTTP_POST', '/login', 404)",
         (tc_id,),
-        errors.CheckViolation,
-    )
-    rejects(
-        conn,
-        "INSERT INTO ocmer.test_steps (test_case_id, step_number, action_type, payload_template, expected_output)"
-        " VALUES (%s, 9, 'CLI_COMMAND', 'echo blank output', '   ')",
-        (tc_id,),
-        errors.CheckViolation,
     )
 
 

@@ -1,3 +1,5 @@
+import logging
+
 import httpx
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel
@@ -20,6 +22,7 @@ from ocmer.services.scenario_generation import (
     build_scenario_prompt,
     load_template_catalog,
     parse_scenario_output,
+    with_template_fixed_fields,
 )
 
 from ocmer.services.scenario_validation import (
@@ -30,6 +33,7 @@ from ocmer.services.scenario_validation import (
 )
 
 router = APIRouter(prefix="/api/ollama", tags=["ollama"])
+logger = logging.getLogger("uvicorn.error")
 
 
 class OllamaStatus(BaseModel):
@@ -193,6 +197,16 @@ async def generate_scenario(
         template_id, candidate = parse_scenario_output(
             generated.response, catalog
         )
+        # The fixed fields, test case steps included, always come from the template (2.6.1).
+        candidate, replaced = with_template_fixed_fields(
+            candidate, template_id, catalog
+        )
+        if replaced:
+            logger.info(
+                "AI candidate for template %s: used the template's %s instead of the model's",
+                template_id,
+                ", ".join(replaced),
+            )
         validate_candidate(candidate, template_id, catalog)
     except UnsupportedGoalError as exc:
         log_scenario_rejection(

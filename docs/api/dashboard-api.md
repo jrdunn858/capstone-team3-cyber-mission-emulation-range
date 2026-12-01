@@ -99,7 +99,9 @@ of the same template can differ here, which is what failure traceability (4.5) a
 `environment_config`, copied onto the run when the run is created, with `profile` and `replicas` set
 to the values used for the run's environment (4.5.1's `record_provisioning_settings`, in the run's
 `environment_settings_snapshot`). Only those two change the target so far. Nothing applies the other
-values yet, so the run page says so.
+values yet, so the run page says so. Since 2.6.1 the scenario format lists the values those two can
+have, `profile` one of `baseline`, `default` or `lab` and `replicas` one of `"1"` to `"5"`, so a
+scenario with any other value is refused when it's saved rather than when it runs.
 *Josh (1.1.6): please confirm target configuration can be expressed as key-value pairs.*
 
 **IDs**: `run_id`, `scenario_id` and `test_case_id` are strings. `test_case_id` is the stable ID
@@ -409,9 +411,9 @@ dashboard's client also shows. A scenario whose `scenario_id` is already saved, 
 **The scenario format and the New scenario form (5.5.2).** `GET /api/scenarios/schema` answers
 `data/scenario.schema.json`: the JSON Schema the shared validator checks every scenario against, read
 from the data folder on each request, as the validator reads it, so the two always agree. The
-dashboard's New scenario form is drawn from it, so a field added to the format (such as 2.6.1's
-steps) shows in the form once it's there. It answers **500** if the file is missing or isn't valid
-JSON. What the form relies on:
+dashboard's New scenario form is drawn from it, so a field added to the format shows in the form
+once it's there, as 2.6.1's steps and named `profile` and `replicas` settings did. It answers
+**500** if the file is missing or isn't valid JSON. What the form relies on:
 
 - The file names no target templates: the validator checks `target_template` against Epic 1's
   template catalog (`EPIC1_TEMPLATE_CATALOG`). So the answer lists that catalog as
@@ -428,12 +430,41 @@ JSON. What the form relies on:
   `vulnerability.id`, so the form leaves an optional field out when it's empty.
 - Each text's `maxLength` is the size of the database column it's saved in, so a scenario that
   passes the check always fits: an ID of at most 93 characters (its configuration is saved as
-  `<scenario_id> config`, in 100), a name of 150, a test case ID of 100, and a vulnerability ID,
-  name and version of 50, 150 and 50. Before these limits, a longer value got a 500.
+  `<scenario_id> config`, in 100), a name of 150, a test case ID of 100, a vulnerability ID,
+  name and version of 50, 150 and 50, and a step's command and output text of 1,000 each. Before
+  these limits, a longer value got a 500.
+- The format has no rule that needs `anyOf`, `oneOf` or the like, which the form can't draw. That's
+  one reason a step always has its exit code, rather than "an exit code, some output text or both".
 - `new`, `schema`, `approval-counts` and `examples` can't be a `scenario_id`, in any mix of capitals:
   they name pages (the dashboard's `/scenarios/new`, and the three GETs above), so a scenario saved
   under one couldn't be opened. Saving one gets **422** at `scenario_id`, with type
   `reserved_scenario_id`.
+
+**Steps and pass checks (2.6.1).** A test case can list `steps`: the commands that check it, run in
+order. Each step (`TestStep`) has:
+
+- `action_type`: `CLI_COMMAND`, the only kind so far: a shell command run inside the target
+  container, with `sh -c`, as root.
+- `command`: the command, up to 1,000 characters. Pipes and `&&` work.
+- `expected_exit_code`: required, 0 to 255. The form starts it at 0, what most commands exit with
+  when they succeed. A step can expect a failure, such as 1 from `test -e` for a file that mustn't
+  exist.
+- `expected_output`: optional text the command's standard output must contain, as written: case
+  matters, and it's not a pattern. Add `2>&1` to the command to include its errors.
+- `timeout_seconds`: optional, 1 to 600; 30 when it's left out.
+
+A step passes when the command exits with `expected_exit_code` and, if `expected_output` is set, its
+output contains it. So output text can't pass a command that failed. A test case passes when all
+its steps pass, and the first step that fails ends it; a step that runs out of time ends its test
+case in error. A test case with no steps isn't run, and its result says so. `TestStep.passes()` and
+`TestStep.time_limit_seconds` in `ocmer.api.schemas.scenarios` are those rules in code, for 2.6.3,
+which runs the steps. Steps are saved in `test_steps` (migrations 0007 and 0008), and a scenario
+reads back with the same steps it was saved with.
+
+The AI planner's templates (`data/ai/approved-templates.json`) have steps too, and they're fixed
+fields: whatever the model writes for a fixed field, the draft gets the template's value
+(`with_template_fixed_fields`), so an AI draft can only have the catalog's commands. A person still
+reviews every draft before it can run (5.5.1).
 
 **Examples to start from (5.5.2).** `GET /api/scenarios/examples` answers the scenarios the New
 scenario form can start from, each as an `ExampleScenario`: `example_id`, `source` and `scenario`.

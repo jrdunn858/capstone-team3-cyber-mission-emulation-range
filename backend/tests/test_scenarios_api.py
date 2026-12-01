@@ -190,7 +190,31 @@ LIMITED_FIELDS = {
         SCHEMA["$defs"]["test_case"]["properties"]["test_case_id"],
         [("test_plan_cases", "test_case_key", 0), ("test_cases", "name", 0)],
     ),
+    "test_cases[0].steps[0].command": (
+        SCHEMA["$defs"]["test_step"]["properties"]["command"],
+        [("test_steps", "payload_template", 0)],
+    ),
+    "test_cases[0].steps[0].expected_output": (
+        SCHEMA["$defs"]["test_step"]["properties"]["expected_output"],
+        [("test_steps", "expected_output", 0)],
+    ),
 }
+
+
+def with_steps(example_data):
+    """The example scenario with steps on its first test case (2.6.1). The second has none."""
+    scenario = copy.deepcopy(example_data)
+    scenario["test_cases"][0]["steps"] = [
+        {
+            "action_type": "CLI_COMMAND",
+            "command": "cat /etc/ocmer/config/target.conf",
+            "expected_exit_code": 0,
+            "expected_output": "profile=lab",
+            "timeout_seconds": 10,
+        },
+        {"action_type": "CLI_COMMAND", "command": "test -e /root/.ssh/id_rsa", "expected_exit_code": 1},
+    ]
+    return scenario
 
 
 def set_field(scenario, path, value):
@@ -217,7 +241,7 @@ def test_each_length_limit_is_what_its_database_columns_hold(conn):
 
 
 def test_a_scenario_with_every_field_at_its_length_limit_is_saved_whole(api_client, conn, example_data):
-    scenario = copy.deepcopy(example_data)
+    scenario = with_steps(example_data)
     for path, (field, _) in LIMITED_FIELDS.items():
         set_field(scenario, path, "a" * field["maxLength"])
 
@@ -229,7 +253,7 @@ def test_a_scenario_with_every_field_at_its_length_limit_is_saved_whole(api_clie
 
 @pytest.mark.parametrize("path", list(LIMITED_FIELDS))
 def test_a_field_over_its_length_limit_is_a_422_at_that_field(api_client, conn, example_data, path):
-    scenario = copy.deepcopy(example_data)
+    scenario = with_steps(example_data)
     set_field(scenario, path, "a" * (LIMITED_FIELDS[path][0]["maxLength"] + 1))
 
     response = api_client.post("/api/scenarios", json=scenario)
@@ -267,10 +291,48 @@ def test_each_field_the_form_shows_reports_its_problem_at_that_fields_path(api_c
 
 
 def test_a_settings_value_that_is_not_text_is_reported_at_its_name(api_client, conn, example_data):
-    response = api_client.post("/api/scenarios", json={**example_data, "environment_config": {"replicas": 2}})
+    response = api_client.post("/api/scenarios", json={**example_data, "environment_config": {"audit_logging": 2}})
 
     assert response.status_code == 422
-    assert [error["path"] for error in response.json()["errors"]] == ["environment_config.replicas"]
+    assert [error["path"] for error in response.json()["errors"]] == ["environment_config.audit_logging"]
+
+
+def test_a_scenario_with_steps_reads_back_with_the_same_steps(api_client, conn, example_data):
+    """2.6.1's AC1 and AC3 through the API: steps come back as they were sent, and no steps stays none."""
+    scenario = with_steps(example_data)
+    scenario["environment_config"] = {"profile": "lab", "replicas": "5", "audit_logging": "enabled"}
+
+    response = api_client.post("/api/scenarios", json=scenario)
+
+    assert response.status_code == 201
+    saved = api_client.get(f"/api/scenarios/{scenario['scenario_id']}").json()["scenario"]
+    assert saved == scenario
+    assert "steps" not in saved["test_cases"][1]
+
+
+@pytest.mark.parametrize(
+    ("change", "path"),
+    [
+        (lambda s: s["test_cases"][0]["steps"][1].pop("expected_exit_code"), "test_cases[0].steps[1].expected_exit_code"),
+        (lambda s: s["test_cases"][0]["steps"][0].update(expected_exit_code=256), "test_cases[0].steps[0].expected_exit_code"),
+        (lambda s: s["test_cases"][0]["steps"][0].update(timeout_seconds=601), "test_cases[0].steps[0].timeout_seconds"),
+        (lambda s: s["test_cases"][0]["steps"][0].update(action_type="SHELL"), "test_cases[0].steps[0].action_type"),
+        (lambda s: s["test_cases"][0]["steps"][0].update(command="   "), "test_cases[0].steps[0].command"),
+        (lambda s: s["environment_config"].update(profile="labs"), "environment_config.profile"),
+        (lambda s: s["environment_config"].update(replicas="6"), "environment_config.replicas"),
+        (lambda s: s["environment_config"].update(replicas="two"), "environment_config.replicas"),
+    ],
+)
+def test_a_bad_step_or_run_setting_is_a_422_at_its_field(api_client, conn, example_data, change, path):
+    """2.6.1's AC2: the error names the step's field, or the setting, and nothing is saved."""
+    scenario = with_steps(example_data)
+    change(scenario)
+
+    response = api_client.post("/api/scenarios", json=scenario)
+
+    assert response.status_code == 422
+    assert [error["path"] for error in response.json()["errors"]] == [path]
+    assert plan_count(conn) == 0
 
 
 @pytest.mark.parametrize(

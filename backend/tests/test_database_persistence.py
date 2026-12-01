@@ -355,6 +355,7 @@ class _InMemoryPersistenceConn:
                     "payload_template": params[3],
                     "expected_status_code": params[4],
                     "expected_output": params[5],
+                    "timeout_seconds": params[6],
                 }
             )
             return _FakeResult([])
@@ -420,6 +421,7 @@ class _InMemoryPersistenceConn:
                             s["payload_template"],
                             s["expected_status_code"],
                             s["expected_output"],
+                            s["timeout_seconds"],
                         )
                     )
             return _FakeResult(rows)
@@ -749,7 +751,9 @@ def test_persistence_scenario_save_load_and_list_cases(example_data):
         {
             "action_type": "CLI_COMMAND",
             "command": "sshd -T | grep -i '^passwordauthentication'",
+            "expected_exit_code": 0,
             "expected_output": "passwordauthentication no",
+            "timeout_seconds": 10,
         },
         {
             "action_type": "CLI_COMMAND",

@@ -2,7 +2,7 @@
   "scenario_format_version": "1.0",
   "scenario_id": "scn-multi-step-audit",
   "scenario_name": "Multi-step Linux target configuration audit",
-  "description": "Runs three ordered checks against the Linux target environment.",
+  "description": "Runs four ordered checks against the Linux target environment. The last one passes only with the lab profile.",
   "target_template": "linux-basic",
   "vulnerability": {
     "id": "OCMER-AUDIT-003",
@@ -17,17 +17,54 @@
     {
       "test_case_id": "tc-os-release",
       "action": "Read ID and VERSION_ID from /etc/os-release inside the target container.",
-      "expected_outcome": "ID is ubuntu and VERSION_ID is 24.04."
+      "expected_outcome": "ID is ubuntu and VERSION_ID is 24.04.",
+      "steps": [
+        {
+          "action_type": "CLI_COMMAND",
+          "command": ". /etc/os-release && echo \"$ID $VERSION_ID\"",
+          "expected_exit_code": 0,
+          "expected_output": "ubuntu 24.04"
+        }
+      ]
     },
     {
       "test_case_id": "tc-target-data",
       "action": "Check whether /target-data exists as a directory inside the target container.",
-      "expected_outcome": "/target-data exists and is a directory."
+      "expected_outcome": "/target-data exists and is a directory.",
+      "steps": [
+        {
+          "action_type": "CLI_COMMAND",
+          "command": "test -d /target-data",
+          "expected_exit_code": 0
+        }
+      ]
     },
     {
       "test_case_id": "tc-permissions",
       "action": "Check file permissions on /target-data.",
-      "expected_outcome": "Directory permissions match the configured baseline."
+      "expected_outcome": "Directory permissions match the configured baseline.",
+      "steps": [
+        {
+          "action_type": "CLI_COMMAND",
+          "command": "stat -c '%a' /target-data",
+          "expected_exit_code": 0,
+          "expected_output": "755"
+        }
+      ]
+    },
+    {
+      "test_case_id": "tc-profile",
+      "action": "Read the profile from the target's configuration file, /etc/ocmer/config/target.conf.",
+      "expected_outcome": "The target has the lab configuration.",
+      "steps": [
+        {
+          "action_type": "CLI_COMMAND",
+          "command": "cat /etc/ocmer/config/target.conf",
+          "expected_exit_code": 0,
+          "expected_output": "profile=lab",
+          "timeout_seconds": 10
+        }
+      ]
     }
   ]
 }

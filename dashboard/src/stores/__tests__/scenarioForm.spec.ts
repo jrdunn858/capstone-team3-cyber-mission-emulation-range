@@ -168,11 +168,12 @@ describe('startFrom', () => {
     const { scenario_id: _id, scenario_name: _name, ...rest } = multiStepAudit
     expect(store.draft?.scenario_id).toBe('')
     expect(store.draft?.scenario_name).toBe('')
-    expect(store.draft?.environment_config).toEqual([
-      { name: 'profile', value: 'lab' },
-      { name: 'audit_logging', value: 'enabled' },
-    ])
-    // Everything else is sent as the example has it.
+    // The profile the format names is a field of its own (2.6.1), and the other setting a row.
+    expect(store.draft?.environment_config).toEqual({
+      named: { profile: 'lab', replicas: null },
+      rows: [{ name: 'audit_logging', value: 'enabled' }],
+    })
+    // Everything else is sent as the example has it, steps included.
     expect(sentValue(SERVED, SERVED, store.draft, true)).toEqual({ ...rest, scenario_id: '', scenario_name: '' })
     expect(store.startedFrom).toEqual(AUDIT)
     // Only the ID and name are left to fill in.
