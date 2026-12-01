@@ -63,7 +63,9 @@ describe('the target template', () => {
 
 describe('toFormValue', () => {
   it('fills the form so that Save sends each example just as it is written', () => {
-    expect(EXAMPLES).toHaveLength(5)
+    // Four example files (tool-network-check, 2.6.2, with a tool image and steps that run in it) and
+    // the AI catalog's two templates.
+    expect(EXAMPLES).toHaveLength(6)
     for (const [, example] of EXAMPLES) {
       const form = toFormValue(SERVED, SERVED, example)
 
@@ -84,7 +86,7 @@ describe('toFormValue', () => {
     // The format needs one test case, so one empty test case, as in the empty form.
     const oneEmptyTestCase = (emptyValue(SERVED, SERVED) as Record<string, unknown>).test_cases
     expect(form.test_cases).toEqual(oneEmptyTestCase)
-    expect(form.environment_config).toEqual({ named: { profile: null, replicas: null }, rows: [] })
+    expect(form.environment_config).toEqual({ named: { profile: null, replicas: null, tool_image: '' }, rows: [] })
     // A list with fewer items than the format needs gets empty ones too.
     expect((toFormValue(SERVED, SERVED, { test_cases: [] }) as Record<string, unknown>).test_cases).toEqual(oneEmptyTestCase)
   })
@@ -98,7 +100,10 @@ describe('toFormValue', () => {
   it("writes out a setting's value that isn't text", () => {
     const form = toFormValue(SERVED, SERVED, scenario({ environment_config: { audit: 2 } })) as Record<string, unknown>
 
-    expect(form.environment_config).toEqual({ named: { profile: null, replicas: null }, rows: [{ name: 'audit', value: '2' }] })
+    expect(form.environment_config).toEqual({
+      named: { profile: null, replicas: null, tool_image: '' },
+      rows: [{ name: 'audit', value: '2' }],
+    })
   })
 })
 
@@ -130,10 +135,10 @@ describe('named settings', () => {
     expect(kindOf(SERVED, SERVED.properties!.vulnerability)).toBe('group')
   })
 
-  it('start with each named setting unchosen and no other rows', () => {
+  it('start with each named setting unchosen or empty and no other rows', () => {
     const empty = emptyValue(SERVED, SETTINGS) as NamedSettings
 
-    expect(empty).toEqual({ named: { profile: null, replicas: null }, rows: [] })
+    expect(empty).toEqual({ named: { profile: null, replicas: null, tool_image: '' }, rows: [] })
     expect(isBlank(SERVED, SETTINGS, empty)).toBe(true)
     expect(isBlank(SERVED, SETTINGS, { ...empty, rows: [{ name: 'a', value: 'b' }] })).toBe(false)
   })
@@ -190,7 +195,7 @@ describe('named settings', () => {
     const form = toFormValue(SERVED, SERVED, example) as Record<string, unknown>
 
     expect(form.environment_config).toEqual({
-      named: { profile: 'lab', replicas: null },
+      named: { profile: 'lab', replicas: null, tool_image: '' },
       rows: [{ name: 'audit_logging', value: 'enabled' }],
     })
     expect(sentValue(SERVED, SERVED, form, true)).toEqual(example)
@@ -209,6 +214,7 @@ describe('steps (2.6.1)', () => {
       expected_exit_code: 0,
       expected_output: '',
       timeout_seconds: null,
+      run_in: null,
     })
   })
 
@@ -221,6 +227,13 @@ describe('steps (2.6.1)', () => {
       action_type: 'CLI_COMMAND',
       command: 'test -d /target-data',
       expected_exit_code: 0,
+    })
+    // Where it runs (2.6.2) is sent once it's chosen.
+    expect(sentValue(SERVED, STEP, { ...step, run_in: 'tool' }, true)).toEqual({
+      action_type: 'CLI_COMMAND',
+      command: 'test -d /target-data',
+      expected_exit_code: 0,
+      run_in: 'tool',
     })
   })
 

@@ -18,6 +18,7 @@ import pytest
 
 from conftest import DAEMON_DOWN
 from ocmer.api.schemas.scenarios import Scenario
+from ocmer.api.schemas.scenarios import TestStep as Step  # not "TestStep", or pytest takes it for tests
 from ocmer.config import settings
 from ocmer.db import runs as run_records
 from ocmer.db.run_queries import get_run_detail
@@ -166,6 +167,120 @@ def test_the_environment_is_created_with_the_plans_profile_and_replicas(
     pipeline.run_pipeline(conn, plan, lifecycle)
 
     assert (registered["profile"], registered["replicas"]) == ("lab", 2)
+
+
+# ---- A scenario's tool container (2.6.2).
+
+TOOL = f"{PROJECT}-tool-1"
+
+
+@pytest.fixture
+def tool_scenario_id(conn, example_data):
+    """The example scenario with a tool image and a step that runs in it, saved and approved."""
+    data = json.loads(json.dumps(example_data))
+    data["scenario_id"] = "scn-with-tool"
+    data["scenario_name"] = "Example with a tool"
+    data["environment_config"] = {**data["environment_config"], "tool_image": "alpine:3.20"}
+    data["test_cases"][0]["steps"] = [
+        {
+            "action_type": "CLI_COMMAND",
+            "command": "ping -c 1 -W 2 linux-target",
+            "expected_exit_code": 0,
+            "run_in": "tool",
+        },
+        {"action_type": "CLI_COMMAND", "command": "test -d /target-data", "expected_exit_code": 0},
+    ]
+    save_scenario(conn, Scenario.model_validate(data))
+    return data["scenario_id"]
+
+
+def test_a_tool_image_gets_a_tool_container_that_the_steps_can_use_and_the_teardown_removes(
+    conn, tool_scenario_id, docker, lifecycle, monkeypatch
+):
+    """2.6.2 AC1: the run's tool container is on its network while the test cases execute, and goes with it."""
+    plan = build_test_plan(conn, tool_scenario_id, run_key=RUN)
+    seen = {}
+
+    def look(conn, plan, environment):
+        seen["steps"] = [pipeline.containers_for_step(environment, step) for step in plan.scenario.test_cases[0].steps]
+        seen["running"] = dict(docker.containers)
+        pass_every_test_case(conn, plan, environment)
+
+    monkeypatch.setattr(pipeline, "execute_test_cases", look)
+
+    pipeline.run_pipeline(conn, plan, lifecycle)
+
+    assert plan.tool_image == "alpine:3.20"
+    assert seen["running"] == {CONTAINER: "running", TOOL: "running"}
+    # The first step runs in the tool, the second in the target.
+    assert seen["steps"] == [[TOOL], [CONTAINER]]
+    # The run's record keeps the image with its other settings, and the tool container went with the targets.
+    run = the_run(conn)
+    assert run.environment_config["tool_image"] == "alpine:3.20"
+    assert docker.containers == {}
+    assert (run.status, run.cleanup_status) == ("passed", "verified")
+
+
+def test_without_a_tool_image_no_tool_container_is_created(conn, example_data, docker, lifecycle, monkeypatch):
+    """2.6.2 AC3: a scenario with no tool image gets no tool container, and its steps run in the target."""
+    data = json.loads(json.dumps(example_data))
+    data["test_cases"][0]["steps"] = [
+        {"action_type": "CLI_COMMAND", "command": "test -d /target-data", "expected_exit_code": 0},
+        {"action_type": "CLI_COMMAND", "command": "true", "expected_exit_code": 0, "run_in": "target"},
+    ]
+    save_scenario(conn, Scenario.model_validate(data))
+    plan = build_test_plan(conn, data["scenario_id"], run_key=RUN)
+    seen = {}
+
+    def look(conn, plan, environment):
+        seen["steps"] = [pipeline.containers_for_step(environment, step) for step in plan.scenario.test_cases[0].steps]
+        seen["containers"] = [entry["name"] for entry in environment["containers"]]
+
+    monkeypatch.setattr(pipeline, "execute_test_cases", look)
+
+    pipeline.run_pipeline(conn, plan, lifecycle)
+
+    assert plan.tool_image is None
+    assert seen["containers"] == [CONTAINER]
+    assert seen["steps"] == [[CONTAINER], [CONTAINER]]
+
+
+def test_a_tool_image_that_cant_be_downloaded_ends_the_run_as_error_with_the_reason(
+    conn, tool_scenario_id, docker, lifecycle
+):
+    docker.missing_images.add("alpine:3.20")
+    docker.fail.add("pull")
+    plan = build_test_plan(conn, tool_scenario_id, run_key=RUN)
+
+    pipeline.run_pipeline(conn, plan, lifecycle)
+
+    run = the_run(conn)
+    assert run.status == "error"
+    assert run.error_reason.startswith(
+        "The environment couldn't be created: creation of range 'run-0001' failed before anything was created: "
+        "its tool image 'alpine:3.20' isn't on this computer and couldn't be downloaded."
+    )
+    assert run.cleanup_status == "verified"
+
+
+def test_where_a_step_runs():
+    environment = {
+        "containers": [
+            {"name": CONTAINER, "status": "running", "role": "target"},
+            {"name": f"{PROJECT}-linux-target-2", "status": "running", "role": "target"},
+            {"name": TOOL, "status": "running", "role": "tool"},
+        ]
+    }
+    tool_step = Step(action_type="CLI_COMMAND", command="nc -z linux-target 22", expected_exit_code=1, run_in="tool")
+    target_step = Step(action_type="CLI_COMMAND", command="true", expected_exit_code=0)
+
+    assert pipeline.containers_for_step(environment, tool_step) == [TOOL]
+    assert pipeline.containers_for_step(environment, target_step) == [CONTAINER, f"{PROJECT}-linux-target-2"]
+    # A report without roles, from before the tool container, is all targets.
+    assert pipeline.containers_for_step({"containers": [{"name": CONTAINER, "status": "running"}]}, target_step) == [
+        CONTAINER
+    ]
+    assert pipeline.containers_for_step({"containers": [{"name": CONTAINER, "status": "running"}]}, tool_step) == []
 
 
 def test_with_no_test_case_executed_the_run_ends_as_failed(conn, plan, docker, lifecycle, monkeypatch):

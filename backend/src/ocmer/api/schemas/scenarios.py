@@ -1,9 +1,13 @@
 """Scenario file schemas, mirroring data/scenario.schema.json.
 
 The JSON Schema is the shared file contract. These models apply the same rules
-in the backend and add the one rule JSON Schema cannot express: every test case
-in a scenario must have a unique test_case_id, because run results, evaluation
-results and attacker events (Epic 4) reference test cases by that ID.
+in the backend and add the two rules JSON Schema cannot express:
+
+- every test case in a scenario must have a unique test_case_id, because run
+  results, evaluation results and attacker events (Epic 4) reference test cases
+  by that ID;
+- a step can only run in the tool container (run_in "tool") when the scenario
+  names a tool image (environment_config.tool_image, 2.6.2).
 """
 
 from collections import Counter
@@ -16,10 +20,13 @@ from pydantic import (
     Field,
     SerializerFunctionWrapHandler,
     StrictInt,
+    ValidationError,
     field_validator,
     model_serializer,
+    model_validator,
     with_config,
 )
+from pydantic_core import InitErrorDetails, PydanticCustomError
 # Pydantic depends on typing_extensions. Its TypedDict takes extra_items, which Python's own gets in 3.15.
 from typing_extensions import TypedDict
 
@@ -50,6 +57,8 @@ STEP_TIMEOUT_MAX = 600
 STEP_TIMEOUT_DEFAULT = 30
 
 StepActionType = Literal["CLI_COMMAND"]
+# Where a step's command runs (2.6.2): a target, or the scenario's tool container.
+StepPlace = Literal["target", "tool"]
 
 # The target profiles a run can start with: the range lifecycle's PROFILE_CONFIG_DIRS, where baseline
 # and default share one configuration and lab has its own. test_scenario_validation.py keeps the two
@@ -58,24 +67,37 @@ Profile = Literal["baseline", "default", "lab"]
 # How many targets a run can start. Settings are text, so these are too.
 Replicas = Literal["1", "2", "3", "4", "5"]
 
+# A Docker image name as docker pull takes it (2.6.2), such as "alpine:3.20", "nicolaka/netshoot:v0.13"
+# or "registry.example.com:5000/team/scanner:1.2@sha256:<64 hex digits>": an optional registry (with a
+# port), a lowercase name in one or more parts, an optional tag and an optional sha256 digest. Any image
+# is allowed. The range lifecycle refuses anything else before it asks Docker, so a value can't be read
+# as one of Docker's options. Written without \d or \w, which mean more than ASCII in some regex engines.
+TOOL_IMAGE_PATTERN = (
+    r"^(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*(?::[0-9]+)?/)?"
+    r"[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*"
+    r"(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(?:@sha256:[a-f0-9]{64})?$"
+)
+TOOL_IMAGE_MAX = 255
+
 
 class TestStep(BaseModel):
-    """One command a test case runs in the target, and how to tell it passed (2.6.1).
+    """One command a test case runs, and how to tell it passed (2.6.1).
 
-    The command runs with sh -c inside the target container, as root. It passes when it exits with
+    The command runs with sh -c inside a target container, as root, or in the scenario's tool container
+    when run_in is "tool" (2.6.2), as the image's own user. It passes when it exits with
     expected_exit_code and, if expected_output is set, its standard output contains that text.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     action_type: StepActionType = Field(
-        description="The kind of step. CLI_COMMAND: a shell command run inside the target container.",
+        description="The kind of step. CLI_COMMAND: a shell command run inside a container of the run (see run_in).",
     )
     command: str = Field(
         min_length=1,
         max_length=STEP_COMMAND_MAX,
         pattern=NOT_BLANK_PATTERN,
-        description="The command to run, with sh -c inside the target container, as root. Pipes and && work.",
+        description="The command to run, with sh -c in the container run_in names. Pipes and && work.",
     )
     expected_exit_code: StrictInt = Field(
         ge=EXIT_CODE_MIN,
@@ -102,6 +124,18 @@ class TestStep(BaseModel):
             "test case ends in error."
         ),
     )
+    run_in: StepPlace | None = Field(
+        default=None,
+        description=(
+            "Optional: where the command runs. target, the default: a target container, as root. tool: the "
+            "scenario's tool container, as the image's own user, which needs environment_config.tool_image."
+        ),
+    )
+
+    @property
+    def runs_in_tool(self) -> bool:
+        """Whether the command runs in the scenario's tool container rather than in a target (2.6.2)."""
+        return self.run_in == "tool"
 
     @property
     def time_limit_seconds(self) -> int:
@@ -172,8 +206,9 @@ class TestCase(BaseModel):
 class EnvironmentConfig(TypedDict, total=False, extra_items=str):
     """A scenario's settings for its target: names and text values.
 
-    A run reads profile and replicas. The others are saved with the scenario, and a run copies them
-    onto its record. Both are optional: a run uses baseline and 1 when they're left out.
+    A run reads profile, replicas and tool_image. The others are saved with the scenario, and a run
+    copies them onto its record. All three are optional: a run uses baseline and 1 when they're left
+    out, and starts no tool container.
     """
 
     profile: Annotated[
@@ -181,6 +216,18 @@ class EnvironmentConfig(TypedDict, total=False, extra_items=str):
         Field(description="Which configuration the target gets: baseline and default share one, lab has its own."),
     ]
     replicas: Annotated[Replicas, Field(description="How many targets the run starts, 1 to 5.")]
+    tool_image: Annotated[
+        str,
+        Field(
+            max_length=TOOL_IMAGE_MAX,
+            pattern=TOOL_IMAGE_PATTERN,
+            description=(
+                "A Docker image for the tool under test, such as alpine:3.20 (2.6.2). A run starts it on the "
+                "run's private network next to the targets, and removes it with them. Docker downloads it "
+                "when this computer doesn't have it."
+            ),
+        ),
+    ]
 
 
 # JSON Schema can't check this one, so we do it here. Count each ID and report
@@ -240,10 +287,40 @@ class Scenario(BaseModel):
     environment_config: EnvironmentConfig = Field(
         description=(
             "Settings for the scenario's target, as names and text values. A run reads profile (baseline, "
-            "default or lab) and replicas (1 to 5); other settings are saved with the scenario."
+            "default or lab), replicas (1 to 5) and tool_image (a Docker image); other settings are saved "
+            "with the scenario."
         )
     )
     # Each item is checked as a TestCase first, then the whole list is checked for duplicate IDs.
     test_cases: Annotated[list[TestCase], AfterValidator(_require_unique_test_case_ids)] = Field(
         min_length=1, description="Test cases in execution order; each test_case_id must be unique."
     )
+
+    @property
+    def tool_image(self) -> str | None:
+        """The Docker image a run starts as the tool container, or None when the scenario names none (2.6.2)."""
+        return self.environment_config.get("tool_image")
+
+    # Each step that runs in the tool container is named at its own run_in, so the New scenario form
+    # shows the problem on that step.
+    @model_validator(mode="after")
+    def _tool_steps_need_a_tool_image(self) -> "Scenario":
+        if self.tool_image is not None:
+            return self
+        errors = [
+            InitErrorDetails(
+                type=PydanticCustomError(
+                    "tool_image_missing",
+                    "This step runs in the tool container, so the scenario needs a tool image "
+                    "(environment_config.tool_image).",
+                ),
+                loc=("test_cases", case_index, "steps", step_index, "run_in"),
+                input=step.run_in,
+            )
+            for case_index, test_case in enumerate(self.test_cases)
+            for step_index, step in enumerate(test_case.steps or [])
+            if step.runs_in_tool
+        ]
+        if errors:
+            raise ValidationError.from_exception_data(type(self).__name__, errors)
+        return self

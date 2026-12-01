@@ -62,10 +62,22 @@ check instead of failing. ``ocmer.services.kill_switch`` and
 ``scripts/kill_run.py`` use it; also an implementation extension.
 
 ``check_network_health`` verifies container-to-container communication on
-a range's internal network by pinging every pair of running containers
-(skipped when fewer than two run). ``scripts/start_range.py`` runs it
-after a successful start so the result is logged as a lifecycle event
-(``op=network_health``). Also an implementation extension.
+a range's internal network by pinging every pair of running targets, and
+the tool container from each target (skipped when fewer than two
+containers run). ``scripts/start_range.py`` runs it after a successful
+start so the result is logged as a lifecycle event (``op=network_health``).
+Also an implementation extension.
+
+Task 2.6.2 adds the tool container: ``create`` with a ``tool_image``
+(any Docker image, downloaded when this computer doesn't have it) also
+creates one container from that image, the compose.yaml ``tool``
+service, on the range's internal network and in its Compose project. So
+``start``, ``stop``, ``destroy``, ``kill`` and ``verify_teardown`` handle
+it with the targets, and it never reaches the internet, the host or the
+OCMER backend and database. It waits with ``sleep infinity`` for
+scenario steps to run in it. The profile's config goes to the targets
+only, and ``status``/``start`` give each container a ``role``: ``target``
+or ``tool``.
 
 Every Docker call has a time limit (task 5.4.5), so a Docker that stops
 responding can't hang an operation: a call that times out counts as any
@@ -88,6 +100,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Protocol
 
+from ocmer.api.schemas.scenarios import TOOL_IMAGE_MAX, TOOL_IMAGE_PATTERN
 from ocmer.config import settings
 
 logger = logging.getLogger("ocmer.lifecycle")
@@ -154,6 +167,16 @@ def setup_lifecycle_logging(
 COMPOSE_SERVICE = "linux-target"
 """Service name of the Linux target in compose.yaml."""
 
+TOOL_SERVICE = "tool"
+"""Service name of the tool container in compose.yaml (2.6.2).
+
+It belongs to the Compose profile of the same name, so it's only created for a range with a tool image.
+"""
+
+TARGET_ROLE = "target"
+TOOL_ROLE = "tool"
+"""What a container is to its range, as status and start report it: one of the targets, or the tool container."""
+
 LIFECYCLE_COMPOSE_OVERRIDE = "compose.lifecycle.yaml"
 """Compose file added on top of compose.yaml for lifecycle commands, next to it.
 
@@ -171,6 +194,20 @@ PROFILE_CONFIG_DIRS = {
 }
 
 _RANGE_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+
+_TOOL_IMAGE_PATTERN = re.compile(TOOL_IMAGE_PATTERN)
+
+
+def _is_image_name(value: object) -> bool:
+    """Whether a value is a Docker image name, by the scenario format's rule for a tool image (2.6.2).
+
+    Checked before the name reaches Docker, so it can't be read as one of Docker's options.
+    """
+    return (
+        isinstance(value, str)
+        and len(value) <= TOOL_IMAGE_MAX
+        and _TOOL_IMAGE_PATTERN.fullmatch(value) is not None
+    )
 
 _STOPPED_STATES = frozenset({"exited", "created"})
 """Docker container states that count as stopped for lifecycle purposes.
@@ -215,6 +252,9 @@ DOCKER_SLOW_TIMEOUT_SECONDS = 120
 DOCKER_BUILD_TIMEOUT_SECONDS = 1800
 """Time limit for building the target image."""
 
+DOCKER_PULL_TIMEOUT_SECONDS = 600
+"""Time limit for downloading a tool image this computer doesn't have yet (2.6.2)."""
+
 
 def _utcnow() -> str:
     """UTC timestamp for registry entries, ISO 8601 format."""
@@ -237,6 +277,11 @@ def _failure_hint(detail: str) -> str:
         return " Hint: the Docker daemon appears to be unreachable; is Docker Desktop running?"
     if "pull access denied" in lowered or "unable to find image" in lowered or "manifest unknown" in lowered:
         return " Hint: the target image is missing; build it with ./build.ps1 (or fix OCMER_TARGET_IMAGE)."
+    if "executable file not found" in lowered:
+        return (
+            " Hint: the tool container waits with sleep infinity, so its image needs sleep (and sh, to run"
+            " steps); choose another tool image."
+        )
     if "network not found" in lowered:
         return " Hint: the range's network was removed outside the lifecycle; destroy and recreate the range."
     if "active endpoints" in lowered or "has active endpoints" in lowered:
@@ -272,8 +317,9 @@ class RangeLifecycle(Protocol):
         range_id: str,
         profile: str = "baseline",
         replicas: int = 1,
+        tool_image: str | None = None,
     ) -> dict:
-        """Create an environment without starting its targets."""
+        """Create an environment without starting its targets, and its tool container when there's a tool image."""
         ...
 
     def start(self, range_id: str) -> dict:
@@ -334,23 +380,29 @@ class DockerComposeRangeLifecycle:
         range_id: str,
         profile: str = "baseline",
         replicas: int = 1,
+        tool_image: str | None = None,
     ) -> dict:
         """Create an environment without starting its targets.
 
         Builds the target image from the Linux target template if it is
         missing, then creates ``replicas`` target containers on a dedicated
         internal network and copies the profile's config into each of them.
-        Raises ``InvalidRangeError`` for a bad range_id,
-        unknown profile or replica count below 1, ``DuplicateRangeError``
-        if the range already exists, and ``RangeOperationError`` when a
-        Docker operation fails.
+        With a ``tool_image`` (2.6.2), any Docker image, it also creates the
+        range's tool container from it, on the same network, first
+        downloading the image if this computer doesn't have it.
+        Raises ``InvalidRangeError`` for a bad range_id, unknown profile,
+        replica count below 1 or a tool image that isn't a Docker image
+        name, ``DuplicateRangeError`` if the range already exists, and
+        ``RangeOperationError`` when a Docker operation fails, including a
+        tool image that can't be downloaded.
         """
         return self._run_logged(
             "create",
             range_id,
-            lambda: self._create(range_id, profile=profile, replicas=replicas),
+            lambda: self._create(range_id, profile=profile, replicas=replicas, tool_image=tool_image),
             profile=profile,
             replicas=replicas,
+            tool_image=tool_image,
         )
 
     def _create(
@@ -358,17 +410,21 @@ class DockerComposeRangeLifecycle:
         range_id: str,
         profile: str = "baseline",
         replicas: int = 1,
+        tool_image: str | None = None,
     ) -> dict:
         """Implementation of create(); logging is handled by the public method."""
-        project = self._validate_new_range(range_id, profile, replicas)
+        project = self._validate_new_range(range_id, profile, replicas, tool_image)
         network = f"{project}-network"
-        env = self._compose_env(project, profile, network)
+        env = self._compose_env(project, profile, network, tool_image)
 
         if not self._image_exists(settings.target_image):
             self._log(
                 logging.INFO, range_id, "create", "building_image", image=settings.target_image
             )
             self._compose(project, env, "build", timeout=DOCKER_BUILD_TIMEOUT_SECONDS)
+        if tool_image is not None:
+            # Before anything of the range exists, so a failed download has nothing to roll back.
+            self._pull_tool_image(range_id, tool_image)
 
         try:
             self._compose(
@@ -379,8 +435,10 @@ class DockerComposeRangeLifecycle:
                 "--scale",
                 f"{COMPOSE_SERVICE}={replicas}",
             )
-            # Inside the try, so a failed copy is rolled back like a failed creation.
-            self._copy_profile_config(profile, self._list_containers(project))
+            # Inside the try, so a failed copy is rolled back like a failed creation. The config is the
+            # targets'; the tool container is the tool's image as it is.
+            roles = self._list_container_roles(project)
+            self._copy_profile_config(profile, sorted(name for name, role in roles.items() if role == TARGET_ROLE))
         except RangeOperationError as exc:
             leftovers = self._rollback_failed_create(project, network)
             self._log(
@@ -405,16 +463,43 @@ class DockerComposeRangeLifecycle:
             ) from exc
 
         containers = self._list_containers(project)
-        self._record_range(range_id, project=project, profile=profile, replicas=replicas)
+        tool_container = next((name for name, role in sorted(roles.items()) if role == TOOL_ROLE), None)
+        # Only a range with a tool records one, so the registry entries of other ranges stay as they were.
+        tool_entry = {"tool_image": tool_image} if tool_image is not None else {}
+        self._record_range(range_id, project=project, profile=profile, replicas=replicas, **tool_entry)
         return {
             "range_id": range_id,
             "status": "created",
             "profile": profile,
             "replicas": replicas,
+            "tool_image": tool_image,
             "containers": containers,
+            "tool_container": tool_container,
             "network": network,
-            "message": "Environment created successfully. Targets are created but not started.",
+            "message": (
+                "Environment created successfully. Targets are created but not started"
+                + (", and so is the tool container." if tool_container else ".")
+            ),
         }
+
+    def _pull_tool_image(self, range_id: str, image: str) -> None:
+        """Download the tool image if this computer doesn't have it yet (2.6.2).
+
+        Only the download reaches the image's registry; the tool container itself is only ever on the
+        range's internal network.
+        """
+        if self._image_exists(image):
+            return
+        self._log(logging.INFO, range_id, "create", "pulling_tool_image", image=image)
+        try:
+            self._run(["docker", "pull", image], timeout=DOCKER_PULL_TIMEOUT_SECONDS)
+        except RangeOperationError as exc:
+            raise RangeOperationError(
+                f"creation of range {range_id!r} failed before anything was created: its tool image "
+                f"{image!r} isn't on this computer and couldn't be downloaded. Check the image's name, "
+                "that this computer can reach its registry, and, for a private image, that Docker is "
+                f"signed in to it (docker login). Original failure:\n{exc}"
+            ) from exc
 
     def start(self, range_id: str) -> dict:
         """Start a previously created or stopped environment.
@@ -466,12 +551,20 @@ class DockerComposeRangeLifecycle:
                 ) from exc
 
         statuses = dict(self._list_container_states(project))
+        roles = self._list_container_roles(project)
         not_running = {name: state for name, state in statuses.items() if state != "running"}
         if not_running:
+            tool_stopped = any(roles.get(name) == TOOL_ROLE for name in not_running)
             raise RangeOperationError(
                 f"range {range_id!r} failed to start; container states: {statuses}. "
                 "Containers that exit immediately are a target-image problem, not a "
-                "lifecycle problem; inspect a container's logs with "
+                "lifecycle problem"
+                + (
+                    " (the tool container waits with sleep infinity, so its image needs sleep)"
+                    if tool_stopped
+                    else ""
+                )
+                + "; inspect a container's logs with "
                 f"docker logs {next(iter(not_running))}."
             )
 
@@ -481,7 +574,10 @@ class DockerComposeRangeLifecycle:
         return {
             "range_id": range_id,
             "status": "running",
-            "containers": [{"name": name, "status": "running"} for name in sorted(statuses)],
+            "containers": [
+                {"name": name, "status": "running", "role": roles.get(name, TARGET_ROLE)}
+                for name in sorted(statuses)
+            ],
             "message": (
                 "Environment is already running."
                 if already_running
@@ -671,15 +767,24 @@ class DockerComposeRangeLifecycle:
             raise RangeNotFoundError(f"no range with range_id {range_id!r} exists")
 
         # Recover the original configuration: from the registry entry,
-        # inferring defaults when the entry is missing (drift).
+        # inferring defaults when the entry is missing (drift). The tool
+        # container (2.6.2) isn't a target, so it isn't counted as one, and
+        # without an entry its image is read from the container itself.
         profile = entry.get("profile", "baseline") if entry else "baseline"
         replicas = entry.get("replicas") if entry else None
+        tool_image = entry.get("tool_image") if entry else self._tool_image_of(project)
         if isinstance(replicas, bool) or not isinstance(replicas, int) or replicas < 1:
-            replicas = len(states) or 1
+            roles = self._list_container_roles(project)
+            replicas = sum(1 for role in roles.values() if role == TARGET_ROLE) or 1
 
         # Pre-flight: validate the recorded settings before tearing
         # anything down, so an invalid configuration cannot destroy the
         # range and then fail to recreate it.
+        if tool_image is not None and not _is_image_name(tool_image):
+            raise InvalidRangeError(
+                f"cannot reset range {range_id!r}: its recorded tool image "
+                f"{tool_image!r} is not a Docker image name"
+            )
         if profile not in PROFILE_CONFIG_DIRS:
             raise InvalidRangeError(
                 f"cannot reset range {range_id!r}: its recorded profile "
@@ -719,9 +824,15 @@ class DockerComposeRangeLifecycle:
         )
 
         self._log(
-            logging.INFO, range_id, "reset", "recreating", profile=profile, replicas=replicas
+            logging.INFO,
+            range_id,
+            "reset",
+            "recreating",
+            profile=profile,
+            replicas=replicas,
+            tool_image=tool_image,
         )
-        created = self._create(range_id, profile=profile, replicas=replicas)
+        created = self._create(range_id, profile=profile, replicas=replicas, tool_image=tool_image)
 
         # Start phase (task 1.3.5): optionally start the recreated
         # containers, leaving the range running instead of created.
@@ -742,6 +853,7 @@ class DockerComposeRangeLifecycle:
             "status": "running" if start else "created",
             "profile": profile,
             "replicas": replicas,
+            "tool_image": tool_image,
             "containers": created["containers"],
             "network": created["network"],
             "stopped_containers": stopped_containers,
@@ -774,13 +886,19 @@ class DockerComposeRangeLifecycle:
         created, ``partial`` when states are mixed or resources are missing,
         and ``missing`` when the range's resources are gone (e.g. removed
         outside the lifecycle). ``active`` is true only for ``running``
-        ranges. Raises ``InvalidRangeError`` for a bad range_id and
-        ``RangeNotFoundError`` when neither a registry entry nor Docker
-        resources exist for the range_id.
+        ranges. Each container's ``role`` says whether it's a ``target`` or
+        the range's ``tool`` container (2.6.2), and ``tool_image`` names the
+        tool container's image, or is None for a range without one; the
+        tool container counts toward the status like any other. Raises
+        ``InvalidRangeError`` for a bad range_id and ``RangeNotFoundError``
+        when neither a registry entry nor Docker resources exist for the
+        range_id.
         """
         project = self._project_for_existing_range(range_id)
         entry = self._load_registry().get("ranges", {}).get(range_id)
         states = dict(self._list_container_states(project))
+        roles = self._list_container_roles(project)
+        targets = sum(1 for name in states if roles.get(name, TARGET_ROLE) == TARGET_ROLE)
         network = f"{project}-network"
         network_exists = self._network_exists(network)
 
@@ -799,17 +917,23 @@ class DockerComposeRangeLifecycle:
         else:
             status = "partial"
 
+        if entry:
+            tool_image = entry.get("tool_image")
+        else:  # not in the registry: the tool container's own image, if it has one
+            tool_image = self._tool_image_of(project) if TOOL_ROLE in roles.values() else None
+
         report = {
             "range_id": range_id,
             "status": status,
             "active": status == "running",
             "profile": entry.get("profile", "unknown") if entry else "unknown",
-            "replicas": entry.get("replicas", len(states)) if entry else len(states),
+            "replicas": entry.get("replicas", targets) if entry else targets,
+            "tool_image": tool_image,
             "created_at": entry.get("created_at") if entry else None,
             "last_started_at": entry.get("last_started_at") if entry else None,
             "last_stopped_at": entry.get("last_stopped_at") if entry else None,
             "containers": [
-                {"name": name, "status": _report_state(state)}
+                {"name": name, "status": _report_state(state), "role": roles.get(name, TARGET_ROLE)}
                 for name, state in sorted(states.items())
             ],
             "network": {"name": network, "exists": network_exists},
@@ -1029,10 +1153,12 @@ class DockerComposeRangeLifecycle:
     def check_network_health(self, range_id: str) -> dict:
         """Check that a range's containers can communicate with each other.
 
-        Pings every pair of the range's running containers over its
+        Pings every pair of the range's running targets over its
         internal network (the target image installs ``iputils-ping``, so
-        ICMP is a valid connectivity test for these targets). Skipped
-        when fewer than two containers are running — with a single
+        ICMP is a valid connectivity test for these targets), and the
+        tool container, when the range has one, from each target (2.6.2).
+        The tool's image may not have ping, so the tool is only pinged.
+        Skipped when fewer than two containers are running — with a single
         container there is no container-to-container path to verify.
         Like ``verify_teardown`` this is a check, not a repair: it
         reports what it finds.
@@ -1070,9 +1196,15 @@ class DockerComposeRangeLifecycle:
                     "container-to-container path to test."
                 ),
             }
-        # Every unordered pair: with the small replica counts ranges use,
-        # this stays a short check while covering each container pair once.
-        pairs = [(running[i], running[j]) for i in range(len(running)) for j in range(i + 1, len(running))]
+        # Every unordered pair of targets: with the small replica counts ranges
+        # use, this stays a short check while covering each target pair once.
+        # Then the tool container from each target, since only the targets'
+        # image is known to have ping.
+        roles = self._list_container_roles(project)
+        targets = [name for name in running if roles.get(name, TARGET_ROLE) == TARGET_ROLE]
+        others = [name for name in running if name not in targets]
+        pairs = [(targets[i], targets[j]) for i in range(len(targets)) for j in range(i + 1, len(targets))]
+        pairs += [(target, other) for target in targets for other in others]
         failed_pairs = []
         for source, destination in pairs:
             result = self._run(
@@ -1192,7 +1324,9 @@ class DockerComposeRangeLifecycle:
         projects = {p for p in result.stdout.split() if p}
         return {p for p in projects if p.startswith(f"{PROJECT_PREFIX}-")}
 
-    def _validate_new_range(self, range_id: str, profile: str, replicas: int) -> str:
+    def _validate_new_range(
+        self, range_id: str, profile: str, replicas: int, tool_image: str | None = None
+    ) -> str:
         """Validate the request and return the Compose project name."""
         if not isinstance(range_id, str) or not _RANGE_ID_PATTERN.fullmatch(range_id):
             raise InvalidRangeError(
@@ -1201,6 +1335,10 @@ class DockerComposeRangeLifecycle:
             )
         if isinstance(replicas, bool) or not isinstance(replicas, int) or replicas < 1:
             raise InvalidRangeError(f"replicas must be an integer of at least 1 (got {replicas!r})")
+        if tool_image is not None and not _is_image_name(tool_image):
+            raise InvalidRangeError(
+                f"tool_image must be a Docker image name such as alpine:3.20 (got {tool_image!r})"
+            )
         if profile not in PROFILE_CONFIG_DIRS:
             known = ", ".join(sorted(PROFILE_CONFIG_DIRS))
             raise InvalidRangeError(f"unknown profile {profile!r}; expected one of: {known}")
@@ -1216,8 +1354,14 @@ class DockerComposeRangeLifecycle:
             raise DuplicateRangeError(f"a range with range_id {range_id!r} already exists")
         return project
 
-    def _compose_env(self, project: str, profile: str, network: str) -> dict[str, str]:
-        """Environment overrides for compose, keyed to this one range."""
+    def _compose_env(
+        self, project: str, profile: str, network: str, tool_image: str | None = None
+    ) -> dict[str, str]:
+        """Environment overrides for compose, keyed to this one range.
+
+        The tool service's profile is on only for a range with a tool image, whatever this
+        process's own COMPOSE_PROFILES says, so no other range gets a tool container.
+        """
         env = os.environ.copy()
         env.update(
             {
@@ -1228,8 +1372,13 @@ class DockerComposeRangeLifecycle:
                 # compose.yaml still reads this, although compose.lifecycle.yaml removes the
                 # mount that uses it; the config is copied in by _copy_profile_config instead.
                 "TARGET_CONFIG_DIR": f"./config/{PROFILE_CONFIG_DIRS[profile]}",
+                "COMPOSE_PROFILES": TOOL_SERVICE if tool_image is not None else "",
             }
         )
+        if tool_image is not None:
+            env["TOOL_IMAGE"] = tool_image
+        else:
+            env.pop("TOOL_IMAGE", None)
         return env
 
     def _copy_profile_config(self, profile: str, containers: list[str]) -> None:
@@ -1283,6 +1432,48 @@ class DockerComposeRangeLifecycle:
             if name:
                 states[name] = state
         return states
+
+    def _list_container_roles(self, project: str) -> dict[str, str]:
+        """Map container name -> role for a project: ``tool`` for its tool container, ``target`` for the rest.
+
+        The role comes from the Compose service label each container gets, so it doesn't depend on
+        the container's name.
+        """
+        result = self._run(
+            [
+                "docker",
+                "ps",
+                "-a",
+                "--filter",
+                f"label=com.docker.compose.project={project}",
+                "--format",
+                '{{.Names}}\t{{.Label "com.docker.compose.service"}}',
+            ]
+        )
+        roles: dict[str, str] = {}
+        for line in result.stdout.splitlines():
+            name, _, service = line.partition("\t")
+            if name:
+                roles[name] = TOOL_ROLE if service == TOOL_SERVICE else TARGET_ROLE
+        return roles
+
+    def _tool_image_of(self, project: str) -> str | None:
+        """The image a project's tool container was created from, or None when it has no tool container."""
+        result = self._run(
+            [
+                "docker",
+                "ps",
+                "-a",
+                "--filter",
+                f"label=com.docker.compose.project={project}",
+                "--filter",
+                f"label=com.docker.compose.service={TOOL_SERVICE}",
+                "--format",
+                "{{.Image}}",
+            ]
+        )
+        images = result.stdout.split()
+        return images[0] if images else None
 
     def _image_exists(self, image: str) -> bool:
         result = self._run(["docker", "image", "inspect", image], check=False)

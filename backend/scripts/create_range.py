@@ -8,6 +8,7 @@ Usage, from the ``backend/`` directory:
 
     uv run python scripts/create_range.py range-001 --replicas 3
     uv run python scripts/create_range.py range-002 --profile lab --replicas 2
+    uv run python scripts/create_range.py range-003 --tool-image alpine:3.20
 
 After creation, verify the containers and network with:
 
@@ -35,12 +36,18 @@ def main() -> int:
     parser.add_argument("range_id", help="logical range ID, e.g. range-001")
     parser.add_argument("--profile", default="baseline", help="target profile (default: baseline)")
     parser.add_argument("--replicas", type=int, default=1, help="number of target containers (default: 1)")
+    parser.add_argument(
+        "--tool-image",
+        help="Docker image for a tool container next to the targets, e.g. alpine:3.20 (2.6.2; default: none)",
+    )
     args = parser.parse_args()
 
     setup_lifecycle_logging()
     lifecycle = DockerComposeRangeLifecycle()
     try:
-        result = lifecycle.create(args.range_id, profile=args.profile, replicas=args.replicas)
+        result = lifecycle.create(
+            args.range_id, profile=args.profile, replicas=args.replicas, tool_image=args.tool_image
+        )
     except RangeError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

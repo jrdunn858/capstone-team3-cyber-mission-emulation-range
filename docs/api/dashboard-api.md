@@ -98,10 +98,12 @@ of the same template can differ here, which is what failure traceability (4.5) a
 (5.8) need to show which environment change broke a test. For now it holds the scenario's
 `environment_config`, copied onto the run when the run is created, with `profile` and `replicas` set
 to the values used for the run's environment (4.5.1's `record_provisioning_settings`, in the run's
-`environment_settings_snapshot`). Only those two change the target so far. Nothing applies the other
-values yet, so the run page says so. Since 2.6.1 the scenario format lists the values those two can
-have, `profile` one of `baseline`, `default` or `lab` and `replicas` one of `"1"` to `"5"`, so a
-scenario with any other value is refused when it's saved rather than when it runs.
+`environment_settings_snapshot`). Those two and `tool_image` (2.6.2, the image the run's tool
+container is started from) are the only ones that change the environment so far. Nothing applies
+the other values yet, so the run page says so. Since 2.6.1 the scenario format lists the values
+`profile` and `replicas` can have, `profile` one of `baseline`, `default` or `lab` and `replicas`
+one of `"1"` to `"5"`, and since 2.6.2 a `tool_image` must be a Docker image name, so a scenario
+with any other value is refused when it's saved rather than when it runs.
 *Josh (1.1.6): please confirm target configuration can be expressed as key-value pairs.*
 
 **IDs**: `run_id`, `scenario_id` and `test_case_id` are strings. `test_case_id` is the stable ID
@@ -443,8 +445,8 @@ once it's there, as 2.6.1's steps and named `profile` and `replicas` settings di
 **Steps and pass checks (2.6.1).** A test case can list `steps`: the commands that check it, run in
 order. Each step (`TestStep`) has:
 
-- `action_type`: `CLI_COMMAND`, the only kind so far: a shell command run inside the target
-  container, with `sh -c`, as root.
+- `action_type`: `CLI_COMMAND`, the only kind so far: a shell command run with `sh -c` in a
+  container of the run (see `run_in`).
 - `command`: the command, up to 1,000 characters. Pipes and `&&` work.
 - `expected_exit_code`: required, 0 to 255. The form starts it at 0, what most commands exit with
   when they succeed. A step can expect a failure, such as 1 from `test -e` for a file that mustn't
@@ -452,14 +454,49 @@ order. Each step (`TestStep`) has:
 - `expected_output`: optional text the command's standard output must contain, as written: case
   matters, and it's not a pattern. Add `2>&1` to the command to include its errors.
 - `timeout_seconds`: optional, 1 to 600; 30 when it's left out.
+- `run_in` (2.6.2): optional, where the command runs. `target`, or left out: a target container, as
+  root. `tool`: the scenario's tool container (below), as the image's own user.
 
 A step passes when the command exits with `expected_exit_code` and, if `expected_output` is set, its
 output contains it. So output text can't pass a command that failed. A test case passes when all
 its steps pass, and the first step that fails ends it; a step that runs out of time ends its test
-case in error. A test case with no steps isn't run, and its result says so. `TestStep.passes()` and
-`TestStep.time_limit_seconds` in `ocmer.api.schemas.scenarios` are those rules in code, for 2.6.3,
-which runs the steps. Steps are saved in `test_steps` (migrations 0007 and 0008), and a scenario
-reads back with the same steps it was saved with.
+case in error. A test case with no steps isn't run, and its result says so. `TestStep.passes()`,
+`TestStep.time_limit_seconds` and `TestStep.runs_in_tool` in `ocmer.api.schemas.scenarios` are
+those rules in code, for 2.6.3, which runs the steps. Steps are saved in `test_steps` (migrations
+0007, 0008 and 0009), and a scenario reads back with the same steps it was saved with.
+
+**The tool container (2.6.2).** A scenario can name a tool image, `environment_config.tool_image`:
+any Docker image, such as `alpine:3.20`, `nicolaka/netshoot:v0.13` or
+`ghcr.io/owner/scanner:1.2@sha256:...`. A run of it then gets one tool container next to its
+targets:
+
+- It's created with the targets, from compose.yaml's `tool` service, in the run's Compose project
+  and on its internal network only, so it reaches the targets (by the name `linux-target`, or each
+  target's container name) and nothing else: not the internet, this computer, the backend or the
+  database. It's removed with the targets by the teardown and by a kill, and the teardown check
+  covers it.
+- Docker downloads the image (`docker pull`, up to 10 minutes) if this computer doesn't have it.
+  Only that download reaches the image's registry. An image that can't be downloaded ends the run
+  as error before anything is created, with Docker's reason.
+- Whatever the image's own command, the tool container runs `sleep infinity` (under Docker's init),
+  so steps can run in it. So the image needs `sleep`, and `sh` to run steps. It runs with Docker's
+  defaults, like the targets: not privileged, and no folders from this computer.
+- It doesn't get the profile's configuration, the Janitor doesn't check or clean it (it's not a
+  target), and the network check pings it from each target rather than from it, since its image may
+  not have `ping`. The run's CPU and memory peaks include it.
+- A value that isn't a Docker image name gets **422** at `environment_config.tool_image`, before
+  anything reaches Docker, so a value can't be read as one of Docker's options. A step with
+  `run_in` `tool` in a scenario without a tool image gets **422** at that step's `run_in`, with
+  type `tool_image_missing`.
+- The run's record keeps the image with its other settings, and the scenario and review pages name
+  it under **Tool container**, so whoever approves a scenario sees which image a run would
+  download and start.
+
+`ocmer.services.run_pipeline.containers_for_step` says where a step runs, from the environment as
+the lifecycle's `start` reports it (each container has a `role`, `target` or `tool`): the tool
+container for a `tool` step, otherwise the targets, of which 2.6.3 picks one.
+`data/examples/valid/tool-network-check.json` is an example: from an Alpine tool container, it
+checks that the targets answer and the internet, backend and database don't.
 
 The AI planner's templates (`data/ai/approved-templates.json`) have steps too, and they're fixed
 fields: whatever the model writes for a fixed field, the draft gets the template's value

@@ -30,10 +30,11 @@ describe('GET /api/scenarios/examples', () => {
       'example_file:minimal-baseline',
       'example_file:multi-step-audit',
       'example_file:ssh-password-auth',
+      'example_file:tool-network-check',
       ...aiCatalog.templates.map((template) => `ai_template:${template.template_id}`),
     ])
     expect(examples[0]?.scenario).toEqual(minimalBaseline)
-    expect(examples[3]?.scenario).toEqual(aiCatalog.templates[0]?.scenario)
+    expect(examples[4]?.scenario).toEqual(aiCatalog.templates[0]?.scenario)
   })
 
   it("gives each AI template the goals Draft with AI offers, and an example file none", async () => {

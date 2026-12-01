@@ -422,7 +422,7 @@ def test_cli_run_scenario_builds_test_plan_for_approved_and_refuses_unapproved(c
         def __init__(self):
             self.calls = []
 
-        def create(self, range_id: str, profile: str = "baseline", replicas: int = 1):
+        def create(self, range_id: str, profile: str = "baseline", replicas: int = 1, tool_image: str | None = None):
             self.calls.append(("create", range_id, profile, replicas))
             return {"range_id": range_id, "status": "created", "profile": profile, "replicas": replicas}
 
@@ -554,7 +554,7 @@ def test_cli_run_scenario_saves_the_run_before_provisioning(empty_database_url, 
         def __init__(self, fail=False):
             self.fail = fail
 
-        def create(self, range_id: str, profile: str = "baseline", replicas: int = 1):
+        def create(self, range_id: str, profile: str = "baseline", replicas: int = 1, tool_image: str | None = None):
             with psycopg.connect(empty_database_url, autocommit=True) as other:
                 seen_during_create.append(
                     other.execute(
@@ -850,6 +850,47 @@ def test_scenario_steps_and_pass_checks_round_trip_and_update_in_database(conn, 
         "INSERT INTO ocmer.test_steps (test_case_id, step_number, action_type, target_endpoint, expected_status_code)"
         " VALUES (%s, 9, 'HTTP_POST', '/login', 404)",
         (tc_id,),
+    )
+
+
+def test_where_each_step_runs_round_trips_and_is_checked_in_database(conn, example_data):
+    """2.6.2: each step's run_in saves and loads back, one without it reads back without it, and the
+    table refuses any other place (0009). The tool image is a setting, saved with the others."""
+    data = copy.deepcopy(example_data)
+    data["scenario_id"] = "scn-run-in-round-trip"
+    data["scenario_name"] = "Where steps run round-trip check"
+    data["environment_config"] = {"profile": "lab", "tool_image": "alpine:3.20"}
+    data["test_cases"][0]["steps"] = [
+        {"action_type": "CLI_COMMAND", "command": "ping -c 1 linux-target", "expected_exit_code": 0, "run_in": "tool"},
+        {"action_type": "CLI_COMMAND", "command": "test -d /target-data", "expected_exit_code": 0, "run_in": "target"},
+        {"action_type": "CLI_COMMAND", "command": "true", "expected_exit_code": 0},
+    ]
+    data["test_cases"][1].pop("steps", None)
+
+    plan_id = save_scenario(conn, Scenario.model_validate(data))
+    loaded = load_scenario(conn, data["scenario_id"])
+    assert loaded.model_dump(exclude_none=True) == data
+    assert loaded.tool_image == "alpine:3.20"
+
+    rows = conn.execute(
+        """
+        SELECT ts.step_number, ts.run_in
+        FROM ocmer.test_plan_cases pc
+        JOIN ocmer.test_steps ts ON ts.test_case_id = pc.test_case_id
+        WHERE pc.plan_id = %s
+        ORDER BY pc.execution_order, ts.step_number
+        """,
+        (plan_id,),
+    ).fetchall()
+    assert rows == [(1, "tool"), (2, "target"), (3, None)]
+
+    tc_id = conn.execute("SELECT test_case_id FROM ocmer.test_plan_cases WHERE plan_id = %s LIMIT 1", (plan_id,)).fetchone()[0]
+    rejects(
+        conn,
+        "INSERT INTO ocmer.test_steps (test_case_id, step_number, action_type, payload_template, expected_status_code, run_in)"
+        " VALUES (%s, 9, 'CLI_COMMAND', 'true', 0, %s)",
+        (tc_id, "host"),
+        errors.CheckViolation,
     )
 
 

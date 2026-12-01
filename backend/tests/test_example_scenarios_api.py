@@ -49,8 +49,8 @@ def test_the_example_files_come_first_then_the_ai_catalogs_templates(client):
         *(("example_file", path.stem) for path in EXAMPLE_FILES),
         *(("ai_template", template["template_id"]) for template in CATALOG["templates"]),
     ]
-    # Today's: three example files and the catalog's two templates.
-    assert len(EXAMPLE_FILES) == 3
+    # Today's: four example files (the fourth, tool-network-check, from 2.6.2) and the catalog's two templates.
+    assert len(EXAMPLE_FILES) == 4
     assert len(CATALOG["templates"]) == 2
 
 

@@ -1,0 +1,89 @@
+{
+  "scenario_format_version": "1.0",
+  "scenario_id": "scn-tool-network-check",
+  "scenario_name": "Tool container network check",
+  "description": "Starts an Alpine tool container next to two lab targets and checks, from inside it, that the run's private network reaches the targets and nothing else: not the internet, the OCMER backend or its database. The last check runs in a target.",
+  "target_template": "linux-basic",
+  "vulnerability": {
+    "id": "OCMER-NET-004",
+    "name": "Range network isolation",
+    "version": "1.0"
+  },
+  "environment_config": {
+    "profile": "lab",
+    "replicas": "2",
+    "tool_image": "alpine:3.20"
+  },
+  "test_cases": [
+    {
+      "test_case_id": "tc-reach-targets",
+      "action": "From the tool container, ping the targets by their service name, linux-target.",
+      "expected_outcome": "A target answers.",
+      "steps": [
+        {
+          "action_type": "CLI_COMMAND",
+          "command": "ping -c 1 -W 2 linux-target",
+          "expected_exit_code": 0,
+          "timeout_seconds": 10,
+          "run_in": "tool"
+        }
+      ]
+    },
+    {
+      "test_case_id": "tc-no-internet",
+      "action": "From the tool container, try to reach the internet by name and by address.",
+      "expected_outcome": "Neither connects.",
+      "steps": [
+        {
+          "action_type": "CLI_COMMAND",
+          "command": "! wget -q -T 5 -O /dev/null http://example.com",
+          "expected_exit_code": 0,
+          "timeout_seconds": 15,
+          "run_in": "tool"
+        },
+        {
+          "action_type": "CLI_COMMAND",
+          "command": "! nc -w 3 1.1.1.1 443 </dev/null",
+          "expected_exit_code": 0,
+          "timeout_seconds": 10,
+          "run_in": "tool"
+        }
+      ]
+    },
+    {
+      "test_case_id": "tc-no-backend-or-database",
+      "action": "From the tool container, try to reach the OCMER backend and its database on this computer.",
+      "expected_outcome": "Neither connects.",
+      "steps": [
+        {
+          "action_type": "CLI_COMMAND",
+          "command": "! nc -w 3 host.docker.internal 8000 </dev/null",
+          "expected_exit_code": 0,
+          "timeout_seconds": 10,
+          "run_in": "tool"
+        },
+        {
+          "action_type": "CLI_COMMAND",
+          "command": "! nc -w 3 host.docker.internal 5432 </dev/null",
+          "expected_exit_code": 0,
+          "timeout_seconds": 10,
+          "run_in": "tool"
+        }
+      ]
+    },
+    {
+      "test_case_id": "tc-target-profile",
+      "action": "In a target, read the profile from its configuration file.",
+      "expected_outcome": "The target has the lab configuration, which the tool container doesn't get.",
+      "steps": [
+        {
+          "action_type": "CLI_COMMAND",
+          "command": "cat /etc/ocmer/config/target.conf",
+          "expected_exit_code": 0,
+          "expected_output": "profile=lab",
+          "timeout_seconds": 10
+        }
+      ]
+    }
+  ]
+}

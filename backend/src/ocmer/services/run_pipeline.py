@@ -75,6 +75,7 @@ from typing import Any, Protocol
 
 import psycopg
 
+from ocmer.api.schemas.scenarios import TestStep
 from ocmer.config import settings
 from ocmer.db.runs import (
     InvalidRunTransition,
@@ -95,6 +96,8 @@ from ocmer.db.runs import (
 from ocmer.db.setup import with_timeout
 from ocmer.services.kill_switch import Cleanup, cleanup_result, named_leftovers
 from ocmer.services.range_lifecycle import (
+    TARGET_ROLE,
+    TOOL_ROLE,
     DockerComposeRangeLifecycle,
     DuplicateRangeError,
     RangeError,
@@ -242,13 +245,27 @@ def _save_attack_footprint_nonfatal(conn: psycopg.Connection, run_key: str) -> N
         logger.warning("range_id=%s op=pipeline event=footprint_not_saved error=%s", run_key, error)
 
 
+def containers_for_step(environment: dict[str, Any], step: TestStep) -> list[str]:
+    """The containers a step can run in (2.6.2), from the running environment as the lifecycle's start reports it.
+
+    A step whose run_in is "tool" runs in the run's tool container, so the answer is that one
+    container. Any other step runs in a target, so the answer is every target; which one a step
+    uses when there are several replicas is 2.6.3's to decide. An empty answer means the
+    environment has no such container, which the scenario check (a "tool" step needs a tool
+    image) and provisioning (a tool image gets a tool container) rule out.
+    """
+    wanted = TOOL_ROLE if step.runs_in_tool else TARGET_ROLE
+    return [entry["name"] for entry in environment.get("containers", []) if entry.get("role", TARGET_ROLE) == wanted]
+
+
 def execute_test_cases(conn: psycopg.Connection, test_plan: TestPlan, environment: dict[str, Any]) -> None:
     """Execute the run's test cases against its running environment. Not built yet: 2.6.3 goes here.
 
     The pipeline calls this once the environment is up and the run is running. For each test case
     in test_plan.scenario.test_cases, in order, carry it out against environment (as the
-    lifecycle's start reports it, with each container's name) and save how it turned out with
-    record_test_result(conn, test_plan.run_key, ...).
+    lifecycle's start reports it, with each container's name and role) and save how it turned out
+    with record_test_result(conn, test_plan.run_key, ...). containers_for_step says where each of
+    its steps runs: a target, or the tool container when the scenario has a tool image (2.6.2).
 
     Return when every test case has a result. The pipeline then finishes the run from the saved
     results (overall_result) and tears the environment down, so don't do either here.
@@ -257,10 +274,9 @@ def execute_test_cases(conn: psycopg.Connection, test_plan: TestPlan, environmen
     the run, and from that moment no result is recorded. The pipeline waits for the kill: if it
     finishes, the pipeline stops and cleans up. If it fails, the pipeline calls this again with
     only the test cases that still have no result, so the refused one runs again (5.14.3). The kill
-    removes the target before anything else, which ends a step running in it with docker exec. A
-    step that runs anywhere else would have to notice the kill itself. Any other exception ends the
-    run as error, with the
-    exception as the reason.
+    removes the targets and the tool container before anything else, which ends a step running in
+    either with docker exec. A step that runs anywhere else would have to notice the kill itself.
+    Any other exception ends the run as error, with the exception as the reason.
     """
 
 

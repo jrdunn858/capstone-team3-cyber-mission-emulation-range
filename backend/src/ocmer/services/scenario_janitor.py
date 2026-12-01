@@ -628,16 +628,22 @@ def _status_and_baseline(
 ) -> tuple[dict, Baseline]:
     """The range's status report and its loaded baseline, after the checks verify and cleanup share.
 
-    Both need the range's containers, all of them running (in-place work happens
+    Both need the range's targets, all of them running (in-place work happens
     through ``docker exec``), and the baseline to measure against: the range's
     recorded profile by default, or ``profile``/``manifest_path`` when given
-    (tests, baseline development). Raises the same errors both report, with
-    ``what`` naming the operation in the messages: ``RangeNotFoundError`` for an
-    unknown range, ``RangeOperationError`` when containers aren't running, and
+    (tests, baseline development). The report's containers are the targets only:
+    a range's tool container (2.6.2) is a scenario's tool image, which the
+    target baseline says nothing about, and it's removed with the range rather
+    than cleaned. Raises the same errors both report, with ``what`` naming the
+    operation in the messages: ``RangeNotFoundError`` for an unknown range,
+    ``RangeOperationError`` when containers aren't running, and
     ``BaselineError`` when the range has no recorded profile and none was given,
     or the manifest is the problem.
     """
     report = lifecycle.status(range_id)
+    # A container without a role is a target, as every container was before the tool container.
+    targets = [entry for entry in report["containers"] if entry.get("role", "target") == "target"]
+    report = {**report, "containers": targets}
     if not report["containers"]:
         raise RangeNotFoundError(f"range {range_id!r} has no containers to {what}")
     not_running = [c["name"] for c in report["containers"] if c["status"] != "running"]
