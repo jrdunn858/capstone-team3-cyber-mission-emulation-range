@@ -22,8 +22,22 @@ Object.assign(SERVED.properties!.target_template!, { enum: ['linux-basic'], defa
 const EXAMPLES: ExampleScenario[] = [
   { example_id: 'minimal-baseline', source: 'example_file', scenario: minimalBaseline as Scenario },
   { example_id: 'multi-step-audit', source: 'example_file', scenario: multiStepAudit as Scenario },
-  { example_id: 'linux-basic-os-check', source: 'ai_template', scenario: aiCatalog.templates[0]!.scenario as Scenario },
+  {
+    example_id: 'linux-basic-os-check',
+    source: 'ai_template',
+    scenario: aiCatalog.templates[0]!.scenario as Scenario,
+    supported_goals: aiCatalog.templates[0]!.supported_goals,
+  },
 ]
+
+/** POST /api/scenarios/drafts's answer: the template's scenario, saved under -2 since its ID was taken. */
+const DRAFT = {
+  scenario_id: 'scn-linux-basic-os-check-2',
+  scenario_name: 'Linux target operating system check (2)',
+  approval_status: 'pending_approval',
+  template_id: 'linux-basic-os-check',
+  model: 'llama3.2:3b',
+}
 
 enableAutoUnmount(afterEach)
 
@@ -54,6 +68,7 @@ async function page(examples: ExampleScenario[] | 'fail' = EXAMPLES) {
     routes: [
       { path: '/scenarios/new', name: 'scenario-new', component: ScenarioFormView },
       { path: '/scenarios/:scenarioId', name: 'scenario-detail', component: { template: '<p>Saved</p>' } },
+      { path: '/scenarios/:scenarioId/review', name: 'scenario-review', component: { template: '<p>Review</p>' } },
     ],
   })
   await router.push('/scenarios/new')
@@ -63,7 +78,7 @@ async function page(examples: ExampleScenario[] | 'fail' = EXAMPLES) {
   })
   await settle()
   await flushPromises()
-  return { wrapper, store: useScenarioFormStore() }
+  return { wrapper, store: useScenarioFormStore(), router }
 }
 
 /** The dropdown whose input has this id: the example list is "start-from", a field "field-<path>". */
@@ -88,6 +103,94 @@ async function pick(wrapper: VueWrapper, key: string) {
 }
 
 const button = (wrapper: VueWrapper, label: string) => wrapper.findAll('button').find((found) => found.text() === label)
+
+describe('Draft with AI', () => {
+  const GOAL = aiCatalog.templates[0]!.supported_goals[1]!
+
+  /** Choose a goal in Draft with AI's list. */
+  async function choose(wrapper: VueWrapper, goal: string) {
+    dropdown(wrapper, 'draft-goal').vm.$emit('update:modelValue', goal)
+    await flushPromises()
+  }
+
+  it("lists the AI planner's goals under each template's name, and drafts only once one is chosen", async () => {
+    const { wrapper } = await page()
+
+    expect(dropdown(wrapper, 'draft-goal').props('options')).toEqual([
+      {
+        label: aiCatalog.templates[0]!.scenario.scenario_name,
+        items: aiCatalog.templates[0]!.supported_goals.map((goal) => ({ label: goal, value: goal })),
+      },
+    ])
+    expect(button(wrapper, 'Draft with AI')!.attributes('disabled')).toBeDefined()
+    await choose(wrapper, GOAL)
+    expect(button(wrapper, 'Draft with AI')!.attributes('disabled')).toBeUndefined()
+  })
+
+  it("drafts for the chosen goal and opens the draft's review page, with the form left as it was", async () => {
+    const { wrapper, store, router } = await page()
+    store.draft!.description = 'My own words'
+    api.reply('POST', '/api/scenarios/drafts', { status: 201, json: DRAFT })
+    await choose(wrapper, GOAL)
+
+    await button(wrapper, 'Draft with AI')!.trigger('click')
+    await flushPromises()
+
+    expect(api.calls.filter((call) => call.method === 'POST')).toEqual([
+      { method: 'POST', path: '/api/scenarios/drafts', body: { goal: GOAL } },
+    ])
+    expect(router.currentRoute.value.fullPath).toBe(`/scenarios/${DRAFT.scenario_id}/review`)
+    expect(store.draft?.description).toBe('My own words')
+  })
+
+  it('says it is drafting, with Save and both lists off, until the AI answers', async () => {
+    const { wrapper, store } = await page()
+    // A form ready to save, so Save is on until drafting starts.
+    store.startFrom(EXAMPLES[0]!)
+    Object.assign(store.draft!, { scenario_id: 'scn-mine', scenario_name: 'Mine' })
+    await flushPromises()
+    expect(button(wrapper, 'Save scenario')!.attributes('disabled')).toBeUndefined()
+    const release = api.hold('POST', '/api/scenarios/drafts', { status: 201, json: DRAFT })
+    await choose(wrapper, GOAL)
+
+    await button(wrapper, 'Draft with AI')!.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[role="status"]').text()).toBe('Drafting… this can take a minute or two.')
+    expect(button(wrapper, 'Save scenario')!.attributes('disabled')).toBeDefined()
+    expect(dropdown(wrapper, 'draft-goal').props('disabled')).toBe(true)
+    expect(dropdown(wrapper, 'start-from').props('disabled')).toBe(true)
+    await release()
+    await flushPromises()
+    expect(wrapper.find('[role="status"]').text()).toBe('')
+  })
+
+  it('says why no draft was saved, and stays on the page so it can be tried again', async () => {
+    const { wrapper, router } = await page()
+    api.reply('POST', '/api/scenarios/drafts', {
+      status: 502,
+      json: { detail: 'Ollama returned an invalid scenario response structure.' },
+    })
+    await choose(wrapper, GOAL)
+
+    await button(wrapper, 'Draft with AI')!.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain(
+      "No draft was saved: the AI's answer couldn't be used. Drafting again often works. " +
+        '(Ollama returned an invalid scenario response structure.)',
+    )
+    expect(router.currentRoute.value.name).toBe('scenario-new')
+    expect(button(wrapper, 'Draft with AI')!.attributes('disabled')).toBeUndefined()
+  })
+
+  it("says there are no goals to draft for when the examples couldn't be loaded", async () => {
+    const { wrapper } = await page('fail')
+
+    expect(dropdown(wrapper, 'draft-goal').props('disabled')).toBe(true)
+    expect(wrapper.text()).toContain("No goals to draft for: the AI planner's templates couldn't be loaded.")
+  })
+})
 
 describe('the target template', () => {
   it('is a dropdown of the listed templates, with the only one chosen', async () => {

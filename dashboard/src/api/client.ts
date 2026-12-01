@@ -30,6 +30,7 @@ import type {
   RejectRequest,
   RunDetail,
   RunSummary,
+  SavedDraft,
   SavedScenario,
   SavedScenarioDetail,
   ScenarioSchema,
@@ -212,6 +213,20 @@ export function listExampleScenarios(): Promise<ExampleScenario[]> {
  */
 export function saveScenario(scenario: Record<string, unknown>): Promise<SavedScenario> {
   return request('POST', '/api/scenarios', scenario)
+}
+
+/**
+ * Have the AI planner draft a scenario for a goal, and save the draft waiting for approval
+ * (POST /api/scenarios/drafts). It can't be run until a person approves it on its review page.
+ *
+ * Used by the scenario form store when the operator selects Draft with AI on the New scenario page
+ * (task 5.5.2), with one of the goals the AI templates support (ExampleScenario.supported_goals).
+ * Drafting can take a minute or two. Rejects with ApiError status 422 when the goal is blank or too
+ * long or the AI planner has no template for it, 502 when the AI's answer can't be used, 503 when
+ * Ollama or the database can't be reached, and 504 when Ollama takes too long. Nothing is saved then.
+ */
+export function draftScenario(goal: string): Promise<SavedDraft> {
+  return request('POST', '/api/scenarios/drafts', { goal })
 }
 
 /**

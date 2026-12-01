@@ -51,13 +51,14 @@ remains.
 | GET | `/api/scenarios/{scenario_id}` | 200 `SavedScenarioDetail` | 404, 503 | 5.5.5 |
 | DELETE | `/api/scenarios/{scenario_id}` | 204, no body | 404, 409 if it has runs, 503 | 5.5.5 |
 | POST | `/api/scenarios` | 201 `SavedScenario` | 409 if the ID is already saved or the name is in use, 422 `ScenarioInvalid` (also for an ID that names a page), 503 | 5.5.1 |
+| POST | `/api/scenarios/drafts` | 201 `SavedDraft`: the AI's draft, saved waiting for approval | 422 for a missing, blank or too-long goal or one the AI has no template for, 502 if the AI's answer can't be used, 503 if Ollama or the database can't be reached, 504 if Ollama is too slow | 5.5.2 |
 | POST | `/api/scenarios/{scenario_id}/approve` | 200 `PlanDecision` | 404, 409 if rejected, 422, 503 | 5.5.1 |
 | POST | `/api/scenarios/{scenario_id}/reject` | 200 `PlanDecision` | 404, 409 if approved, 422, 503 | 5.5.1 |
 | POST | `/api/scenarios/{scenario_id}/runs` | 201 `RunSummary`, the new run, which is pending | 404, 409 if it isn't approved or its settings can't be used, 503 | 5.5.4 |
 | POST | `/api/scenarios/validate` | 200 `Scenario` | 422 `ScenarioInvalid` | 2.2.1 |
 | GET | `/api/scenarios/approval-counts` | 200 `ApprovalCounts` | 503 | 5.11.3 |
 | GET | `/api/scenarios/schema` | 200 the scenario format, the JSON Schema that saving checks a scenario against, with the allowed target templates listed | 500 if its file is missing or isn't valid JSON | 5.5.2 |
-| GET | `/api/scenarios/examples` | 200 array of `ExampleScenario`: the example files, then the AI catalog's templates | none | 5.5.2 |
+| GET | `/api/scenarios/examples` | 200 array of `ExampleScenario`: the example files, then the AI catalog's templates with their `supported_goals` | none | 5.5.2 |
 | GET | `/api/ollama/status` | 200 `OllamaStatus` | 502, 503, 504 | 3.1 |
 
 Errors use FastAPI's `{"detail": "..."}` shape. An invalid scenario's 422 also lists each problem
@@ -356,7 +357,8 @@ run:
   Builder, 5.5.2) as approved, without a review, so its `decided_by` and `decided_at` are null.
 - `pending_approval`: an AI-drafted scenario waiting for a person to decide. The AI planner
   handoff (2.5.2) saves drafts this way, with `save_scenario(..., approval_status="pending_approval")`
-  in `backend/src/ocmer/db/scenarios.py`.
+  in `backend/src/ocmer/db/scenarios.py`, and so does `POST /api/scenarios/drafts`, the New scenario
+  form's Draft with AI (5.5.2).
 - `rejected`: it can never be run.
 
 `POST .../approve` and `.../reject` decide a plan that is waiting, and record who decided
@@ -442,7 +444,31 @@ template catalog, `data/ai/approved-templates.json`, in its order (`source` `ai_
 takes, with no `null`s, and passes the scenario check: one that can't be read or doesn't pass is left
 out, and the server log says why. Everything is read on each request, so a new example shows at once.
 It needs no database. The form leaves the example's `scenario_id` and `scenario_name` empty, for the
-operator's own.
+operator's own. An AI template's example also has `supported_goals`: the goals the AI planner drafts
+it for, which the form's Draft with AI offers. An example file has none, and the field is left out.
+
+**Drafting with AI (5.5.2).** `POST /api/scenarios/drafts` takes `{"goal": "..."}` (1 to 1,000
+characters, not only spaces; the same body as Epic 3's `POST /api/ollama/scenario`). It has the AI
+planner draft a scenario for the goal, checks the draft with the shared validator, and saves it
+waiting for approval, so it can't be run until a person approves it on its review page. It answers
+**201** with `SavedDraft`: `scenario_id`, `scenario_name`, `approval_status` (`pending_approval`),
+`template_id` (the AI catalog template it was made from) and `model`. The dashboard then opens
+`/scenarios/{scenario_id}/review`.
+
+- A draft never replaces a saved scenario. The AI often keeps its template's ID and name, so when a
+  saved scenario has the ID, `-2`, `-3` and so on is added, and when one has the name, ` (2)`,
+  ` (3)` and so on, shortened if needed to fit 93 and 150 characters. An ID that names a page gets
+  the same.
+- The AI planner's errors are answered as they are: **422** for a goal it has no template for,
+  **502** for an answer it can't use, **503** when Ollama can't be reached and **504** when it's too
+  slow. A draft that the AI planner accepts but the shared validator refuses is also **502**, and is
+  logged as a rejected scenario. A missing, blank or too-long goal gets FastAPI's own **422**, and
+  the AI isn't asked. Nothing is saved after any error.
+- Drafting can take a minute or two (Ollama's limit is `OCMER_OLLAMA_GENERATION_TIMEOUT_SECONDS`,
+  120 by default). The goal, template and model go to the server log with the draft's ID, since
+  the database doesn't keep them yet (Epic 3, 3.4.2).
+- Goals worded like a template's `supported_goals` work best, which is why the form offers only
+  those.
 
 ### Listing, reading and deleting saved scenarios
 

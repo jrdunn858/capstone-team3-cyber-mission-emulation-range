@@ -373,6 +373,11 @@ export interface ExampleScenario {
   source: 'example_file' | 'ai_template'
   /** The example, in the shape POST /api/scenarios takes. A description or vulnerability ID it hasn't got is left out. */
   scenario: Scenario
+  /**
+   * For an AI template: the goals the AI planner drafts it for, which the New scenario page's Draft with
+   * AI offers (POST /api/scenarios/drafts). Left out for an example file.
+   */
+  supported_goals?: string[]
 }
 
 /**
@@ -383,6 +388,18 @@ export interface SavedScenario {
   scenario_id: string
   scenario_name: string
   approval_status: ApprovalStatus
+}
+
+/**
+ * The AI draft that was just saved, waiting for approval. Returned by POST /api/scenarios/drafts (client
+ * draftScenario) when Draft with AI on the New scenario page (5.5.2) has the AI planner draft one. Its
+ * ID and name are the AI's, with -2 or (2) and so on added when a saved scenario already has them.
+ */
+export interface SavedDraft extends SavedScenario {
+  /** The AI catalog template it was drafted from, e.g. "linux-basic-os-check". */
+  template_id: string
+  /** The Ollama model that drafted it. */
+  model: string
 }
 
 /**

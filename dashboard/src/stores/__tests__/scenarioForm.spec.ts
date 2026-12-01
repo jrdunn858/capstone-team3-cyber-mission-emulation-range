@@ -11,6 +11,7 @@ import { useScenarioFormStore } from '@/stores/scenarioForm'
 import formatFile from '../../../../data/scenario.schema.json'
 import minimalBaseline from '../../../../data/examples/valid/minimal-baseline.json'
 import multiStepAudit from '../../../../data/examples/valid/multi-step-audit.json'
+import aiCatalog from '../../../../data/ai/approved-templates.json'
 
 /** The format as GET /api/scenarios/schema serves it: its one template listed and chosen. */
 const SERVED = structuredClone(formatFile) as ScenarioSchema
@@ -62,6 +63,99 @@ describe('load', () => {
     expect(store.examplesError).toBe('Internal Server Error')
     expect(store.error).toBeNull()
     expect(store.draft).toEqual(emptyValue(SERVED, SERVED))
+  })
+})
+
+/** The AI catalog's templates as GET /api/scenarios/examples answers them, with their goals. */
+const [OS_CHECK, WORKDIR] = aiCatalog.templates.map(
+  (template): ExampleScenario => ({
+    example_id: template.template_id,
+    source: 'ai_template',
+    scenario: template.scenario as Scenario,
+    supported_goals: template.supported_goals,
+  }),
+)
+const GOAL = OS_CHECK!.supported_goals![1]!
+
+/** POST /api/scenarios/drafts's answer: OS_CHECK's scenario, saved under -2 since the template's ID was taken. */
+const DRAFT = {
+  scenario_id: 'scn-linux-basic-os-check-2',
+  scenario_name: 'Linux target operating system check (2)',
+  approval_status: 'pending_approval',
+  template_id: 'linux-basic-os-check',
+  model: 'llama3.2:3b',
+}
+
+describe('Draft with AI', () => {
+  it("offers each AI template's goals under its scenario's name, and nothing for an example file", async () => {
+    const store = await loaded([MINIMAL, OS_CHECK!, { ...WORKDIR!, supported_goals: [] }])
+
+    expect(store.goalGroups).toEqual([{ label: OS_CHECK!.scenario.scenario_name, goals: OS_CHECK!.supported_goals }])
+  })
+
+  it('sends the goal, and answers with the draft, drafting meanwhile and leaving the form as it was', async () => {
+    const store = await loaded([OS_CHECK!])
+    store.draft!.description = 'My own words'
+    const typed = JSON.stringify(store.draft)
+    const release = api.hold('POST', '/api/scenarios/drafts', { status: 201, json: DRAFT })
+
+    const drafting = store.draftWithAi(GOAL)
+    expect(store.drafting).toBe(true)
+    await release()
+
+    expect(await drafting).toBe(DRAFT.scenario_id)
+    expect(store.drafting).toBe(false)
+    expect(store.draftError).toBeNull()
+    expect(api.calls.at(-1)).toEqual({ method: 'POST', path: '/api/scenarios/drafts', body: { goal: GOAL } })
+    expect(JSON.stringify(store.draft)).toBe(typed)
+    // The form's "already used" checks know the draft's ID and name now.
+    expect(store.savedIds?.has(DRAFT.scenario_id)).toBe(true)
+    expect(store.savedNames?.get(DRAFT.scenario_name)).toBe(DRAFT.scenario_id)
+  })
+
+  it.each([
+    [
+      502,
+      'Ollama returned an invalid scenario response structure.',
+      "No draft was saved: the AI's answer couldn't be used. Drafting again often works. " +
+        '(Ollama returned an invalid scenario response structure.)',
+    ],
+    [
+      504,
+      'Ollama took too long to generate a response.',
+      'No draft was saved: the AI took too long to answer. Try again. (Ollama took too long to generate a response.)',
+    ],
+    [
+      503,
+      'Could not reach Ollama. Start the Ollama service and check OCMER_OLLAMA_BASE_URL.',
+      'No draft was saved. Could not reach Ollama. Start the Ollama service and check OCMER_OLLAMA_BASE_URL.',
+    ],
+    [
+      422,
+      'The goal is not supported by the available scenario templates.',
+      'No draft was saved. The goal is not supported by the available scenario templates.',
+    ],
+  ])('says why no draft was saved after a %i', async (status, detail, message) => {
+    const store = await loaded([OS_CHECK!])
+    api.reply('POST', '/api/scenarios/drafts', { status, json: { detail } })
+
+    expect(await store.draftWithAi(GOAL)).toBeNull()
+
+    expect(store.draftError).toBe(message)
+    expect(store.drafting).toBe(false)
+  })
+
+  it('clears the last reason when drafting again', async () => {
+    const store = await loaded([OS_CHECK!])
+    api.reply('POST', '/api/scenarios/drafts', 'no answer')
+    await store.draftWithAi(GOAL)
+    expect(store.draftError).toMatch(/^No draft was saved\. Could not reach the API server\./)
+    const release = api.hold('POST', '/api/scenarios/drafts', { status: 201, json: DRAFT })
+
+    const drafting = store.draftWithAi(GOAL)
+    expect(store.draftError).toBeNull()
+    await release()
+    expect(await drafting).toBe(DRAFT.scenario_id)
   })
 })
 

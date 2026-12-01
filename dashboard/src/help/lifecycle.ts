@@ -114,22 +114,12 @@ export const STEPS: LifecycleStep[] = [
     link: { label: 'Open New scenario', to: '/scenarios/new' },
     details: {
       dashboard:
-        'The New scenario page: choose the target template from a list, or start from one of the examples ' +
-        'and change it, then save it. A scenario you write is approved, so it can be run straight away. ' +
-        'Every saved scenario is on the Scenarios page.',
+        "The New scenario page. Draft with AI: choose one of the AI planner's goals, and the draft it makes " +
+        'opens for review, waiting for your approval. Or write one yourself: choose the target template from a ' +
+        'list, or start from one of the examples and change it, then save it. A scenario you write is approved, ' +
+        'so it can be run straight away. Every saved scenario is on the Scenarios page.',
       remaining: [
         { title: 'Steps and a pass check in the scenario format', task: '2.6.1', epic: 2, jira: ['SCRUM-251'] },
-        {
-          title: 'Draft a scenario with AI on the New scenario page',
-          task: '5.5.2',
-          epic: 5,
-          // The dashboard's box waits on 3.4.2's endpoint, which saves a draft for review.
-          jira: ['SCRUM-44', 'SCRUM-186'],
-          forNow:
-            'Draft one from the command line with `generate_scenario.py "your goal" --save`. It then waits on ' +
-            'the Scenarios page for review. Goals worded like the AI\'s examples, such as "Verify that the target ' +
-            'runs Ubuntu 24.04", work best; other wording often gets an error.',
-        },
         {
           title: 'Change or delete a saved scenario from the dashboard',
           jira: [],
@@ -148,14 +138,7 @@ export const STEPS: LifecycleStep[] = [
         'Saving a scenario checks it and creates its test plan. One you write is approved straight away, and ' +
         'an AI draft waits. Open it from the Scenarios page and select Review to approve it, or reject it with ' +
         'a reason. A rejected plan never runs.',
-      remaining: [
-        {
-          title: 'Approval workflow and audit',
-          task: '3.4.1 to 3.4.4',
-          epic: 3,
-          jira: ['SCRUM-185', 'SCRUM-186', 'SCRUM-187', 'SCRUM-188'],
-        },
-      ],
+      remaining: [],
     },
   },
   {
