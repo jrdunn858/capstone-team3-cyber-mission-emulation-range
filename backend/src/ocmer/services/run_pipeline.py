@@ -6,7 +6,8 @@ run_pipeline does everything after that, in this order:
     provision   create the run's environment under its run ID and start it   provision_environment
     look        the first look at the targets (Epic 4.7.2)                   RunEnvironmentCollector
     start       the environment is up, so the run becomes running            mark_run_started
-    execute     the test cases are executed                                  execute_test_cases
+    execute     the test cases are executed, with a look at the targets      execute_test_cases
+                after each one that ran
     finish      passed if every test case passed, otherwise failed           overall_result, finish_run
     look        the last look at the targets, while they still exist
     tear down   remove the environment, check that nothing is left and       tear_down_environment,
@@ -19,10 +20,12 @@ record_metrics (5.14.2). A sample that can't be taken is skipped, and nothing ab
 stop a run.
 
 Each look records the targets' state, a probe of each running target and, the first time, the OS
-it reports, in the run's environment_events.jsonl (Epic 4.7.2). They come before the run starts
-and after it finishes, so their docker exec calls aren't counted in the run's time. After a kill
-or a failure the last look is made before the teardown, and finds nothing once a kill has removed
-the targets. The footprint pairs the run's attacker events with what the looks observed, and is
+it reports, in the run's environment_events.jsonl (Epic 4.7.2). The first and last come before the
+run starts and after it finishes, so their docker exec calls aren't counted in the run's time.
+Between them there's a look after each test case that ran, tagged with its ID (2.6.3), which isn't
+counted in the test case's own time. After a kill or a failure the last look is made before the
+teardown, and finds nothing once a kill has removed the targets. The footprint pairs the run's
+attacker events with what the looks observed, each test case's commands with its own look, and is
 saved in attack_footprint.json. Nothing about looking or the footprint can stop a run, change how
 it ended or keep its environment from being torn down: a look that fails is left out, and so is a
 footprint that can't be saved.
@@ -60,10 +63,8 @@ start_pipeline runs it in a background thread instead, so an API request can ans
 the run is created. run_saved_scenario creates the run and runs the pipeline in one call, for
 the command line (scripts/run_scenario.py --pipeline).
 
-Left for later tasks:
-
-- 2.6.3 executes the test cases. Until then execute_test_cases does nothing, so every test case
-  ends as not_run and every run as failed.
+The test cases are executed by ocmer.services.step_execution (2.6.3): each step's command with
+docker exec in its container, judged by its pass check, and each step logged as an attacker event.
 """
 
 import dataclasses
@@ -75,7 +76,6 @@ from typing import Any, Protocol
 
 import psycopg
 
-from ocmer.api.schemas.scenarios import TestStep
 from ocmer.config import settings
 from ocmer.db.runs import (
     InvalidRunTransition,
@@ -95,9 +95,8 @@ from ocmer.db.runs import (
 )
 from ocmer.db.setup import with_timeout
 from ocmer.services.kill_switch import Cleanup, cleanup_result, named_leftovers
+from ocmer.services import step_execution
 from ocmer.services.range_lifecycle import (
-    TARGET_ROLE,
-    TOOL_ROLE,
     DockerComposeRangeLifecycle,
     DuplicateRangeError,
     RangeError,
@@ -197,14 +196,18 @@ def _carry_out(
         monitor = _start_monitor(run_key, lifecycle, save_each_sample)
         # The first look at the targets (4.7.2), before the run starts, so it isn't in the run's time.
         environment_collector = _start_environment_collection(run_key, lifecycle)
+        # A look after each test case that ran, tagged with its ID (2.6.3); none without the collector.
+        look = None if environment_collector is None else _look_for_test_case(environment_collector)
         # Each change waits out a kill in progress, and is made again if the kill fails.
         unless_killed(conn, run_key, lambda: mark_run_started(conn, run_key))
         unless_killed(
             conn,
             run_key,
-            lambda: execute_test_cases(conn, test_plan, environment),
+            lambda: execute_test_cases(conn, test_plan, environment, look=look),
             # After a failed kill: the test cases with no result yet, the refused one among them.
-            again=lambda: execute_test_cases(conn, _with_pending_test_cases(conn, test_plan), environment),
+            again=lambda: execute_test_cases(
+                conn, _with_pending_test_cases(conn, test_plan), environment, look=look
+            ),
         )
         # Measured while the run is active, so stopped before it's finished.
         _stop_monitor(conn, run_key, monitor)
@@ -245,39 +248,36 @@ def _save_attack_footprint_nonfatal(conn: psycopg.Connection, run_key: str) -> N
         logger.warning("range_id=%s op=pipeline event=footprint_not_saved error=%s", run_key, error)
 
 
-def containers_for_step(environment: dict[str, Any], step: TestStep) -> list[str]:
-    """The containers a step can run in (2.6.2), from the running environment as the lifecycle's start reports it.
+# Where each step runs (2.6.2); kept here too, where 2.6.2 first put it.
+containers_for_step = step_execution.containers_for_step
 
-    A step whose run_in is "tool" runs in the run's tool container, so the answer is that one
-    container. Any other step runs in a target, so the answer is every target; which one a step
-    uses when there are several replicas is 2.6.3's to decide. An empty answer means the
-    environment has no such container, which the scenario check (a "tool" step needs a tool
-    image) and provisioning (a tool image gets a tool container) rule out.
+
+def execute_test_cases(
+    conn: psycopg.Connection,
+    test_plan: TestPlan,
+    environment: dict[str, Any],
+    *,
+    look: Callable[[str], None] | None = None,
+) -> None:
+    """Execute the run's test cases against its running environment (2.6.3, ocmer.services.step_execution).
+
+    The pipeline calls this once the environment is up and the run is running, with environment as
+    the lifecycle's start reports it, each container with its name and role. Each test case's steps
+    run in order in their containers, and each test case's result is saved with record_test_result.
+    After each test case that ran, look takes a look at the targets for it (the run's environment
+    collector, 4.7.2), when the pipeline has one. It returns when every test case has a result. The
+    pipeline then finishes the run from the saved results (overall_result) and tears the environment
+    down.
+
+    InvalidRunTransition from record_test_result is let through: it means an operator is killing
+    the run, or OCMER is stopping it at its time limit, and from that moment no result is recorded.
+    The pipeline waits for the kill: if it finishes, the pipeline stops and cleans up. If it fails,
+    the pipeline calls this again with only the test cases that still have no result, so the refused
+    one runs again (5.14.3). The kill removes the targets and the tool container before anything
+    else, which ends a step running in either with docker exec. Any other exception ends the run as
+    error, with the exception as the reason.
     """
-    wanted = TOOL_ROLE if step.runs_in_tool else TARGET_ROLE
-    return [entry["name"] for entry in environment.get("containers", []) if entry.get("role", TARGET_ROLE) == wanted]
-
-
-def execute_test_cases(conn: psycopg.Connection, test_plan: TestPlan, environment: dict[str, Any]) -> None:
-    """Execute the run's test cases against its running environment. Not built yet: 2.6.3 goes here.
-
-    The pipeline calls this once the environment is up and the run is running. For each test case
-    in test_plan.scenario.test_cases, in order, carry it out against environment (as the
-    lifecycle's start reports it, with each container's name and role) and save how it turned out
-    with record_test_result(conn, test_plan.run_key, ...). containers_for_step says where each of
-    its steps runs: a target, or the tool container when the scenario has a tool image (2.6.2).
-
-    Return when every test case has a result. The pipeline then finishes the run from the saved
-    results (overall_result) and tears the environment down, so don't do either here.
-
-    Let InvalidRunTransition from record_test_result pass through: it means an operator is killing
-    the run, and from that moment no result is recorded. The pipeline waits for the kill: if it
-    finishes, the pipeline stops and cleans up. If it fails, the pipeline calls this again with
-    only the test cases that still have no result, so the refused one runs again (5.14.3). The kill
-    removes the targets and the tool container before anything else, which ends a step running in
-    either with docker exec. A step that runs anywhere else would have to notice the kill itself.
-    Any other exception ends the run as error, with the exception as the reason.
-    """
+    step_execution.execute_test_cases(conn, test_plan, environment, look=look)
 
 
 def tear_down_environment(run_key: str, lifecycle: PipelineLifecycle, *, remove: bool = True) -> Cleanup:
@@ -401,6 +401,14 @@ def _start_environment_collection(
     except Exception as error:
         logger.warning("range_id=%s op=environment_collection event=start_failed error=%s", run_key, error)
         return None
+
+
+def _look_for_test_case(collector: RunEnvironmentCollector) -> Callable[[str], None]:
+    """A look at the targets for one test case, given its ID (2.6.3): the collector's capture, tagged with it.
+
+    The step runner calls it after each test case that ran, and logs and skips one that fails.
+    """
+    return lambda test_case_id: collector.capture(test_case_id=test_case_id)
 
 
 def _stop_environment_collection(collector: RunEnvironmentCollector | None) -> None:

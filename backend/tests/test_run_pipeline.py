@@ -44,8 +44,10 @@ from ocmer.services.attack_footprint_repository import get_stored_attack_footpri
 from ocmer.services.environment_collection import RunEnvironmentCollector
 from ocmer.services.environment_event_log import EnvironmentEventLog
 from ocmer.services.environment_events import ResourceObservationEvent, TargetIdentityEvent, TargetResponseEvent
+from ocmer.services.event_log import read_events
 from ocmer.services.kill_switch import Cleanup, TeardownUnavailable, tear_down_run
 from ocmer.services.range_lifecycle import RangeOperationError
+from ocmer.services.step_execution import StepRun
 from ocmer.services.stuck_runs import stop_run, stop_runs_past_their_time_limit, time_limit_reason
 
 # The Evaluation Framework (Epic 4) is a top-level package outside the backend.
@@ -80,8 +82,8 @@ def the_run(conn):
     return get_run_detail(conn, RUN)
 
 
-def pass_every_test_case(conn, plan, environment):
-    """Stands in for the step 2.6.3 will build: every test case executes and passes."""
+def pass_every_test_case(conn, plan, environment, look=None):
+    """Stands in for executing the test cases (2.6.3): every test case executes and passes."""
     for case in plan.scenario.test_cases:
         record_test_result(conn, plan.run_key, case.test_case_id, "pass")
 
@@ -125,7 +127,7 @@ def test_a_run_is_carried_from_pending_to_its_result_and_its_environment_removed
 ):
     seen = {}
 
-    def execute(conn, plan, environment):
+    def execute(conn, plan, environment, look=None):
         seen["run"] = the_run(conn)
         seen["environment"] = environment
         seen["containers"] = dict(docker.containers)
@@ -157,7 +159,7 @@ def test_the_environment_is_created_with_the_plans_profile_and_replicas(
     plan = build_test_plan(conn, scenario_id, run_key=RUN, profile="lab", replicas=2)
     registered = {}
 
-    def read_the_registry(conn, plan, environment):
+    def read_the_registry(conn, plan, environment, look=None):
         # While the environment exists, the lifecycle's registry says what it was created with.
         registry = json.loads((settings.data_dir / "ranges.json").read_text(encoding="utf-8"))
         registered.update(registry["ranges"][RUN])
@@ -201,7 +203,7 @@ def test_a_tool_image_gets_a_tool_container_that_the_steps_can_use_and_the_teard
     plan = build_test_plan(conn, tool_scenario_id, run_key=RUN)
     seen = {}
 
-    def look(conn, plan, environment):
+    def look(conn, plan, environment, look=None):
         seen["steps"] = [pipeline.containers_for_step(environment, step) for step in plan.scenario.test_cases[0].steps]
         seen["running"] = dict(docker.containers)
         pass_every_test_case(conn, plan, environment)
@@ -232,7 +234,7 @@ def test_without_a_tool_image_no_tool_container_is_created(conn, example_data, d
     plan = build_test_plan(conn, data["scenario_id"], run_key=RUN)
     seen = {}
 
-    def look(conn, plan, environment):
+    def look(conn, plan, environment, look=None):
         seen["steps"] = [pipeline.containers_for_step(environment, step) for step in plan.scenario.test_cases[0].steps]
         seen["containers"] = [entry["name"] for entry in environment["containers"]]
 
@@ -283,9 +285,150 @@ def test_where_a_step_runs():
     assert pipeline.containers_for_step({"containers": [{"name": CONTAINER, "status": "running"}]}, tool_step) == []
 
 
+# ---- Executing the test cases (2.6.3), with the docker fixture's fake running each step.
+
+
+@pytest.fixture
+def steps_scenario_id(conn, example_data):
+    """The example scenario with steps, saved and approved: two checks of the target, then a key that mustn't exist."""
+    data = json.loads(json.dumps(example_data))
+    data["scenario_id"] = "scn-with-steps"
+    data["scenario_name"] = "Example with steps"
+    data["test_cases"][0]["steps"] = [
+        {
+            "action_type": "CLI_COMMAND",
+            "command": "cat /etc/ocmer/config/target.conf",
+            "expected_exit_code": 0,
+            "expected_output": "profile=baseline",
+        },
+        {"action_type": "CLI_COMMAND", "command": "test -d /target-data", "expected_exit_code": 0},
+    ]
+    data["test_cases"][1]["steps"] = [
+        {"action_type": "CLI_COMMAND", "command": "test -e /root/.ssh/id_rsa", "expected_exit_code": 1},
+    ]
+    save_scenario(conn, Scenario.model_validate(data))
+    return data["scenario_id"]
+
+
+def test_each_test_case_is_executed_with_its_result_what_was_observed_and_how_long_it_took(
+    conn, steps_scenario_id, docker, lifecycle
+):
+    """2.6.3 AC1 and AC3: the steps run in the target, each test case's result is on the run, and a
+    failing one doesn't stop the next."""
+    docker.steps["cat /etc/ocmer/config/target.conf"] = StepRun(exit_code=0, stdout="profile=baseline\n", seconds=0.3)
+    docker.steps["test -e /root/.ssh/id_rsa"] = StepRun(exit_code=0, seconds=0.2)  # the key is there
+    plan = build_test_plan(conn, steps_scenario_id, run_key=RUN)
+
+    pipeline.run_pipeline(conn, plan, lifecycle)
+
+    run = the_run(conn)
+    assert run.status == "failed"
+    first, second = run.test_cases
+    assert (first.result, first.duration_seconds) == ("pass", 0.4)
+    assert first.actual_outcome.startswith(f"Step 1 of 2, in target {CONTAINER}: cat /etc/ocmer/config/target.conf\n")
+    assert second.result == "fail"
+    assert "Exited with 0 in 0.2 s, not 1: failed." in second.actual_outcome
+    assert docker.steps_run == [
+        (CONTAINER, "cat /etc/ocmer/config/target.conf"),
+        (CONTAINER, "test -d /target-data"),
+        (CONTAINER, "test -e /root/.ssh/id_rsa"),
+    ]
+    # 2.6.3 AC2: each step is on the run's page as an attacker event of its test case.
+    assert [(event.action, event.test_case_id) for event in read_events(RUN)] == [
+        ("command_execution", "tc-01"),
+        ("command_execution", "tc-01"),
+        ("command_execution", "tc-02"),
+    ]
+    assert (run.cleanup_status, docker.containers) == ("verified", {})
+
+
+def test_each_test_case_that_ran_gets_a_look_of_its_own_so_its_footprint_can_be_complete(
+    conn, steps_scenario_id, docker, lifecycle
+):
+    """The targets are looked at after each test case, tagged with its ID, so the attack footprint pairs
+    each test case's commands with what was seen right after them (Epic 4.7.2 and 4.8.3)."""
+    docker.steps["cat /etc/ocmer/config/target.conf"] = StepRun(exit_code=0, stdout="profile=baseline\n")
+    docker.steps["test -e /root/.ssh/id_rsa"] = StepRun(exit_code=0)  # the key is there: tc-02 fails
+
+    pipeline.run_pipeline(conn, build_test_plan(conn, steps_scenario_id, run_key=RUN), lifecycle)
+
+    events = EnvironmentEventLog(RUN).read()
+    # The first look, one for each test case, and the last.
+    assert [event.test_case_id for event in events if isinstance(event, TargetResponseEvent)] == [
+        None, "tc-01", "tc-02", None,
+    ]
+    stored = get_stored_attack_footprint(conn, RUN)
+    # Passed or failed, each test case has its commands paired with its own look, so the footprint
+    # is complete.
+    assert (stored.run_status, stored.telemetry_status, stored.missing_evidence) == ("failed", "complete", [])
+    assert [(case.test_case_id, case.evidence_status) for case in stored.test_cases] == [
+        ("tc-01", "complete"), ("tc-02", "complete"),
+    ]
+
+
+def test_a_run_whose_steps_all_pass_passes(conn, steps_scenario_id, docker, lifecycle):
+    docker.steps["cat /etc/ocmer/config/target.conf"] = StepRun(exit_code=0, stdout="profile=baseline\n")
+    docker.steps["test -e /root/.ssh/id_rsa"] = StepRun(exit_code=1)
+
+    pipeline.run_pipeline(conn, build_test_plan(conn, steps_scenario_id, run_key=RUN), lifecycle)
+
+    assert the_run(conn).status == "passed"
+
+
+def test_a_run_of_test_cases_without_steps_records_each_as_not_run_with_the_reason(conn, plan, docker, lifecycle):
+    """2.6.3 AC4."""
+    pipeline.run_pipeline(conn, plan, lifecycle)
+
+    run = the_run(conn)
+    assert [(case.result, case.actual_outcome) for case in run.test_cases] == [
+        ("not_run", "No steps, so it wasn't run."),
+        ("not_run", "No steps, so it wasn't run."),
+    ]
+    assert run.status == "failed"
+    assert docker.steps_run == []
+
+
+@pytest.fixture
+def example_with_steps(example_data):
+    """The example scenario, before saved_plan saves it, with a quick step and then one that waits."""
+    example_data["test_cases"][0]["steps"] = [
+        {"action_type": "CLI_COMMAND", "command": "cat /etc/ocmer/config/target.conf", "expected_exit_code": 0}
+    ]
+    example_data["test_cases"][1]["steps"] = [
+        {"action_type": "CLI_COMMAND", "command": "sleep 120", "expected_exit_code": 0, "timeout_seconds": 300}
+    ]
+    return example_data
+
+
+def test_a_step_in_progress_is_ended_by_the_kill_and_its_test_case_recorded_as_not_run(
+    example_with_steps, saved_plan, empty_database_url, docker, lifecycle, kill_endpoint
+):
+    started = threading.Event()
+
+    def until_the_target_goes(container, step):
+        started.set()
+        wait_for(lambda: container not in docker.containers, "the kill to remove the target")
+        return StepRun(exit_code=137, seconds=1.0)  # as docker exec reports a command its container's removal ended
+
+    docker.steps["sleep 120"] = until_the_target_goes
+
+    thread = pipeline.start_pipeline(saved_plan, lifecycle)
+    assert started.wait(WAIT)
+    response = kill_endpoint()
+    thread.join(WAIT)
+
+    assert (response.status_code, response.json()["status"]) == (202, "killed")
+    assert not thread.is_alive()
+    run = read_run(empty_database_url)
+    assert [case.result for case in run.test_cases] == ["pass", "not_run"]
+    # The step was carried out, so it's on the run's page, though its result was refused.
+    assert [event.test_case_id for event in read_events(RUN)] == ["tc-01", "tc-02"]
+    assert (run.cleanup_status, docker.containers, docker.networks) == ("verified", {}, set())
+
+
 def test_with_no_test_case_executed_the_run_ends_as_failed(conn, plan, docker, lifecycle, monkeypatch):
-    # Until 2.6.3 executes test cases, this is every run.
-    monkeypatch.setattr(pipeline, "execute_test_cases", lambda conn, plan, environment: None)
+    # As when no test case has steps: none executes, so none passes.
+    monkeypatch.setattr(pipeline, "execute_test_cases", lambda conn, plan, environment, look=None: None)
 
     pipeline.run_pipeline(conn, plan, lifecycle)
 
@@ -458,7 +601,7 @@ def test_what_the_teardown_leaves_behind_is_the_cleanup_result(conn, plan, docke
 
 
 def test_a_teardown_that_cant_be_checked_is_not_recorded_as_verified(conn, plan, docker, lifecycle, monkeypatch):
-    def docker_stops_answering(conn, plan, environment):
+    def docker_stops_answering(conn, plan, environment, look=None):
         docker.fail.update({"ps", "network ls", "rm", "network rm"})
 
     monkeypatch.setattr(pipeline, "execute_test_cases", docker_stops_answering)
@@ -487,7 +630,7 @@ def test_a_kill_while_the_environment_is_created_stops_the_run_and_removes_what_
     conn, plan, docker, lifecycle, monkeypatch, while_killing, kill_ends
 ):
     executed = []
-    monkeypatch.setattr(pipeline, "execute_test_cases", lambda *args: executed.append(args))
+    monkeypatch.setattr(pipeline, "execute_test_cases", lambda *args, **kwargs: executed.append(args))
     claim = {}
 
     def kill_arrives():
@@ -521,7 +664,7 @@ def test_the_pipeline_doesnt_tear_down_while_a_kill_is_in_progress(
 ):
     claim = {}
 
-    def killed_between_test_cases(conn, plan, environment):
+    def killed_between_test_cases(conn, plan, environment, look=None):
         record_test_result(conn, RUN, "tc-01", "pass")
         claim["claim"] = kill(conn, finish=False)
         record_test_result(conn, RUN, "tc-02", "pass")  # refused while the kill is in progress
@@ -555,7 +698,7 @@ def test_a_kill_that_fails_lets_the_run_carry_on(conn, plan, docker, lifecycle, 
     def claimed():
         claim["claim"] = kill(conn, finish=False)
 
-    def execute(conn, plan, environment):
+    def execute(conn, plan, environment, look=None):
         executed.append([case.test_case_id for case in plan.scenario.test_cases])
         for case in plan.scenario.test_cases:
             if kill_arrives == "while executing" and case.test_case_id == "tc-02" and len(executed) == 1:
@@ -587,7 +730,7 @@ def test_a_kill_that_fails_lets_the_run_carry_on(conn, plan, docker, lifecycle, 
 def test_a_step_cut_short_by_the_kill_is_recorded_as_not_run(conn, plan, docker, lifecycle, monkeypatch, while_killing):
     claim = {}
 
-    def execute(conn, plan, environment):
+    def execute(conn, plan, environment, look=None):
         record_test_result(conn, RUN, "tc-01", "pass")
         claim["claim"] = kill(conn, finish=False)
         # The kill removes the target, which ends the step running in it, and the step looks failed.
@@ -611,7 +754,7 @@ def test_a_failure_while_a_kill_is_in_progress_waits_for_the_kill(
 ):
     claim = {}
 
-    def fails_during_a_kill(conn, plan, environment):
+    def fails_during_a_kill(conn, plan, environment, look=None):
         claim["claim"] = kill(conn, finish=False)
         raise RuntimeError("no route to the target")
 
@@ -651,7 +794,7 @@ def test_a_failed_creation_is_recorded_once_a_kill_in_progress_fails(
 
 
 def test_a_kill_while_the_test_cases_execute_stops_the_run(conn, plan, docker, lifecycle, monkeypatch):
-    def killed_between_test_cases(conn, plan, environment):
+    def killed_between_test_cases(conn, plan, environment, look=None):
         record_test_result(conn, RUN, "tc-01", "pass")
         kill(conn)
         record_test_result(conn, RUN, "tc-02", "pass")  # refused, since the run is killed
@@ -696,7 +839,7 @@ def test_a_provisioning_failure_after_a_kill_keeps_the_kill_record(conn, plan, d
 def test_an_unexpected_failure_ends_the_run_as_error_and_still_cleans_up(
     conn, plan, docker, lifecycle, monkeypatch, failure, reason
 ):
-    def fails(conn, plan, environment):
+    def fails(conn, plan, environment, look=None):
         raise failure
 
     monkeypatch.setattr(pipeline, "execute_test_cases", fails)
@@ -737,7 +880,7 @@ def test_the_pipeline_runs_in_the_background_on_a_connection_of_its_own(
 ):
     recorded, carry_on = threading.Event(), threading.Event()
 
-    def execute(conn, plan, environment):
+    def execute(conn, plan, environment, look=None):
         conn.execute("SELECT 1")  # a read outside a transaction mustn't hold back what is saved after it
         record_test_result(conn, RUN, "tc-01", "pass")
         recorded.set()
@@ -764,7 +907,7 @@ def test_the_pipeline_runs_in_the_background_on_a_connection_of_its_own(
 
 
 def test_a_failure_in_the_background_goes_to_the_log(saved_plan, empty_database_url, docker, lifecycle, monkeypatch):
-    def fails(conn, plan, environment):
+    def fails(conn, plan, environment, look=None):
         raise RuntimeError("no route to the target")
 
     logged = []
@@ -807,7 +950,7 @@ def test_a_step_in_progress_ends_when_the_kill_removes_its_target(
     ready = threading.Event()
     ended = {}
 
-    def execute(conn, plan, environment):
+    def execute(conn, plan, environment, look=None):
         record_test_result(conn, RUN, "tc-01", "pass")
         ready.set()
         # The next step runs in the target, as docker exec does, so it lasts until the target goes.
@@ -842,7 +985,7 @@ def test_a_kill_that_fails_with_502_lets_the_background_run_carry_on(
     ready, claimed, refused = threading.Event(), threading.Event(), threading.Event()
     executed = []
 
-    def execute(conn, plan, environment):
+    def execute(conn, plan, environment, look=None):
         executed.append([case.test_case_id for case in plan.scenario.test_cases])
         if len(executed) > 1:
             pass_every_test_case(conn, plan, environment)
@@ -919,7 +1062,7 @@ def test_the_runs_peak_cpu_and_memory_are_recorded(conn, plan, docker, lifecycle
         ("40.00%", "128MiB / 15.18GiB"),
     )
 
-    def execute(conn, plan, environment):
+    def execute(conn, plan, environment, look=None):
         wait_for(lambda: stats_calls(docker) >= 3, "three samples")
         pass_every_test_case(conn, plan, environment)
 
@@ -935,9 +1078,9 @@ def test_the_runs_peak_cpu_and_memory_are_recorded(conn, plan, docker, lifecycle
 
 
 def test_a_run_whose_test_cases_take_no_time_still_gets_a_measurement(conn, plan, docker, lifecycle, monkeypatch):
-    # Until 2.6.3 this is every run: the environment is up for a moment, and a sample takes about
+    # As with a run whose test cases have no steps: the environment is up for a moment, and a sample takes about
     # 2 seconds on real Docker. The pipeline waits for the one that began when it came up.
-    monkeypatch.setattr(pipeline, "execute_test_cases", lambda conn, plan, environment: None)
+    monkeypatch.setattr(pipeline, "execute_test_cases", lambda conn, plan, environment, look=None: None)
 
     pipeline.run_pipeline(conn, plan, lifecycle)
 
@@ -975,7 +1118,7 @@ def test_a_sample_that_cant_be_taken_leaves_the_run_and_its_measurement_as_they_
 
     docker.after["stats"] = docker_stats_stops_answering
 
-    def execute(conn, plan, environment):
+    def execute(conn, plan, environment, look=None):
         wait_for(lambda: stats_calls(docker) >= 4, "samples after the first")
         pass_every_test_case(conn, plan, environment)
 
@@ -1029,7 +1172,7 @@ def test_a_stuck_sample_doesnt_hold_up_the_run(conn, plan, docker, lifecycle, mo
 def test_a_killed_runs_peaks_are_kept(conn, plan, docker, lifecycle, monkeypatch, quick_monitor):
     docker.usage[CONTAINER] = ("12.50%", "8MiB / 15.18GiB")
 
-    def killed_after_a_sample(conn, plan, environment):
+    def killed_after_a_sample(conn, plan, environment, look=None):
         wait_for(lambda: stats_calls(docker) >= 1, "a sample")
         kill(conn)
         record_test_result(conn, RUN, "tc-01", "pass")  # refused, since the run is killed
@@ -1058,7 +1201,7 @@ def test_peaks_are_saved_on_the_run_while_it_is_going(
     docker.usage[CONTAINER] = ("75.00%", "50MiB / 15.18GiB")
     seen = {}
 
-    def execute(conn, plan, environment):
+    def execute(conn, plan, environment, look=None):
         # Another connection, such as the dashboard's, sees the peak before the run is finished.
         wait_for(lambda: read_run(empty_database_url).peak_cpu_percent is not None, "the peak on the run")
         seen["run"] = read_run(empty_database_url)
@@ -1095,7 +1238,7 @@ def test_the_run_command_with_pipeline_prints_the_finished_run(conn, scenario_id
         **the_run(conn).model_dump(mode="json"),
         "message": f"Run '{RUN}' for scenario '{scenario_id}' ended as failed; cleanup verified.",
     }
-    # Nothing executes the test cases until 2.6.3, so the run is failed with none of them run.
+    # The example's test cases have no steps, so none of them runs and the run is failed.
     assert printed["status"] == "failed"
     assert [case["result"] for case in printed["test_cases"]] == ["not_run", "not_run"]
     assert docker.containers == {}
@@ -1244,7 +1387,7 @@ def test_a_collector_that_fails_doesnt_change_the_run(conn, plan, docker, lifecy
 def test_after_a_kill_the_targets_arent_looked_at_once_the_kill_removed_them(
     conn, plan, docker, lifecycle, monkeypatch
 ):
-    def killed_while_executing(conn, plan, environment):
+    def killed_while_executing(conn, plan, environment, look=None):
         record_test_result(conn, RUN, "tc-01", "pass")
         kill(conn)
         # What the kill's teardown does: the target and its network are gone.
@@ -1266,7 +1409,7 @@ def test_after_a_kill_the_targets_arent_looked_at_once_the_kill_removed_them(
 
 
 def test_a_target_that_stops_during_the_run_is_recorded_as_changed(conn, plan, docker, lifecycle, monkeypatch):
-    def target_stops(conn, plan, environment):
+    def target_stops(conn, plan, environment, look=None):
         docker.containers[CONTAINER] = "exited"
         pass_every_test_case(conn, plan, environment)
 
@@ -1292,7 +1435,7 @@ LIMIT_REASON = time_limit_reason(30)
 
 
 def test_a_run_ocmer_stops_while_its_test_cases_execute_ends_as_error(conn, plan, docker, lifecycle, monkeypatch):
-    def stopped_between_test_cases(conn, plan, environment):
+    def stopped_between_test_cases(conn, plan, environment, look=None):
         record_test_result(conn, RUN, "tc-01", "pass")
         assert stop_run(conn, RUN, LIMIT_REASON, lambda run_id: tear_down_run(run_id, lifecycle)) == "stopped"
         record_test_result(conn, RUN, "tc-02", "pass")  # refused, since the run has ended
@@ -1314,7 +1457,7 @@ def test_a_step_in_progress_ends_when_ocmer_stops_the_run_at_its_time_limit(
     monkeypatch.setattr(run_records, "KILL_CHECK_SECONDS", 0.01)
     ready = threading.Event()
 
-    def execute(conn, plan, environment):
+    def execute(conn, plan, environment, look=None):
         record_test_result(conn, RUN, "tc-01", "pass")
         ready.set()
         # The next step runs in the target, as docker exec does, so it lasts until the target goes.
@@ -1350,7 +1493,7 @@ def test_the_pipeline_holds_the_runs_lock_while_it_carries_the_run_out(
 ):
     free = {}
     with psycopg.connect(database_url, autocommit=True) as api:
-        def execute(conn, plan, environment):
+        def execute(conn, plan, environment, look=None):
             free["during"] = try_hold_run(api, RUN)
 
         monkeypatch.setattr(pipeline, "execute_test_cases", execute)
@@ -1364,7 +1507,7 @@ def test_the_pipeline_holds_the_runs_lock_while_it_carries_the_run_out(
 
 
 def test_the_runs_lock_is_let_go_when_the_run_fails(conn, plan, docker, lifecycle, monkeypatch, database_url):
-    def fails(conn, plan, environment):
+    def fails(conn, plan, environment, look=None):
         raise RuntimeError("no route to the target")
 
     monkeypatch.setattr(pipeline, "execute_test_cases", fails)

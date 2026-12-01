@@ -199,27 +199,52 @@ pending run with its test plan (`build_test_plan`, 2.3.3) and does these steps i
 | Provision | The lifecycle creates the run's environment under its run ID and starts it (`provision_environment`). | `status` still `pending` |
 | Look | The first look at the targets (Epic 4.7.2): see [A run's environment events and attack footprint](#a-runs-environment-events-and-attack-footprint). | `status` still `pending`; what it saw is in `GET .../environment-events`, not `RunDetail` |
 | Start | `mark_run_started` | `status` `running`, `started_at` |
-| Execute | `execute_test_cases` executes the test cases and records each result. It does nothing until 2.6.3 is built. | `test_cases[]` |
+| Execute | `execute_test_cases` runs each test case's steps and records its result, what was observed and how long it took, and logs each step as an attacker event (2.6.3, below). | `test_cases[]`; the steps in `GET .../events` |
 | Finish | `passed` if the run has at least one test case and every one passed, otherwise `failed` (`overall_result`, the Evaluation Framework's `evaluate_run` rule). | `status`, `ended_at` |
 | Look | The last look at the targets, while they still exist. After a kill or a failure it's made before the teardown, and finds nothing once a kill has removed them. | Not in `RunDetail`: `GET .../environment-events` |
 | Tear down | The lifecycle's `destroy` removes the environment, and its `verify_teardown` report (1.4) is saved with `record_cleanup`. This step always runs, but never while a kill is in progress. | `cleanup_status`, `cleanup_error` |
 | Footprint | The run's attack footprint is saved (Epic 4.8.3), once the cleanup is recorded. | Not in `RunDetail`: `GET .../attack-footprint/stored` |
 
-Until 2.6.3 executes test cases, every run the pipeline finishes is `failed` with its test cases
-`not_run`.
+**Executing the test cases (2.6.3).** `ocmer.services.step_execution` carries out each test case,
+in order:
+
+- A test case with no steps isn't run: its result is `not_run`, and its `actual_outcome` is "No
+  steps, so it wasn't run."
+- Otherwise its steps run in order, each with `docker exec` in the run's first target, or in its
+  tool container for a step whose `run_in` is `tool` (2.6.2). Each runs under `timeout -s KILL` with
+  the step's time limit, inside the container, so a command that runs too long is stopped there
+  rather than left running. The docker exec call itself gets 15 seconds more.
+- The test case is `pass` when every step passes its pass check (`TestStep.passes`, 2.6.1), `fail`
+  at the first step that doesn't, and `error` at the first step that runs out of time, prints more
+  than 1,000,000 bytes on either of its outputs, or can't run at all, such as in a container with no
+  `timeout` command. The steps after it aren't run, and the next test case still runs.
+- Its `actual_outcome` says, step by step, the command and where it ran, how it ended, and the end
+  of each of its outputs (at most its last 20 lines and 500 characters), up to 4,000 characters in
+  all. Its `duration_seconds` is how long its steps took.
+- Each step is also an attacker event of its test case: `action` `command_execution`, with the
+  command and where it ran as `detail`. It's logged as the step starts, so `GET
+  /api/runs/{run_id}/events` lists every command that was run, even one a kill cut short.
+- After each test case that ran, the targets are looked at for it (Epic 4.7.2): see Looking at
+  the targets, below. A look that fails is logged and skipped.
+
+So a run passes only when every test case has steps and they all pass. The run's own time limit
+(5.14.4) still applies on top of its steps'.
 
 **Measuring.** From Provision until just before Finish, the Epic 4 resource monitor
 (`RunResourceMonitor`, 4.2) samples the run's containers with `docker stats`. The pipeline saves
 the peaks with `record_metrics` when it stops the monitor. A run started with `start_pipeline` also
 saves each sample as it's taken, on a database connection of its own. One sample takes about 2
 seconds, so before finishing, the pipeline waits up to 10 seconds for the one in progress. That way
-a run whose test cases take no time, as every run does until 2.6.3, still gets a measurement.
+a run whose test cases take no time, such as one whose test cases have no steps, still gets a
+measurement.
 Nothing about measuring can stop a run: a sample that can't be taken is skipped, and peaks that
 can't be saved are left out.
 
-**Looking at the targets.** The two looks come before Start and after Finish, so their `docker exec`
-calls aren't counted in the run's time. On Docker Desktop each look takes a second or two, and
-about half a second more for each extra target. Nothing about looking or the footprint can stop a
+**Looking at the targets.** The first and last looks come before Start and after Finish, so their
+`docker exec` calls aren't counted in the run's time. Between them, the targets are looked at after
+each test case that ran, tagged with its ID (2.6.3); that look isn't counted in the test case's
+`duration_seconds`. On Docker Desktop each look takes a second or two, and about half a second
+more for each extra target. Nothing about looking or the footprint can stop a
 run, change how it ended or keep its environment from being torn down: a look that fails is left
 out, and so is a footprint that can't be saved.
 
@@ -242,9 +267,9 @@ out, and so is a footprint that can't be saved.
   The pipeline never tears down while a kill is in progress, so the two don't remove the
   environment at once, and its check comes after the kill's. It still tears down after a kill,
   because a kill that arrives while the environment is being created finds nothing to remove.
-  A step in progress at the kill ends when the kill removes the target, since 2.6.3's steps run
-  in it with `docker exec`. A step that runs anywhere else would have to watch for the kill
-  itself.
+  A step in progress at the kill ends when the kill removes its container, a target or the tool
+  container, since steps run in it with `docker exec` (2.6.3). Its result is refused, so its test
+  case is recorded as `not_run`.
 - **OCMER stops the run (5.14.4)**, because it passed its time limit. The pipeline does as for a
   kill, but the run ends as `error`. See "Runs that get stuck" below.
 - **Something unexpected fails.** The run ends as `error` with the exception as its
@@ -348,8 +373,11 @@ as `/events` does, and they accept the same run IDs.
     - every test case passed or failed, with paired evidence of its own.
 
     Otherwise it's `incomplete`, and `missing_evidence` says what's missing.
-  - Until 2.6.3 executes test cases and looks at the targets during them, every run's footprint
-    is `incomplete`.
+  - Each step is an attacker event of its test case, and each test case that ran gets a look of
+    its own (2.6.3), whose probe is paired with its last command within 60 seconds. So a run's
+    footprint is `complete` when every test case has steps that ran to a pass or fail, and the
+    run's cleanup is recorded. A test case with no steps, one that ended in error, or one whose
+    last step ran for over 60 seconds leaves it `incomplete`.
 
 ## Saving scenarios and approving plans
 
@@ -462,8 +490,9 @@ output contains it. So output text can't pass a command that failed. A test case
 its steps pass, and the first step that fails ends it; a step that runs out of time ends its test
 case in error. A test case with no steps isn't run, and its result says so. `TestStep.passes()`,
 `TestStep.time_limit_seconds` and `TestStep.runs_in_tool` in `ocmer.api.schemas.scenarios` are
-those rules in code, for 2.6.3, which runs the steps. Steps are saved in `test_steps` (migrations
-0007, 0008 and 0009), and a scenario reads back with the same steps it was saved with.
+those rules in code, which `ocmer.services.step_execution` (2.6.3) uses to run and judge the
+steps. Steps are saved in `test_steps` (migrations 0007, 0008 and 0009), and a scenario reads back
+with the same steps it was saved with.
 
 **The tool container (2.6.2).** A scenario can name a tool image, `environment_config.tool_image`:
 any Docker image, such as `alpine:3.20`, `nicolaka/netshoot:v0.13` or
@@ -492,9 +521,9 @@ targets:
   it under **Tool container**, so whoever approves a scenario sees which image a run would
   download and start.
 
-`ocmer.services.run_pipeline.containers_for_step` says where a step runs, from the environment as
+`ocmer.services.step_execution.containers_for_step` says where a step runs, from the environment as
 the lifecycle's `start` reports it (each container has a `role`, `target` or `tool`): the tool
-container for a `tool` step, otherwise the targets, of which 2.6.3 picks one.
+container for a `tool` step, otherwise the targets, and a step runs in the first (2.6.3).
 `data/examples/valid/tool-network-check.json` is an example: from an Alpine tool container, it
 checks that the targets answer and the internet, backend and database don't.
 

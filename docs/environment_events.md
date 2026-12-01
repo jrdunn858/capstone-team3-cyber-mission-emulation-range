@@ -36,7 +36,7 @@ Neither is counted in the run's time. After a kill or a failure, the last look i
   - a `target_response` for `docker exec /bin/true`. Its `response_time_ms` is the `docker exec` round trip, mostly Docker's own overhead, not a service's response time.
 - a `recovery_check` when a probe that failed later answers.
 
-**Within a test case.** Looks there are 2.6.3's to take. Once the pipeline hands the collector to the step that executes test cases, that step can call `capture(test_case_id=..., tcp_ports=...)` with the test case's ID; the TCP probes connect from inside the target. Until then, no observation has a test case.
+**Within a test case.** After each test case that ran, the step runner (`ocmer.services.step_execution`, 2.6.3) calls `capture(test_case_id=...)` with the test case's ID, so its observations carry the test case and its probe can be paired with the test case's commands. No TCP probes are made, since a scenario names no ports; `capture(..., tcp_ports=...)` connects from inside the target when one does. A test case with no steps gets no look, and a look that fails is logged and skipped.
 
 **Limits.**
 - Every probe runs under GNU `timeout 2` inside the target, so a stuck command doesn't stay behind. Exit 124 is recorded as `timed_out`.

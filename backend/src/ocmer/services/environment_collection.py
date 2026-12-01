@@ -11,9 +11,9 @@ response_time_ms is the docker exec round trip, which on Docker Desktop is mostl
 Docker's own overhead. For a service's answer, capture(tcp_ports=...) opens a TCP
 connection from inside the target.
 
-Observations for one test case are 2.6.3's to take: once the pipeline hands this
-collector to the step that executes test cases, that step can call
-capture(test_case_id=..., tcp_ports=...).
+Observations for one test case: after each test case that ran, the step runner
+(ocmer.services.step_execution, 2.6.3) calls capture(test_case_id=...) with its ID.
+tcp_ports stays empty, since a scenario names no ports yet.
 
 Every probe runs under GNU timeout inside the target, so a stuck command ends
 there too, and the host's own time limit is a backstop for Docker not answering.

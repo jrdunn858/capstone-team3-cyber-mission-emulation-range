@@ -317,8 +317,9 @@ The run pipeline (5.14.1) creates the run and its environment, starts the enviro
 run, removes the environment and records the cleanup check. While the environment is up it measures
 the run's peak CPU and memory (5.14.2). The run shows in the dashboard meanwhile (its page has a
 Refresh button), and the command prints it when it's over. Killing the run from its page stops the
-pipeline too (5.14.3). Nothing executes test cases yet (2.6.3), so
-for now every run ends as failed with its test cases not run. Without `--pipeline` the command
+pipeline too (5.14.3). It carries out each test case's steps in its target or tool container
+(2.6.3) and records each result, what was observed and every command; a test case with no steps
+is recorded as not run. Without `--pipeline` the command
 stops once the environment is created, and leaves it there.
 
 #### Without the script
@@ -398,7 +399,8 @@ docker exec -e OCMER_OPENSEARCH_URL=http://host.docker.internal:9200 ocmer-backe
 - Test cases that passed, failed or ended as error are copied as evaluation records, and each
   attacker event as an attacker record. A run's environment events and attack footprint aren't
   copied: they stay in its folder (see [docs/api/dashboard-api.md](docs/api/dashboard-api.md)).
-- Until 2.6.3 executes test cases, only the sample runs have results and events to copy.
+- A run has results and attacker events to copy once its test cases have steps (2.6.3); the
+  sample runs have both.
 - In Git Bash, start each command with `MSYS_NO_PATHCONV=1`, as for the sample runs.
 - Run on this computer instead (from `backend/`, for example
   `uv run python -m scripts.search_telemetry --run-id run-demo-0002`), the scripts need no URL,
