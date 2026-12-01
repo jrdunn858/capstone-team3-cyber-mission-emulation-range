@@ -103,13 +103,11 @@ export const STEPS: LifecycleStep[] = [
     link: { label: 'Open New scenario', to: '/scenarios/new' },
     details: {
       dashboard:
-        "The New scenario page. Draft with AI: choose one of the AI planner's goals, and the draft it makes " +
-        'opens for review, waiting for your approval. Or write one yourself: choose the target template from a ' +
-        'list, or start from one of the examples and change it, then save it. Each test case can have steps: ' +
-        'the commands that check it, and the exit code and output that count as a pass. A scenario can also ' +
-        'name a tool image, any Docker image, for a tool container next to the targets that steps can run in. ' +
-        'A scenario you write is approved, so it can be run straight away. Every saved scenario is on the ' +
-        'Scenarios page.',
+        'The New scenario page. Write one yourself, from a blank form or one of the examples, or select Draft ' +
+        'with AI and pick a goal: the AI planner drafts the scenario, and it waits for your approval. Each test ' +
+        'case has steps: the commands that check it, and how to tell each one passed. A scenario can also name ' +
+        'a tool image, the Docker image of the tool you want to test, to run next to the targets. A scenario ' +
+        'you write is approved, so you can run it straight away. Every saved scenario is on the Scenarios page.',
       remaining: [
         {
           title: 'Change or delete a saved scenario from the dashboard',
@@ -120,36 +118,37 @@ export const STEPS: LifecycleStep[] = [
     },
   },
   {
-    title: 'Approve the test plan',
+    title: 'Approve the scenario',
     caption: 'Checked, then approved',
     icon: 'pi pi-check-circle',
     link: WAITING_SCENARIOS,
     details: {
       dashboard:
-        'Saving a scenario checks it and creates its test plan. One you write is approved straight away, and ' +
-        'an AI draft waits. Open it from the Scenarios page and select Review to approve it, or reject it with ' +
-        'a reason. A rejected plan never runs.',
+        'Saving a scenario checks it for mistakes. One you write is approved straight away, and an AI draft ' +
+        'waits for a person. Open the draft from the Scenarios page and select Review to approve it, or reject ' +
+        'it with a reason. A rejected scenario never runs.',
       remaining: [],
     },
   },
   {
     title: 'Start a run',
-    caption: 'Fresh, isolated target',
+    caption: 'Fresh, isolated targets',
     icon: 'pi pi-play',
     link: APPROVED_SCENARIOS,
     details: {
       dashboard:
-        "Run on an approved scenario's page starts a run on a new, isolated target and opens the run's page. " +
+        "Run on an approved scenario's page starts a run on new, isolated targets and opens the run's page. " +
         'A scenario with a tool image also gets its tool container, on the same private network, which has no ' +
-        "internet. Both are removed when the run ends. A run that can't start ends as error, and its page says why.",
+        'internet. The first run with a new tool image waits while Docker downloads it. Everything is removed ' +
+        "when the run ends. A run that can't start ends as error, and its page says why.",
       remaining: [
         {
           title: "Targets with something to test, and the scenario's other settings applied",
           jira: [],
           forNow:
-            'The target is Ubuntu 24.04 with a shell and ping, and nothing listening (no SSH server). Only three ' +
-            'settings change the environment: profile (baseline or lab), replicas (how many targets) and ' +
-            'tool_image (the tool container). The others are recorded on the run but not applied.',
+            'The target is a plain Ubuntu 24.04 machine with everyday Linux commands and ping, but no services, ' +
+            'such as SSH or a web server, to test. Only profile, replicas and tool image change what a run ' +
+            "builds. Other settings are saved with the run, but don't change anything yet.",
         },
         { title: 'Kata container isolation', task: '1.7', epic: 1, jira: ['SCRUM-64'] },
         { title: 'Other kinds of environment', task: '1.8', epic: 1, jira: ['SCRUM-65'] },
@@ -164,10 +163,10 @@ export const STEPS: LifecycleStep[] = [
     details: {
       dashboard:
         "An active run's page shows its status, timing and settings, with Kill run. Select Refresh to see it " +
-        "change. The run carries out each test case's steps in order, and the page shows each test case's " +
-        'result, what was observed and how long it took, and each command as an attacker action. A test case ' +
-        'with no steps is Not run. A run still going after 30 minutes, or left behind when the backend ' +
-        'restarts, is stopped and ends as error, and its page says why.',
+        "change. As the run carries out each test case's steps, the page shows each test case's result, what " +
+        'was observed and how long it took, and the event log lists every command it ran. A test case with no ' +
+        'steps is Not run. A run still going after 30 minutes, or left behind when the backend restarts, is ' +
+        'stopped and ends as error, and its page says why.',
       remaining: [
         {
           title: 'Refresh an active run every 2 seconds',
@@ -193,24 +192,17 @@ export const STEPS: LifecycleStep[] = [
     link: RUNS,
     details: {
       dashboard:
-        "The Runs list, and each run's page: its test case results, measurements, cleanup check and events, " +
-        'why it ended as error, and the kill record.',
+        "The Runs list, which sorts by any column, and each run's page: its test case results, measurements, " +
+        'cleanup check and event log, why it ended as error, and the kill record.',
       remaining: [
-        {
-          title: "Record the run's peak CPU and memory",
-          task: '5.14.2',
-          epic: 5,
-          jira: ['SCRUM-247'],
-          pr: 67,
-          forNow: "A real run's peak CPU and memory show Not recorded. The sample runs show what they'll look like.",
-        },
         {
           // 4.8 is built (PR 72): each run saves an attack footprint when it ends
           // (GET /api/runs/{run_id}/attack-footprint/stored). No ticket covers showing it yet.
           title: "Show a run's attack footprint on its page",
           jira: [],
         },
-        { title: 'Sort and filter runs', task: '5.9.1, 5.9.2', epic: 5, jira: ['SCRUM-56', 'SCRUM-57'] },
+        // Sorting by any column already works; filtering and paging don't yet.
+        { title: 'Filter runs, and page through a long list', task: '5.9.1, 5.9.2', epic: 5, jira: ['SCRUM-56', 'SCRUM-57'] },
         { title: 'AI summary and evaluation of results', task: '3.5, 3.6', epic: 3, jira: ['SCRUM-169', 'SCRUM-170'] },
       ],
     },
@@ -223,7 +215,7 @@ export const REPEAT: LifecycleBar = {
   name: 'Run it again and compare',
   link: APPROVED_SCENARIOS,
   details: {
-    dashboard: "Select Run on the scenario's page again. Each run gets its own ID, page and new target.",
+    dashboard: "Select Run on the scenario's page again. Each run gets its own ID, page and new targets.",
     remaining: [
       {
         title: 'Compare two runs',
@@ -249,12 +241,10 @@ export const STOP: LifecycleBar = {
   link: RUNS,
   details: {
     dashboard:
-      "Kill run on an active run's page stops it at once. Its target is removed straight away, anything left " +
+      "Kill run on an active run's page stops it at once. Its range is removed straight away, anything left " +
       'goes through the normal cleanup, and the page then shows who stopped it, when and why. The System page ' +
-      'shows any environment left behind.',
-    remaining: [
-      { title: 'Stop the run pipeline when the run is killed', task: '5.14.3', epic: 5, jira: ['SCRUM-248'], pr: 67 },
-    ],
+      'shows any range left behind.',
+    remaining: [],
   },
 }
 
@@ -291,7 +281,7 @@ export const JIRA_KEYS: string[] = [
 ]
 
 /** When the rows above were last checked against main and Jira. */
-export const CHECKED_ON = 'November 15, 2026'
+export const CHECKED_ON = 'December 1, 2026'
 
 /** The backend's interactive API page, where some things can be done for now. */
 export const API_DOCS_URL = import.meta.env.VITE_API_DOCS_URL ?? 'http://127.0.0.1:8000/docs'
@@ -323,11 +313,14 @@ export function pullRequestUrl(pr: number): string {
   return `${REPO_URL}/pull/${pr}`
 }
 
-/** Where a "For now" line goes away, in a few words: "2.6.3", "5.14.2, in review in PR 67" or "no ticket yet". */
+/**
+ * Whether a "For now" line is going away, in a user's words: "in review" (a pull request has it),
+ * "planned" (a ticket covers it) or "not planned yet". The ticket and task numbers stay in the part's
+ * details, for the team.
+ */
 export function workSource(item: WorkItem): string {
-  const parts = [item.task ?? 'no ticket yet']
-  if (item.pr) parts.push(`in review in PR ${item.pr}`)
-  return parts.join(', ')
+  if (item.pr) return 'in review'
+  return item.jira.length > 0 ? 'planned' : 'not planned yet'
 }
 
 /** Text split at its backticks, so the parts between them can show as code. */

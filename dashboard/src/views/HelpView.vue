@@ -25,14 +25,14 @@ const ALL_TICKETS = jiraSearchUrl(JIRA_KEYS)
   <h1>How OCMER works</h1>
   <p class="intro">
     OCMER (Offensive Cyber Mission Emulation Range) tests offensive cyber tools safely: you
-    describe a test, OCMER runs it against an isolated copy of the target, and you review what
-    happened.
+    describe a test, OCMER runs it on fresh, isolated targets, with your tool next to them if you
+    name one, and you review what happened.
   </p>
 
   <p class="hint">
     Hover over or select any part of the diagram to see how it works in the dashboard and the work
-    still to come (with Jira links). What doesn't work yet is under For now, and terms are defined
-    below.
+    still to come (with Jira links). What doesn't work yet is under For now, and the words OCMER uses
+    are explained under Terms.
   </p>
   <LifecycleDiagram />
 
@@ -55,12 +55,12 @@ const ALL_TICKETS = jiraSearchUrl(JIRA_KEYS)
       </div>
     </dl>
     <p class="note">
-      The commands run in the backend container, as
-      <a :href="README_REAL_RUN" target="_blank" rel="noopener">A real run</a> in the README shows, and
-      the <a :href="API_DOCS_URL" target="_blank" rel="noopener">API docs</a> are the backend's
-      interactive API page. To see a run in each status, with results and events, load the sample runs
-      (<a :href="README_SAMPLE_RUNS" target="_blank" rel="noopener">Sample runs</a> in the README).
-      That also saves <code>scn-demo-draft</code>, a draft to try Review on.
+      Some things still need a command:
+      <a :href="README_REAL_RUN" target="_blank" rel="noopener">A real run</a> in the README shows how
+      to run one. The <a :href="API_DOCS_URL" target="_blank" rel="noopener">API docs</a> page lets
+      you do the rest from your browser. To see a run in every status, including killed and error,
+      load the sample runs (<a :href="README_SAMPLE_RUNS" target="_blank" rel="noopener">Sample runs</a>
+      in the README). That also saves <code>scn-demo-draft</code>, a draft to try Review on.
     </p>
   </section>
 
