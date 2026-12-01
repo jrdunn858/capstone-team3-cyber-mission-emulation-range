@@ -137,3 +137,19 @@ def test_wrong_template_reports_all_changed_fixed_fields(catalog):
         issue.error_type == "fixed_field_changed"
         for issue in issues
     )
+
+
+def test_catalog_templates_carry_steps_and_changing_a_step_fails(catalog):
+    for template in catalog["templates"]:
+        scenario = validate_candidate(
+            deepcopy(template["scenario"]),
+            template["template_id"],
+            catalog,
+        )
+        assert all(case.steps for case in scenario.test_cases)
+
+    template = catalog["templates"][0]
+    changed_step = deepcopy(template["scenario"])
+    changed_step["test_cases"][0]["steps"][0]["command"] = "cat /etc/passwd"
+    with pytest.raises(InvalidCandidateError):
+        validate_candidate(changed_step, template["template_id"], catalog)

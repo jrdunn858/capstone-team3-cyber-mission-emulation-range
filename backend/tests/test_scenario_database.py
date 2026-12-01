@@ -734,3 +734,116 @@ def test_cli_generate_scenario_saves_candidate_and_creates_nothing_when_unavaila
     assert load_scenario(conn, candidate["scenario_id"]) == Scenario.model_validate(candidate)
     assert _approval(conn, candidate["scenario_id"]) == ("pending_approval", None)
 
+
+def test_scenario_steps_and_pass_checks_round_trip_and_update_in_database(conn, example_data):
+    """AC1 & AC3: test case steps with exit code or output match save and load back identically on PostgreSQL 17 and 18."""
+    from ocmer.api.schemas.scenarios import (
+        STEP_ACTION_TYPE_MAX,
+        STEP_COMMAND_MAX,
+        STEP_EXPECTED_OUTPUT_MAX,
+    )
+
+    data = copy.deepcopy(example_data)
+    data["scenario_id"] = "scn-steps-round-trip"
+    data["scenario_name"] = "Scenario steps round-trip check"
+    data["test_cases"][0]["steps"] = [
+        {
+            "action_type": "CLI_COMMAND",
+            "command": "sshd -T | grep -i '^passwordauthentication'",
+            "expected_output": "passwordauthentication no",
+        },
+        {
+            "action_type": "CLI_COMMAND",
+            "command": "grep -i '^profile=' /etc/ocmer/config/target.conf",
+            "expected_exit_code": 0,
+            "expected_output": "profile=baseline",
+        },
+        {
+            "action_type": "CLI_COMMAND",
+            "command": "test -f /etc/ocmer/config/target.conf",
+            "expected_exit_code": 0,
+        },
+    ]
+    # test_cases[1] has no steps (AC3).
+    data["test_cases"][1].pop("steps", None)
+
+    original = Scenario.model_validate(data)
+    plan_id = save_scenario(conn, original)
+    loaded = load_scenario(conn, original.scenario_id)
+    assert loaded == original
+    assert loaded.model_dump(exclude_none=True) == data
+
+    # Verify rows in ocmer.test_steps match the step order and columns.
+    rows = conn.execute(
+        """
+        SELECT pc.test_case_key, ts.step_number, ts.action_type, ts.payload_template,
+               ts.expected_status_code, ts.expected_output
+        FROM ocmer.test_plan_cases pc
+        JOIN ocmer.test_steps ts ON ts.test_case_id = pc.test_case_id
+        WHERE pc.plan_id = %s
+        ORDER BY pc.execution_order, ts.step_number
+        """,
+        (plan_id,),
+    ).fetchall()
+    assert rows == [
+        ("tc-01", 1, "CLI_COMMAND", "sshd -T | grep -i '^passwordauthentication'", None, "passwordauthentication no"),
+        ("tc-01", 2, "CLI_COMMAND", "grep -i '^profile=' /etc/ocmer/config/target.conf", 0, "profile=baseline"),
+        ("tc-01", 3, "CLI_COMMAND", "test -f /etc/ocmer/config/target.conf", 0, None),
+    ]
+
+    # Updating the scenario in place replaces the old test_steps rows via ON DELETE CASCADE.
+    updated_data = copy.deepcopy(data)
+    updated_data["test_cases"][0]["steps"] = [
+        {
+            "action_type": "CLI_COMMAND",
+            "command": "cat /etc/ocmer/config/target.conf",
+            "expected_output": "purpose=default-emulation-target",
+        }
+    ]
+    save_scenario(conn, updated_data, update_existing=True)
+    assert conn.execute("SELECT count(*) FROM ocmer.test_steps").fetchone()[0] == 1
+    assert load_scenario(conn, original.scenario_id).model_dump(exclude_none=True) == updated_data
+
+    # Verify column lengths in ocmer.test_steps match the format's maxLength constants (migration 0007).
+    col_lengths = dict(
+        conn.execute(
+            """
+            SELECT column_name, character_maximum_length
+            FROM information_schema.columns
+            WHERE table_schema = 'ocmer'
+              AND table_name = 'test_steps'
+              AND column_name IN ('action_type', 'payload_template', 'expected_output')
+            """
+        ).fetchall()
+    )
+    assert col_lengths == {
+        "action_type": STEP_ACTION_TYPE_MAX,
+        "payload_template": STEP_COMMAND_MAX,
+        "expected_output": STEP_EXPECTED_OUTPUT_MAX,
+    }
+
+    # Verify table constraints on ocmer.test_steps enforce non-empty strings, valid exit codes, and a pass check.
+    tc_id = conn.execute("SELECT test_case_id FROM ocmer.test_plan_cases WHERE plan_id = %s LIMIT 1", (plan_id,)).fetchone()[0]
+    rejects(
+        conn,
+        "INSERT INTO ocmer.test_steps (test_case_id, step_number, action_type, payload_template)"
+        " VALUES (%s, 9, 'CLI_COMMAND', 'echo no check')",
+        (tc_id,),
+        errors.CheckViolation,
+    )
+    rejects(
+        conn,
+        "INSERT INTO ocmer.test_steps (test_case_id, step_number, action_type, payload_template, expected_status_code)"
+        " VALUES (%s, 9, 'CLI_COMMAND', 'echo bad code', 256)",
+        (tc_id,),
+        errors.CheckViolation,
+    )
+    rejects(
+        conn,
+        "INSERT INTO ocmer.test_steps (test_case_id, step_number, action_type, payload_template, expected_output)"
+        " VALUES (%s, 9, 'CLI_COMMAND', 'echo blank output', '   ')",
+        (tc_id,),
+        errors.CheckViolation,
+    )
+
+

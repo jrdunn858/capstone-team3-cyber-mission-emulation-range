@@ -3950,6 +3950,21 @@
             "pattern": "\\S",
             "title": "Expected Outcome",
             "description": "The result that counts as a pass for this test case."
+          },
+          "steps": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/TestStep"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Steps",
+            "description": "Executable steps to run in order for this test case."
           }
         },
         "additionalProperties": false,
@@ -4087,6 +4102,61 @@
         ],
         "title": "TestCaseResult",
         "description": "Result of one test case from the run's scenario"
+      },
+      "TestStep": {
+        "properties": {
+          "action_type": {
+            "type": "string",
+            "const": "CLI_COMMAND",
+            "title": "Action Type",
+            "description": "Kind of step to execute against the target."
+          },
+          "command": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Command",
+            "description": "Command to execute inside the target container."
+          },
+          "expected_exit_code": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 255.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Exit Code",
+            "description": "Exit code that counts as a pass for this step (0 to 255)."
+          },
+          "expected_output": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000,
+                "minLength": 1,
+                "pattern": "\\S"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Output",
+            "description": "Text that the command output must contain for this step to pass."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "action_type",
+          "command"
+        ],
+        "title": "TestStep",
+        "description": "One executable command and the pass check (exit code, output text match, or both) used to evaluate it."
       },
       "ValidationError": {
         "properties": {
