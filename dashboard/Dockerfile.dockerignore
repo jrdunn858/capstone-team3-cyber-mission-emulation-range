@@ -1,0 +1,11 @@
+# dashboard/Dockerfile is built from the repository root. It needs only the dashboard's own files
+# and the data folder's committed files, so everything else is left out of the build.
+*
+!dashboard/
+dashboard/node_modules/
+dashboard/dist/
+!data/
+# What runs write in data/: the range registry, the logs and each run's files.
+data/ranges.json
+data/*.log
+data/runs/

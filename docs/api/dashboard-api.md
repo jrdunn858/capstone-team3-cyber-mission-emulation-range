@@ -543,8 +543,8 @@ is one core), as with a run's peaks. They're null when the range isn't running o
 same 404 as an unknown one.
 
 If Docker can't be reached, or stops responding (each lookup has a 10-second limit), or the backend
-was started without Docker access (`run-backend.ps1 -ApiOnly`), the answer is **502** with a fixed
-message, and the real error goes to the log.
+was started without Docker access (without the Docker socket mounted), the answer is **502** with a
+fixed message, and the real error goes to the log.
 
 ## Scenario counts and AI planner status
 
