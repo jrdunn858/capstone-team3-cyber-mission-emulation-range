@@ -46,8 +46,14 @@ When a step can't be done:
   remove.
   A step in progress at the kill ends when the kill removes the target it runs in (2.6.3's steps
   use docker exec), and its result is refused.
+- OCMER stops the run because it passed its time limit (ocmer.services.stuck_runs, 5.14.4): the
+  same as a kill, except that the run ends as error with the reason.
 - Anything unexpected: the run ends as error with the exception as the reason, the teardown
   still runs, and the exception is raised again.
+
+While it carries the run out, the pipeline holds the run's lock (hold_run in ocmer.db.runs).
+PostgreSQL lets go of it if the process stops, so when the API starts again it can tell which runs
+nothing is carrying out any more, and stops them (5.14.4).
 
 run_pipeline returns when the run has ended and its cleanup is recorded, which can take minutes.
 start_pipeline runs it in a background thread instead, so an API request can answer as soon as
@@ -58,13 +64,13 @@ Left for later tasks:
 
 - 2.6.3 executes the test cases. Until then execute_test_cases does nothing, so every test case
   ends as not_run and every run as failed.
-- 5.14.4 handles a run cut short when the server stops.
 """
 
 import dataclasses
 import logging
 import threading
 from collections.abc import Callable
+from contextlib import suppress
 from typing import Any, Protocol
 
 import psycopg
@@ -76,6 +82,8 @@ from ocmer.db.runs import (
     build_test_plan,
     describe_failure,
     finish_run,
+    hold_run,
+    let_go_of_run,
     mark_run_started,
     overall_result,
     pending_test_case_ids,
@@ -140,7 +148,25 @@ def run_pipeline(
     own (settings.database_url), so the dashboard shows the peaks while the run is still going.
     start_pipeline does this; a caller whose connection is the only way to the run, as a test's
     is, doesn't.
+
+    The run's lock is held on conn from start to end (5.14.4).
     """
+    hold_run(conn, test_plan.run_key)
+    try:
+        _carry_out(conn, test_plan, lifecycle, save_each_sample)
+    finally:
+        # A connection that broke has let go already.
+        with suppress(psycopg.Error):
+            let_go_of_run(conn, test_plan.run_key)
+
+
+def _carry_out(
+    conn: psycopg.Connection,
+    test_plan: TestPlan,
+    lifecycle: PipelineLifecycle | None,
+    save_each_sample: bool,
+) -> None:
+    """run_pipeline's steps, while it holds the run's lock."""
     run_key = test_plan.run_key
     if lifecycle is None:
         try:
@@ -182,8 +208,8 @@ def run_pipeline(
         monitor = None
         outcome = unless_killed(conn, run_key, lambda: _finish(conn, run_key))
     except InvalidRunTransition:
-        # An operator killed the run. The kill record says how it ended.
-        outcome = "stopped_by_kill"
+        # An operator killed the run, or OCMER stopped it (5.14.4). The run record says how it ended.
+        outcome = "stopped"
     except BaseException as error:
         outcome = "crashed"
         what_failed = f"The run stopped before it could finish ({type(error).__name__})"
@@ -276,8 +302,8 @@ def start_pipeline(test_plan: TestPlan, lifecycle: PipelineLifecycle | None = No
     can end. Nothing is raised here: how the run ends is on its record, and an unexpected failure
     goes to the lifecycle log.
 
-    The thread doesn't keep the server from stopping. A run cut short by that stays as it was
-    (5.14.4). Returns the thread, so a test can wait for it.
+    The thread doesn't keep the server from stopping. A run cut short by that is stopped when the
+    server starts again (5.14.4). Returns the thread, so a test can wait for it.
     """
     thread = threading.Thread(
         target=_run_in_background,

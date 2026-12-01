@@ -1,5 +1,6 @@
+import asyncio
 import logging
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 import psycopg
 from fastapi import FastAPI, Request
@@ -12,6 +13,7 @@ from ocmer.api.schemas import range_examples
 from ocmer.api.schemas.saved_scenarios import FieldError, ScenarioInvalid
 from ocmer.config import settings
 from ocmer.db.setup import prepare_database
+from ocmer.services import stuck_runs
 from ocmer.services.range_lifecycle import RangeOperationError
 
 from ocmer.services.scenario_rejection import log_scenario_rejection
@@ -30,12 +32,37 @@ async def lifespan(app: FastAPI):
     # Runs once when the server starts, before it accepts any requests. On an empty
     # database this creates every table. If PostgreSQL can't be reached, the app
     # stops here with the error instead of starting and failing on every request.
+    watcher = None
     if settings.migrate_on_startup:
         created, applied = await run_in_threadpool(prepare_database, settings.database_url)
         if created:
             logger.info("Created the database")
         logger.info("Database migrations applied: %s", ", ".join(applied) if applied else "none, already up to date")
-    yield
+        await _stop_runs_left_behind()
+        # Stops runs past their time limit while the server is up (5.14.4).
+        watcher = asyncio.create_task(stuck_runs.watch_for_stuck_runs())
+    try:
+        yield
+    finally:
+        if watcher is not None:
+            watcher.cancel()
+            with suppress(asyncio.CancelledError):
+                await watcher
+
+
+async def _stop_runs_left_behind() -> None:
+    """End the runs nothing is carrying out any more as error, and remove their environments (5.14.4).
+
+    The runs the server was carrying out when it last stopped are among them. This never keeps the
+    server from starting: a failure is logged, and those runs are still stopped at their time limit.
+    """
+    try:
+        stopped = await run_in_threadpool(stuck_runs.on_own_connection, stuck_runs.stop_runs_left_behind)
+    except Exception:
+        logger.exception("Couldn't stop the runs nothing was carrying out any more")
+        return
+    if stopped:
+        logger.info("Stopped runs nothing was carrying out any more: %s", ", ".join(stopped))
 
 
 app = FastAPI(

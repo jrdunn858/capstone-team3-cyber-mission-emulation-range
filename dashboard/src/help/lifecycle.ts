@@ -190,7 +190,8 @@ export const STEPS: LifecycleStep[] = [
       dashboard:
         "An active run's page shows its status, timing and settings, with Kill run. Select Refresh to see it " +
         "change. Once test cases run, the page also shows each result and the attacker's actions as they're " +
-        'recorded.',
+        'recorded. A run still going after 30 minutes, or left behind when the backend restarts, is stopped ' +
+        'and ends as error, and its page says why.',
       remaining: [
         EXECUTE_TEST_CASES,
         {
@@ -199,13 +200,6 @@ export const STEPS: LifecycleStep[] = [
           epic: 5,
           jira: ['SCRUM-52'],
           forNow: "Pages don't update by themselves: select Refresh on the run's page.",
-        },
-        {
-          title: 'Recover a run cut short when the backend stops',
-          task: '5.14.4',
-          epic: 5,
-          jira: ['SCRUM-249'],
-          forNow: 'If the backend stops during a run, the run stays active: Kill run ends it and cleans up.',
         },
         {
           // 4.6 and 4.7 are built (PR 72): each run records what its targets were seen doing

@@ -9,6 +9,7 @@ listed, opened and killed even if the environment never comes up:
              -> each test case ends   record_test_result(...)
              -> run ends             finish_run(..., "passed"/"failed"/"error")
                 or an operator kills it claim_kill(...), then finish_kill(...)
+                or OCMER stops it     claim_kill(..., "OCMER", ...), then finish_stop(...)
              -> teardown is checked   record_cleanup(...)
 
 Each function checks the status it expects, so a finished run can't be
@@ -23,6 +24,11 @@ way, and if the environment can't be stopped, release_kill leaves the run as it
 was. Whatever carries the run out waits such a kill out (wait_for_kill,
 unless_killed, 5.14.3): it stops if the kill finishes, and carries on if the kill
 is released.
+
+OCMER stops a stuck run the same way (ocmer.services.stuck_runs, 5.14.4), but the
+run ends as error with the reason (finish_stop). Whatever carries a run out holds
+the run's lock meanwhile (hold_run), so a run nothing is carrying out any more can
+be told apart from one that is still going.
 
 Creating a run also records a pending result for each of the scenario's test
 cases, so the run shows every test case from the start. Finishing the run marks
@@ -458,13 +464,16 @@ def finish_run(
                 f"Run {run_key!r} is not pending or running, so it can't be finished. "
                 "(It may not exist, may already be finished, or an operator may be killing it.)"
             )
+        _mark_unexecuted_as_not_run(conn, updated[0])
 
-        # Whatever hasn't executed was skipped because the run ended first (a kill, an error, ...).
-        conn.execute(
-            "UPDATE ocmer.execution_test_results SET result = 'not_run'"
-            " WHERE execution_id = %s AND result = 'pending'",
-            (updated[0],),
-        )
+
+def _mark_unexecuted_as_not_run(conn: psycopg.Connection, execution_id: str) -> None:
+    """Whatever hasn't executed was skipped because the run ended first (a kill, an error, ...)."""
+    conn.execute(
+        "UPDATE ocmer.execution_test_results SET result = 'not_run'"
+        " WHERE execution_id = %s AND result = 'pending'",
+        (execution_id,),
+    )
 
 
 @dataclass(frozen=True)
@@ -576,6 +585,45 @@ def release_kill(conn: psycopg.Connection, run_key: str, claim: KillClaim) -> No
             """,
             (run_key, claim.killed_at),
         )
+
+
+def finish_stop(
+    conn: psycopg.Connection,
+    run_key: str,
+    claim: KillClaim,
+    error_reason: str,
+    cleanup_status: str,
+    cleanup_error: str | None = None,
+) -> bool:
+    """Finish a stop that OCMER claimed with claim_kill, once the environment is down (5.14.4).
+
+    OCMER stops a stuck run the way a kill does, holding it with a claim while the environment is
+    torn down, but the run ends as error with error_reason instead of killed. The claim's who,
+    when and why are cleared, since no operator killed the run, test cases that never executed
+    become not_run, and the teardown's result is recorded (see record_cleanup).
+
+    Returns False if this claim no longer holds the run, because it went stale and an operator's
+    kill took it over, or the run finished some other way. Then only the cleanup result is
+    recorded, since the environment was torn down.
+    """
+    if not error_reason.strip():
+        raise ValueError("A stopped run needs a reason")
+
+    with conn.transaction():
+        stopped = conn.execute(
+            """
+            UPDATE ocmer.scenario_executions
+            SET status = 'error', completed_at = COALESCE(completed_at, now()), error_reason = %s,
+                killed_by = NULL, killed_at = NULL, kill_reason = NULL
+            WHERE run_key = %s AND status IN ('pending', 'running') AND killed_at = %s
+            RETURNING execution_id
+            """,
+            (error_reason, run_key, claim.killed_at),
+        ).fetchone()
+        if stopped is not None:
+            _mark_unexecuted_as_not_run(conn, stopped[0])
+        record_cleanup(conn, run_key, cleanup_status, cleanup_error)
+    return stopped is not None
 
 
 def _pause_while_killing(seconds: float) -> None:
@@ -818,3 +866,61 @@ def record_cleanup(conn: psycopg.Connection, run_key: str, status: str, error: s
         ).fetchone()
     if updated is None:
         raise RunNotFound(f"No run with run_key {run_key!r}")
+
+
+# ---- Runs that get stuck (5.14.4)
+
+# The first key of the lock whatever carries a run out holds on it (hold_run); the second is a hash
+# of the run ID. Advisory locks with two keys never clash with the migrations' one-key lock.
+RUN_LOCK_CLASS = 51404
+
+
+def hold_run(conn: psycopg.Connection, run_key: str) -> None:
+    """Hold the run's lock while carrying the run out, so others can tell it's still going (5.14.4).
+
+    The lock is a PostgreSQL advisory lock, held by conn's session until let_go_of_run, or until
+    conn closes, even when the process holding it dies. So a run whose lock is free (try_hold_run)
+    has nothing carrying it out. If another session holds the lock, this waits for it.
+    """
+    with conn.transaction():
+        conn.execute("SELECT pg_advisory_lock(%s::integer, hashtext(%s))", (RUN_LOCK_CLASS, run_key))
+
+
+def try_hold_run(conn: psycopg.Connection, run_key: str) -> bool:
+    """Hold the run's lock unless another session holds it, and say whether conn now holds it (5.14.4).
+
+    False means something is still carrying the run out (hold_run). After True, let go with
+    let_go_of_run.
+    """
+    with conn.transaction():
+        return conn.execute(
+            "SELECT pg_try_advisory_lock(%s::integer, hashtext(%s))", (RUN_LOCK_CLASS, run_key)
+        ).fetchone()[0]
+
+
+def let_go_of_run(conn: psycopg.Connection, run_key: str) -> None:
+    """Let go of the run's lock that conn holds (hold_run, try_hold_run)."""
+    with conn.transaction():
+        conn.execute("SELECT pg_advisory_unlock(%s::integer, hashtext(%s))", (RUN_LOCK_CLASS, run_key))
+
+
+def active_run_keys(conn: psycopg.Connection) -> list[str]:
+    """The IDs of the pending and running runs, oldest first (5.14.4)."""
+    with conn.transaction():
+        rows = conn.execute(
+            "SELECT run_key FROM ocmer.scenario_executions"
+            " WHERE status IN ('pending', 'running') ORDER BY created_at, run_key"
+        ).fetchall()
+    return [row[0] for row in rows]
+
+
+def overdue_run_keys(conn: psycopg.Connection, older_than_seconds: float) -> list[str]:
+    """The IDs of the pending and running runs created more than this long ago, oldest first (5.14.4)."""
+    with conn.transaction():
+        rows = conn.execute(
+            "SELECT run_key FROM ocmer.scenario_executions"
+            " WHERE status IN ('pending', 'running') AND created_at < now() - make_interval(secs => %s)"
+            " ORDER BY created_at, run_key",
+            (older_than_seconds,),
+        ).fetchall()
+    return [row[0] for row in rows]

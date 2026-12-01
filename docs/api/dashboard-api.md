@@ -15,8 +15,8 @@ Scenario Builder creates a run record (`pending`). The Testing Center provisions
 environment from the target template and executes the scenario's test cases (`running`). The
 Evaluation Framework records a result for each test case and for the run (`passed` or
 `failed`), and the Testing Center tears the environment down and verifies the cleanup. An
-operator can stop a pending or running run with the Kill Switch (`killed`); a system failure
-ends it with `error`, and `error_reason` says why. Running the same scenario again creates a new
+operator can stop a pending or running run with the Kill Switch (`killed`); a system failure,
+or OCMER stopping a run that got stuck (5.14.4), ends it with `error`, and `error_reason` says why. Running the same scenario again creates a new
 run. The model docstring in `schemas/runs.py` explains this in more detail, and
 [The run pipeline](#the-run-pipeline) (5.14.1) is the code that carries a run through these steps.
 
@@ -240,6 +240,8 @@ out, and so is a footprint that can't be saved.
   A step in progress at the kill ends when the kill removes the target, since 2.6.3's steps run
   in it with `docker exec`. A step that runs anywhere else would have to watch for the kill
   itself.
+- **OCMER stops the run (5.14.4)**, because it passed its time limit. The pipeline does as for a
+  kill, but the run ends as `error`. See "Runs that get stuck" below.
 - **Something unexpected fails.** The run ends as `error` with the exception as its
   `error_reason`, and the environment is still removed. A kill in progress is waited out first.
 
@@ -253,11 +255,38 @@ run's to remove, so it's left in place and the cleanup says so.
 through in the foreground, then prints the finished run as `GET /api/runs/{run_id}` returns it. It
 exits with 0 when the run is `passed` or `failed` and its cleanup is `verified`, and with 1
 otherwise. Without `--pipeline` the command stops once the environment is created (2.3.3), as
-before. `POST /api/scenarios/{scenario_id}/runs` (5.5.4) calls `start_pipeline(test_plan)`, which
-runs the same steps in a background thread with a database connection of its own, so the request
-answers as soon as the run is created.
+before. Nothing carries such a run out, so OCMER stops it when the API next starts, or at its time
+limit (see below). `POST /api/scenarios/{scenario_id}/runs` (5.5.4) calls
+`start_pipeline(test_plan)`, which runs the same steps in a background thread with a database
+connection of its own, so the request answers as soon as the run is created.
 
-**Not handled yet.** A run cut short when the server stops stays `pending` or `running` (5.14.4).
+### Runs that get stuck (5.14.4)
+
+OCMER stops a run that nothing is going to end. It does this as a kill does, but the run ends as
+`error`, with an `error_reason` that says why:
+
+| When | `error_reason` |
+|---|---|
+| The run is still `pending` or `running` 30 minutes after it was created. The API checks every 30 seconds. | Stopped by OCMER: the run passed its time limit of 30 minutes. |
+| The API starts, and nothing is carrying the run out any more. | Stopped by OCMER: the backend restarted and nothing was carrying out this run any more. |
+
+- **Nothing carrying it out.** While the pipeline carries a run out, it holds a PostgreSQL
+  advisory lock on the run, and PostgreSQL lets go of it if the process stops. So when the API
+  starts, before it takes requests, it stops every `pending` or `running` run whose lock is free.
+  These are runs the API was carrying out when it stopped, runs a command-line pipeline left
+  behind when it was ended without cleaning up, and runs `scripts/run_scenario.py` handed off
+  without `--pipeline`. A run a command-line pipeline is still carrying out is left alone.
+- **How it's stopped.** OCMER claims the run as a kill does, with `killed_by` "OCMER" and the
+  reason as `kill_reason`, so for the few seconds the stop takes, the run's page shows a kill in
+  progress. The kill switch then removes the environment, and the run ends as `error`: the kill
+  fields are cleared, test cases with no result are `not_run`, and the cleanup result is recorded.
+  Whatever is carrying the run out waits, then stops, as it does for a kill.
+- **When it can't be stopped.** If Docker can't be reached, the claim is released and the run stays
+  as it was, to be tried again at the next check. A run an operator is already killing is left to
+  the kill.
+- **Settings.** `OCMER_RUN_TIME_LIMIT_MINUTES` (30) and `OCMER_STUCK_RUN_CHECK_SECONDS` (30). Both
+  checks need the database when the API starts, so neither runs with
+  `OCMER_MIGRATE_ON_STARTUP=false`.
 
 ## Writing a run's attacker events
 

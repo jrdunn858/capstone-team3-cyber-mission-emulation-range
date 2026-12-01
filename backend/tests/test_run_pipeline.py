@@ -27,12 +27,14 @@ from ocmer.db.runs import (
     build_test_plan,
     claim_kill,
     finish_kill,
+    let_go_of_run,
     mark_run_started,
     overall_result,
     provision_environment,
     record_test_result,
     release_kill,
     run_scenario,
+    try_hold_run,
 )
 from ocmer.db.scenarios import save_scenario
 from ocmer.db.setup import prepare_database
@@ -41,8 +43,9 @@ from ocmer.services.attack_footprint_repository import get_stored_attack_footpri
 from ocmer.services.environment_collection import RunEnvironmentCollector
 from ocmer.services.environment_event_log import EnvironmentEventLog
 from ocmer.services.environment_events import ResourceObservationEvent, TargetIdentityEvent, TargetResponseEvent
-from ocmer.services.kill_switch import Cleanup, TeardownUnavailable
+from ocmer.services.kill_switch import Cleanup, TeardownUnavailable, tear_down_run
 from ocmer.services.range_lifecycle import RangeOperationError
+from ocmer.services.stuck_runs import stop_run, stop_runs_past_their_time_limit, time_limit_reason
 
 # The Evaluation Framework (Epic 4) is a top-level package outside the backend.
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -1166,3 +1169,93 @@ def test_a_target_that_stops_during_the_run_is_recorded_as_changed(conn, plan, d
     assert not [event for event in events[3:] if isinstance(event, TargetResponseEvent)]
     assert get_stored_attack_footprint(conn, RUN).footprint.correlations == []
     assert the_run(conn).cleanup_status == "verified"
+
+
+# ---- Runs that get stuck (5.14.4): OCMER stops them as a kill does, and they end as error.
+
+LIMIT_REASON = time_limit_reason(30)
+
+
+def test_a_run_ocmer_stops_while_its_test_cases_execute_ends_as_error(conn, plan, docker, lifecycle, monkeypatch):
+    def stopped_between_test_cases(conn, plan, environment):
+        record_test_result(conn, RUN, "tc-01", "pass")
+        assert stop_run(conn, RUN, LIMIT_REASON, lambda run_id: tear_down_run(run_id, lifecycle)) == "stopped"
+        record_test_result(conn, RUN, "tc-02", "pass")  # refused, since the run has ended
+
+    monkeypatch.setattr(pipeline, "execute_test_cases", stopped_between_test_cases)
+
+    pipeline.run_pipeline(conn, plan, lifecycle)
+
+    run = the_run(conn)
+    assert (run.status, run.error_reason, run.killed_by) == ("error", LIMIT_REASON, None)
+    assert [case.result for case in run.test_cases] == ["pass", "not_run"]
+    assert (docker.containers, docker.networks) == ({}, set())
+    assert run.cleanup_status == "verified"
+
+
+def test_a_step_in_progress_ends_when_ocmer_stops_the_run_at_its_time_limit(
+    saved_plan, empty_database_url, docker, lifecycle, monkeypatch
+):
+    monkeypatch.setattr(run_records, "KILL_CHECK_SECONDS", 0.01)
+    ready = threading.Event()
+
+    def execute(conn, plan, environment):
+        record_test_result(conn, RUN, "tc-01", "pass")
+        ready.set()
+        # The next step runs in the target, as docker exec does, so it lasts until the target goes.
+        wait_for(lambda: CONTAINER not in docker.containers, "the stop to remove the target")
+        record_test_result(conn, RUN, "tc-02", "fail", actual_outcome="exit status 137")  # refused
+
+    monkeypatch.setattr(pipeline, "execute_test_cases", execute)
+
+    thread = pipeline.start_pipeline(saved_plan, lifecycle)
+    assert ready.wait(WAIT)
+    with psycopg.connect(empty_database_url, autocommit=True) as api:
+        # The run has been going for longer than its time limit.
+        api.execute(
+            "UPDATE ocmer.scenario_executions SET created_at = now() - interval '31 minutes' WHERE run_key = %s",
+            (RUN,),
+        )
+        stopped = stop_runs_past_their_time_limit(
+            api, minutes=30, tear_down=lambda run_id: tear_down_run(run_id, lifecycle)
+        )
+    thread.join(WAIT)
+
+    assert stopped == [RUN]
+    assert not thread.is_alive()
+    run = read_run(empty_database_url)
+    assert (run.status, run.error_reason, run.killed_by) == ("error", LIMIT_REASON, None)
+    assert [case.result for case in run.test_cases] == ["pass", "not_run"]
+    assert run.cleanup_status == "verified"
+    assert (docker.containers, docker.networks) == ({}, set())
+
+
+def test_the_pipeline_holds_the_runs_lock_while_it_carries_the_run_out(
+    conn, plan, docker, lifecycle, monkeypatch, database_url
+):
+    free = {}
+    with psycopg.connect(database_url, autocommit=True) as api:
+        def execute(conn, plan, environment):
+            free["during"] = try_hold_run(api, RUN)
+
+        monkeypatch.setattr(pipeline, "execute_test_cases", execute)
+
+        pipeline.run_pipeline(conn, plan, lifecycle)
+
+        free["after"] = try_hold_run(api, RUN)
+        let_go_of_run(api, RUN)
+
+    assert free == {"during": False, "after": True}
+
+
+def test_the_runs_lock_is_let_go_when_the_run_fails(conn, plan, docker, lifecycle, monkeypatch, database_url):
+    def fails(conn, plan, environment):
+        raise RuntimeError("no route to the target")
+
+    monkeypatch.setattr(pipeline, "execute_test_cases", fails)
+
+    with pytest.raises(RuntimeError):
+        pipeline.run_pipeline(conn, plan, lifecycle)
+
+    with psycopg.connect(database_url, autocommit=True) as api:
+        assert try_hold_run(api, RUN) is True

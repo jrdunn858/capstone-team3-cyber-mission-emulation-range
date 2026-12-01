@@ -414,6 +414,12 @@ The API needs PostgreSQL 14 or later when it starts. It connects to
 creates the database and runs the migrations. To start it without a database, run
 `$env:OCMER_MIGRATE_ON_STARTUP = "false"` first.
 
+As it starts, the API also stops the runs nothing is carrying out any more, such as those it was
+carrying out when it last stopped. While it's up, it stops any run still pending or running 30
+minutes after it was created. Either way the run ends as error with the reason, and its environment
+is removed. Set `OCMER_RUN_TIME_LIMIT_MINUTES` to change the limit. See "Runs that get stuck" in
+[docs/api/dashboard-api.md](docs/api/dashboard-api.md).
+
 Open <http://127.0.0.1:8000/docs> for API documentation. The dashboard API
  is described in [docs/api/dashboard-api.md](docs/api/dashboard-api.md).
 
