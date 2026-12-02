@@ -54,7 +54,8 @@ remains.
 | POST | `/api/scenarios/drafts` | 201 `SavedDraft`: the AI's draft, saved waiting for approval | 422 for a missing, blank or too-long goal or one the AI has no template for, 502 if the AI's answer can't be used, 503 if Ollama or the database can't be reached, 504 if Ollama is too slow | 5.5.2 |
 | POST | `/api/scenarios/{scenario_id}/approve` | 200 `PlanDecision` | 404, 409 if rejected, 422, 503 | 5.5.1 |
 | POST | `/api/scenarios/{scenario_id}/reject` | 200 `PlanDecision` | 404, 409 if approved, 422, 503 | 5.5.1 |
-| POST | `/api/scenarios/{scenario_id}/runs` | 201 `RunSummary`, the new run, which is pending | 404, 409 if it isn't approved or its settings can't be used, 503 | 5.5.4 |
+| POST | `/api/scenarios/{scenario_id}/runs` | 201 `RunSummary`, the new run, which is pending; an optional `RunSettings` body gives it another profile or number of replicas | 404, 409 if it isn't approved or its settings can't be used, 422 for settings a run can't have, 503 | 5.5.4, 5.8.3 |
+| POST | `/api/scenarios/{scenario_id}/runs/compare` | 201 `RunsToCompare`: a pending run for each of 2 to 4 `RunSettings`, carried out one after another | 404, 409 as above, 422 for too few or too many settings, or two that give the same environment, 503 | 5.8.4 |
 | POST | `/api/scenarios/validate` | 200 `Scenario` | 422 `ScenarioInvalid` | 2.2.1 |
 | GET | `/api/scenarios/approval-counts` | 200 `ApprovalCounts` | 503 | 5.11.3 |
 | GET | `/api/scenarios/schema` | 200 the scenario format, the JSON Schema that saving checks a scenario against, with the allowed target templates listed | 500 if its file is missing or isn't valid JSON | 5.5.2 |
@@ -164,7 +165,7 @@ and the Evaluation Framework (Epic 4) save to it with these functions in
 | When | Function | Shown in `RunDetail` as |
 |---|---|---|
 | The environment is up | `mark_run_started(conn, run_id)` | `status` `running`, `started_at` |
-| A test case finishes | `record_test_result(conn, run_id, test_case_id, result, actual_outcome=..., duration_seconds=...)` | `test_cases[]` |
+| A test case finishes | `record_test_result(conn, run_id, test_case_id, result, actual_outcome=..., duration_seconds=..., steps=...)` | `test_cases[]`, with each step's result in `steps` |
 | Resource use is measured | `record_metrics(conn, run_id, peak_cpu_percent=..., peak_memory_mb=...)` | `peak_cpu_percent`, `peak_memory_mb` |
 | The run ends | `finish_run(conn, run_id, status, killed_by=..., kill_reason=..., error_reason=...)` | `status`, `ended_at`, kill fields, `error_reason` |
 | Teardown is checked | `record_cleanup(conn, run_id, status, error)` | `cleanup_status`, `cleanup_error` |
@@ -221,6 +222,14 @@ in order:
 - Its `actual_outcome` says, step by step, the command and where it ran, how it ended, and the end
   of each of its outputs (at most its last 20 lines and 500 characters), up to 4,000 characters in
   all. Its `duration_seconds` is how long its steps took.
+- Its `steps` (2.6.4) say the same as data, one `StepResult` per step in order: `number`, `command`,
+  `run_in` (`target` or `tool`), `result` (`pass`, `fail` or `error` for a step that ran, `not_run`
+  for the ones after the step that ended the test case), `container`, `exit_code` (null when the
+  command didn't finish), `duration_seconds`, `summary` (how it ended, as `actual_outcome` words
+  it), and `output` and `errors` (the end of each output, as above; null when it printed none). A
+  test case with no steps has `[]`. `steps` is null until the test case has run, when the run ended
+  before it ran, and for runs from before step results were saved (migration 0011). Runs of one
+  scenario are compared step by step with them (5.8.1).
 - Each step is also an attacker event of its test case: `action` `command_execution`, with the
   command and where it ran as `detail`. It's logged as the step starts, so `GET
   /api/runs/{run_id}/events` lists every command that was run, even one a kill cut short.
@@ -590,7 +599,16 @@ These three (5.5.5) feed the Scenarios page (5.5.6). Each takes a `scenario_id`,
 ### Running a saved scenario
 
 **`POST /api/scenarios/{scenario_id}/runs`** (5.5.4) starts a run of an approved scenario, for the
-Run button on a scenario's page. It takes no body, and a `scenario_id`, never a `scenario_name`.
+Run button on a scenario's page. It takes a `scenario_id`, never a `scenario_name`. With no body,
+the run has the scenario's own settings.
+
+A `RunSettings` body (5.8.3), for Run with… on a scenario's page, gives this run another profile or
+number of replicas: `{"profile": "lab", "replicas": 2}`. `profile` is `baseline`, `default` (the
+same as baseline) or `lab`, and `replicas` a whole number from 1 to 5. Leave either out, or send
+null, to keep the scenario's own. Anything else, including a `tool_image`, gets **422** and creates
+nothing: the tool image is part of what was approved, so a run always has the scenario's. The run's
+`environment_config` shows the profile and replicas it ran with (4.5.1), and the scenario's other
+settings.
 
 It creates the run with `build_test_plan`, as `scripts/run_scenario.py` does, and answers **201**
 with the new run as a `RunSummary`: `pending`, with no times yet. It doesn't wait for the run's
@@ -604,6 +622,29 @@ environment. [The run pipeline](#the-run-pipeline) carries the run out in the ba
 - An environment that can't be created or started isn't a refusal, because the answer has already
   gone out. The run ends as `error`, and its `error_reason` says why.
 - Each request creates a run of its own, and nothing limits how many run at once.
+
+**`POST /api/scenarios/{scenario_id}/runs/compare`** (5.8.4) runs an approved scenario once with each
+of several settings, to compare the runs: `{"settings": [{"profile": "baseline"}, {"profile": "lab"}]}`.
+Each is a `RunSettings`, as above, in the order to run them. It answers **201** with `RunsToCompare`:
+`{"runs": [...]}`, every new run as a `RunSummary`, all `pending`, in the same order.
+
+- It takes 2 to 4 settings. Fewer or more get **422**, and so do two that give the same environment
+  once the scenario's own settings fill in what's left out: `default` and `baseline` are the same
+  profile (`{"detail": "Settings 1 and 2 give the same environment (the default profile with 1 target), so nothing was run. Choose settings that differ."}`).
+  The scenario is checked as for one run (404, 409), and either every run is created or none is.
+- The runs are carried out one after another (`start_pipelines_in_turn`), so only one of them has an
+  environment at a time: targets have no resource limits yet (1.7). Each is carried out as one run is,
+  once the one before it has ended and its environment is removed.
+- A run that's no longer pending when its turn comes, because an operator killed it or OCMER stopped
+  it, is skipped, and the rest still run.
+- Every run has the run time limit (5.14.4) from when it was created, so the last one's wait for the
+  others counts toward it.
+
+The dashboard's comparison page (5.8.1) shows the runs side by side, at
+`/runs/compare?runs=<run_id>,<run_id>`, by test case and by each test case's `steps`. Each run is
+headed by its `target_template` and its profile, replicas and tool image, and the ones that differ
+between the runs are marked. It needs no endpoint of its own: it reads each run with
+`GET /api/runs/{run_id}`.
 
 ## Ranges
 

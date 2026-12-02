@@ -15,8 +15,10 @@ the AI planner (Epic 3) draft a scenario for one of those goals and saves it
 waiting for approval, for the form's Draft with AI box. Saved scenarios can be listed,
 read and, until they're run, deleted (5.5.5). An approved one can be run (5.5.4):
 its run is created here and carried out in the background by the run pipeline
-(ocmer.services.run_pipeline). The System page counts saved scenarios by approval
-status (5.11.3).
+(ocmer.services.run_pipeline). A run can be given another profile or number of
+replicas than the scenario's (5.8.3), and one request can run a scenario with each
+of several settings, one after another, to compare the runs (5.8.4). The System
+page counts saved scenarios by approval status (5.11.3).
 """
 
 import logging
@@ -29,12 +31,12 @@ import psycopg
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response, status
 from fastapi.concurrency import run_in_threadpool
 
-from ocmer.api.deps import get_conn, get_start_pipeline
+from ocmer.api.deps import get_conn, get_start_pipeline, get_start_pipelines_in_turn
 from ocmer.api.routes.ollama import generate_scenario
 from ocmer.api.schemas import run_examples, scenario_examples
 from ocmer.api.schemas.ai_scenarios import ScenarioGenerateRequest
 from ocmer.api.schemas.common import ErrorResponse, example_response
-from ocmer.api.schemas.runs import RunSummary
+from ocmer.api.schemas.runs import RunSettings, RunsToCompare, RunsToCompareRequest, RunSummary
 from ocmer.api.schemas.saved_scenarios import (
     ApprovalCounts,
     ApprovalStatus,
@@ -70,6 +72,7 @@ from ocmer.db.scenarios import (
     save_scenario,
 )
 from ocmer.services.example_scenarios import list_example_scenarios
+from ocmer.services.range_lifecycle import PROFILE_CONFIG_DIRS
 from ocmer.services.scenario_rejection import log_scenario_rejection
 from ocmer.services.scenario_validation import (
     EPIC1_TEMPLATE_CATALOG,
@@ -600,13 +603,22 @@ def delete_scenario_endpoint(scenario_id: str, conn: Annotated[psycopg.Connectio
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-def _new_run(conn: psycopg.Connection, scenario_id: str) -> TestPlan:
-    """Create a pending run for an approved scenario, or answer why it can't be run."""
+def _new_run(conn: psycopg.Connection, scenario_id: str, settings: RunSettings | None = None) -> TestPlan:
+    """Create a pending run for an approved scenario, or answer why it can't be run.
+
+    The run starts with the scenario's own profile and replicas, or with the ones settings gives
+    (5.8.3), which build_test_plan (2.3.3) puts in their place and saves on the run (4.5.1).
+    """
     # build_test_plan also matches a scenario's name, so the ID is checked first.
     if get_plan_decision(conn, scenario_id) is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=f"Scenario {scenario_id} not found")
     try:
-        return build_test_plan(conn, scenario_id)
+        return build_test_plan(
+            conn,
+            scenario_id,
+            profile=settings.profile if settings else None,
+            replicas=settings.replicas if settings else None,
+        )
     except PlanNotFound as error:  # deleted since the check above
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(error)) from None
     except PlanNotApproved as error:
@@ -645,6 +657,10 @@ def run_scenario_endpoint(
     scenario_id: str,
     conn: Annotated[psycopg.Connection, Depends(get_conn)],
     start: Annotated[Callable[[TestPlan], threading.Thread], Depends(get_start_pipeline)],
+    settings: Annotated[
+        RunSettings | None,
+        Body(openapi_examples={"lab": {"summary": "On the lab profile, with two targets", "value": run_examples.RUN_SETTINGS}}),
+    ] = None,
 ) -> RunSummary:
     """Start a run of an approved scenario and answer with the new run, which is pending (5.5.4).
 
@@ -653,13 +669,16 @@ def run_scenario_endpoint(
     that, so read the run (GET /api/runs/{run_id}) to follow it. If the environment can't be created
     or started, the run ends as error and says why.
 
+    With no body, the run uses the scenario's own settings. A body can give another profile or number
+    of replicas for this run (5.8.3); the run's environment_config shows what it ran with.
+
     The scenario is looked up by its scenario_id, never by its name. One that is waiting for approval
     or rejected can't be run (409), and nothing is created.
     """
     # One transaction, and the first thing this request does with its connection, so the run is
     # saved when the block ends. The pipeline looks for the run on a connection of its own.
     with conn.transaction():
-        test_plan = _new_run(conn, scenario_id)
+        test_plan = _new_run(conn, scenario_id, settings)
         run = get_run_detail(conn, test_plan.run_key)
 
     try:
@@ -679,3 +698,101 @@ def run_scenario_endpoint(
         ) from None
     logger.info("Run %s started for scenario %s", test_plan.run_key, scenario_id)
     return run
+
+
+@router.post(
+    "/{scenario_id}/runs/compare",
+    response_model=RunsToCompare,
+    status_code=status.HTTP_201_CREATED,
+    summary="Run an approved scenario with each of several settings, to compare them",
+    responses={
+        201: example_response(
+            "A run is created for each of the settings, and they're carried out one after another.",
+            run_examples.RUNS_TO_COMPARE,
+        ),
+        404: SCENARIO_NOT_FOUND,
+        409: example_response(
+            "The scenario is waiting for approval or rejected, or its settings can't be used, so no run was created.",
+            scenario_examples.SCENARIO_NOT_APPROVED,
+            ErrorResponse,
+        ),
+        422: example_response(
+            "Fewer than 2 or more than 4 settings, or two that give the same environment, so no run was created.",
+            run_examples.SAME_ENVIRONMENT_TWICE,
+            ErrorResponse,
+        ),
+        503: DATABASE_UNAVAILABLE,
+    },
+)
+def run_to_compare_endpoint(
+    scenario_id: str,
+    request: Annotated[
+        RunsToCompareRequest,
+        Body(openapi_examples={"profiles": {"summary": "Baseline and lab", "value": run_examples.RUNS_TO_COMPARE_REQUEST}}),
+    ],
+    conn: Annotated[psycopg.Connection, Depends(get_conn)],
+    start_in_turn: Annotated[Callable[[list[TestPlan]], threading.Thread], Depends(get_start_pipelines_in_turn)],
+) -> RunsToCompare:
+    """Run an approved scenario once with each of these settings, one after another (5.8.4).
+
+    Each settings is as for one run (POST /api/scenarios/{scenario_id}/runs, 5.8.3). Every run is
+    created now, pending, in the order given, and the run pipeline carries them out one at a time in
+    the background, so only one of them has an environment at a time. A run that's killed or stopped
+    before its turn is skipped, and the rest still run. Compare them on the dashboard's comparison
+    page (5.8.1), or read each one (GET /api/runs/{run_id}).
+
+    Every run has the run time limit from when it's created, so the last of them waits for the others
+    within it. Either every run is created or none is: an unknown scenario (404), one that can't be run
+    (409), or settings that repeat an environment (422) create nothing.
+    """
+    with conn.transaction():
+        test_plans = [_new_run(conn, scenario_id, settings) for settings in request.settings]
+        _refuse_the_same_environment_twice(test_plans)
+        runs = [get_run_detail(conn, test_plan.run_key) for test_plan in test_plans]
+
+    try:
+        start_in_turn(test_plans)
+    except Exception as error:
+        # Nothing will carry the runs out now, so they mustn't be left pending.
+        logger.exception("The runs of scenario %s to compare couldn't be started", scenario_id)
+        for test_plan in test_plans:
+            try:
+                finish_run(
+                    conn,
+                    test_plan.run_key,
+                    "error",
+                    error_reason=describe_failure("The run couldn't be started", error),
+                )
+            except InvalidRunTransition:
+                pass  # an operator has already killed it
+        raise HTTPException(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="The runs couldn't be started, so they were ended as error",
+        ) from None
+    logger.info(
+        "Runs %s started for scenario %s, to compare",
+        ", ".join(test_plan.run_key for test_plan in test_plans),
+        scenario_id,
+    )
+    return RunsToCompare(runs=runs)
+
+
+def _refuse_the_same_environment_twice(test_plans: list[TestPlan]) -> None:
+    """Answer 422 when two runs would start the same environment: the same profile configuration and replicas.
+
+    baseline and default share one configuration (PROFILE_CONFIG_DIRS), so they're the same here.
+    """
+    seen: dict[tuple[str, int], int] = {}
+    for number, test_plan in enumerate(test_plans, start=1):
+        environment = (PROFILE_CONFIG_DIRS.get(test_plan.profile, test_plan.profile), test_plan.replicas)
+        if environment in seen:
+            targets = "target" if test_plan.replicas == 1 else "targets"
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=(
+                    f"Settings {seen[environment]} and {number} give the same environment (the "
+                    f"{test_plan.profile} profile with {test_plan.replicas} {targets}), so nothing was run. "
+                    "Choose settings that differ."
+                ),
+            )
+        seen[environment] = number

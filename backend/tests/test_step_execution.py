@@ -68,14 +68,24 @@ def plan(*test_cases, tool_image=None):
     )
 
 
+class Recorded(dict):
+    """What record_test_result was asked to save: test case ID -> (result, observed, seconds), and in
+    .steps, test case ID -> its steps' saved results (2.6.4)."""
+
+    def __init__(self):
+        super().__init__()
+        self.steps = {}
+
+
 @pytest.fixture
 def recorded(monkeypatch):
-    """What record_test_result was asked to save: test case ID -> (result, observed, seconds)."""
-    results = {}
+    """What record_test_result was asked to save (see Recorded)."""
+    results = Recorded()
 
-    def record(conn, run_key, test_case_id, result, *, actual_outcome=None, duration_seconds=None):
+    def record(conn, run_key, test_case_id, result, *, actual_outcome=None, duration_seconds=None, steps=None):
         assert run_key == RUN
         results[test_case_id] = (result, actual_outcome, duration_seconds)
+        results.steps[test_case_id] = steps
 
     monkeypatch.setattr(step_execution, "record_test_result", record)
     return results
@@ -227,6 +237,115 @@ def test_a_step_with_nowhere_to_run_errors(running, recorded):
 
     assert recorded["tc-1"][:2] == ("error", "Step 1 of 1 couldn't run, because the run has no tool container: true")
     assert running.steps_run == []
+
+
+# ---- Each step's own result, saved so runs can be compared step by step (2.6.4, 5.8.1).
+
+
+def not_run(number, command, run_in="target"):
+    """A step's saved result when an earlier step ended its test case."""
+    return {
+        "number": number, "command": command, "run_in": run_in, "result": "not_run", "container": None,
+        "exit_code": None, "duration_seconds": None, "summary": None, "output": None, "errors": None,
+    }
+
+
+def test_each_step_is_saved_with_where_it_ran_how_it_ended_and_the_end_of_its_outputs(running, recorded):
+    running.steps["cat /etc/ocmer/config/target.conf"] = StepRun(
+        exit_code=0, stdout="profile=lab\nhostname=ocmer-lab-target\n", seconds=0.25
+    )
+    running.steps["ping -c 1 linux-target"] = StepRun(
+        exit_code=0, stdout="1 packets received\n", stderr="warning: slow\n", seconds=1.0
+    )
+
+    execute_test_cases(None, plan(
+        [
+            step("cat /etc/ocmer/config/target.conf", expected_output="profile=lab"),
+            step("ping -c 1 linux-target", run_in="tool"),
+        ],
+        tool_image="alpine:3.20",
+    ), environment(TARGET, TOOL))
+
+    assert recorded.steps["tc-1"] == [
+        {
+            "number": 1, "command": "cat /etc/ocmer/config/target.conf", "run_in": "target", "result": "pass",
+            "container": TARGET, "exit_code": 0, "duration_seconds": 0.25,
+            "summary": 'Exited with 0 in 0.2 s, and its output contains "profile=lab": passed.',
+            "output": "profile=lab\nhostname=ocmer-lab-target", "errors": None,
+        },
+        {
+            "number": 2, "command": "ping -c 1 linux-target", "run_in": "tool", "result": "pass",
+            "container": TOOL, "exit_code": 0, "duration_seconds": 1.0,
+            "summary": "Exited with 0 in 1.0 s: passed.",
+            "output": "1 packets received", "errors": "warning: slow",
+        },
+    ]
+
+
+def test_the_steps_after_the_one_that_ended_the_test_case_are_saved_as_not_run(running, recorded):
+    running.steps["test -e /root/.ssh/id_rsa"] = StepRun(exit_code=0, seconds=0.1)
+
+    execute_test_cases(None, plan(
+        [step("test -e /root/.ssh/id_rsa", expected_exit_code=1), step("true"), step("ls /tmp", run_in="tool")],
+        tool_image="alpine:3.20",
+    ), environment(TARGET, TOOL))
+
+    first, *rest = recorded.steps["tc-1"]
+    assert (first["result"], first["exit_code"], first["summary"]) == ("fail", 0, "Exited with 0 in 0.1 s, not 1: failed.")
+    assert rest == [not_run(2, "true"), not_run(3, "ls /tmp", "tool")]
+
+
+def test_a_step_that_ran_out_of_time_is_saved_as_an_error_with_no_exit_code(running, recorded):
+    running.steps["sleep 60"] = StepRun(timed_out=True, seconds=10.2)
+
+    execute_test_cases(None, plan([step("sleep 60", timeout_seconds=10), step("true")]), environment(TARGET))
+
+    saved, after = recorded.steps["tc-1"]
+    assert (saved["result"], saved["exit_code"], saved["duration_seconds"], saved["summary"]) == (
+        "error", None, 10.2, "Ran out of time at its 10 s limit and was stopped."
+    )
+    assert after == not_run(2, "true")
+
+
+def test_a_step_with_nowhere_to_run_is_saved_as_an_error_and_the_rest_as_not_run(running, recorded):
+    tool_less = environment(TARGET)
+
+    execute_test_cases(None, plan([step("ls", run_in="tool"), step("true")], tool_image="alpine:3.20"), tool_less)
+
+    saved, after = recorded.steps["tc-1"]
+    assert (saved["result"], saved["container"], saved["summary"]) == (
+        "error", None, "Couldn't run, because the run has no tool container."
+    )
+    assert after == not_run(2, "true")
+
+
+def test_a_test_case_with_no_steps_saves_an_empty_list_of_steps(running, recorded):
+    execute_test_cases(None, plan(None, [step("true")]), environment(TARGET))
+
+    assert recorded.steps["tc-1"] == []
+    assert [saved["result"] for saved in recorded.steps["tc-2"]] == ["pass"]
+
+
+def test_an_output_with_windows_line_endings_kept_whole_isnt_marked_as_cut(running, recorded):
+    # The target's config files come from the repository, which a Windows checkout gives CRLF endings.
+    running.steps["cat /etc/ocmer/config/target.conf"] = StepRun(
+        exit_code=0, stdout="# Lab configuration\r\nprofile=lab\r\n", seconds=0.2
+    )
+
+    execute_test_cases(None, plan([step("cat /etc/ocmer/config/target.conf")]), environment(TARGET))
+
+    assert recorded.steps["tc-1"][0]["output"] == "# Lab configuration\nprofile=lab"
+    assert recorded["tc-1"][1].endswith("Output: # Lab configuration\nprofile=lab")
+
+
+def test_a_steps_saved_output_keeps_only_its_end_as_the_observed_outcome_does(running, recorded):
+    running.steps["seq 1 30"] = StepRun(exit_code=0, stdout="".join(f"{n}\n" for n in range(1, 31)), seconds=0.1)
+
+    execute_test_cases(None, plan([step("seq 1 30")]), environment(TARGET))
+
+    output = recorded.steps["tc-1"][0]["output"]
+    assert output == "…" + "\n".join(str(n) for n in range(31 - OUTCOME_OUTPUT_LINES, 31))
+    assert f"Output: {output}" in recorded["tc-1"][1]
 
 
 # ---- Attacker events (Epic 4.4): what the run's page shows was done.

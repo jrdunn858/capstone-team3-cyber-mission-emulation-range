@@ -33,8 +33,11 @@ how the same test behaved in different environments or at different times.
 
 from datetime import datetime
 from enum import StrEnum
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from ocmer.api.schemas.scenarios import Profile
 
 
 class RunStatus(StrEnum):
@@ -87,6 +90,47 @@ class RunSummary(BaseModel):
     )
 
 
+class StepOutcome(StrEnum):
+    """How one of a test case's steps turned out (2.6.4)."""
+
+    PASS = "pass"  # It ran and its pass check passed.
+    FAIL = "fail"  # It ran, and its exit code or output wasn't what the step expects.
+    ERROR = "error"  # It couldn't run or finish: no container, out of time, too much output, or Docker failed.
+    NOT_RUN = "not_run"  # An earlier step ended its test case, so it wasn't run.
+
+
+class StepResult(BaseModel):
+    """How one of a test case's steps turned out in this run (2.6.4).
+
+    A test case's steps run in order, and the first one that doesn't pass ends it, so the steps after
+    that one are not_run. Runs of one scenario on different settings can be compared step by step
+    (5.8.1).
+    """
+
+    number: int = Field(ge=1, description="The step's number in its test case, from 1.")
+    command: str = Field(description="The command the step runs.")
+    run_in: Literal["target", "tool"] = Field(
+        description="Where the step runs: the run's first target, or its tool container."
+    )
+    result: StepOutcome
+    container: str | None = Field(description="The container it ran in; null if it didn't run.")
+    exit_code: int | None = Field(
+        description=(
+            "The command's exit code; null if it didn't run, or didn't finish (it ran out of time, printed "
+            "too much, or Docker couldn't run it)."
+        )
+    )
+    duration_seconds: float | None = Field(description="How long it took; null if it didn't run.")
+    summary: str | None = Field(
+        description=(
+            'How it ended, in words, as the test case\'s actual outcome says it: for example "Exited with 0 in '
+            '0.3 s: passed." Null if it didn\'t run.'
+        )
+    )
+    output: str | None = Field(description="The end of its standard output; null if it printed none.")
+    errors: str | None = Field(description="The end of its error output; null if it printed none.")
+
+
 class TestCaseResult(BaseModel):
     """Result of one test case from the run's scenario"""
 
@@ -98,6 +142,14 @@ class TestCaseResult(BaseModel):
     )
     result: TestCaseOutcome
     duration_seconds: float | None
+    steps: list[StepResult] | None = Field(
+        default=None,
+        description=(
+            "How each of its steps turned out, in order (2.6.4). An empty list for a test case with no steps; "
+            "null until the test case has run, when the run ended before it ran, and for runs from before "
+            "step results were saved."
+        ),
+    )
 
 
 class RunDetail(RunSummary):
@@ -109,9 +161,11 @@ class RunDetail(RunSummary):
 
     environment_config: dict[str, str] = Field(
         description=(
-            "The settings the scenario asks for, copied onto the run when it's created. Nothing applies them "
-            "to the target yet. Two runs of the same template can differ here, which is how run comparison "
-            "and failure tracing will show which environment change broke a test."
+            "The settings the run ran with: the scenario's, copied onto the run when it's created, with "
+            "profile and replicas as they were used for its environment (4.5.1), which a run started with "
+            "other settings changes (5.8.3). Only profile, replicas and tool_image change the environment; "
+            "the others are kept with the run. Two runs of one scenario can differ here, which is how a "
+            "comparison of runs shows which change in the environment changed a result (5.8.1)."
         )
     )
     peak_cpu_percent: float | None = Field(
@@ -155,6 +209,60 @@ class AttackerEvent(BaseModel):
     test_case_id: str | None = Field(description="Test case the action belongs to, when applicable.")
     action: str
     detail: str | None = None
+
+
+MAX_RUNS_TO_COMPARE = 4
+"""The most settings one request can run a scenario with (5.8.4). Its runs go one after another, and
+each has the run time limit from when it's created, so a few keep the last one well inside it."""
+
+
+class RunSettings(BaseModel):
+    """Settings for one run of a scenario in place of its own (5.8.3).
+
+    Leave one out, or send null, to keep the scenario's own: its environment_config's profile and
+    replicas, or baseline and 1 when it has none. The tool image is always the scenario's own, since
+    it's part of what was approved.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    profile: Profile | None = Field(
+        default=None,
+        description=(
+            "Which configuration the run's targets get: baseline (default means the same) or lab. Null or "
+            "left out: the scenario's own."
+        ),
+    )
+    replicas: int | None = Field(
+        default=None, ge=1, le=5, description="How many targets the run starts, 1 to 5. Null or left out: the scenario's own."
+    )
+
+
+class RunsToCompareRequest(BaseModel):
+    """Run an approved scenario once with each of these settings, to compare the runs (5.8.4)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    settings: list[RunSettings] = Field(
+        min_length=2,
+        max_length=MAX_RUNS_TO_COMPARE,
+        description=(
+            f"2 to {MAX_RUNS_TO_COMPARE} settings, each as for one run (see RunSettings), in the order to run "
+            "them. No two may give the same environment once the scenario's own settings fill in what's left "
+            "out (default and baseline are the same profile)."
+        ),
+    )
+
+
+class RunsToCompare(BaseModel):
+    """The runs a request to compare settings created (5.8.4)."""
+
+    runs: list[RunSummary] = Field(
+        description=(
+            "The new runs, all pending, in the order of the settings. They're carried out one after another; "
+            "read each one (GET /api/runs/{run_id}) to follow it."
+        )
+    )
 
 
 class KillRequest(BaseModel):

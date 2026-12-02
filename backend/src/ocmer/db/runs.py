@@ -49,6 +49,7 @@ from pathlib import Path
 from typing import Any, Mapping, TypeVar
 
 import psycopg
+from psycopg.types.json import Jsonb
 
 from ocmer.api.schemas.scenarios import Scenario
 from ocmer.db.approvals import PlanNotFound
@@ -774,15 +775,18 @@ def record_test_result(
     *,
     actual_outcome: str | None = None,
     duration_seconds: float | None = None,
+    steps: list[dict[str, Any]] | None = None,
 ) -> None:
     """Record how one of a running run's test cases turned out.
 
     result is pass, fail, error or not_run; EVALUATION_RESULTS converts the
     Evaluation Framework's PASS, FAIL and INTERRUPTED. actual_outcome is what was
     observed and duration_seconds how long the test case took; leave either as
-    None if it wasn't measured. Recording a test case again replaces its result,
-    so a retried test case shows how it last turned out. Once the run has
-    finished, its results can't change.
+    None if it wasn't measured. steps is how each of its steps turned out, in
+    order, as the step executor saves them (2.6.4): [] for a test case with no
+    steps, None when they weren't recorded. Recording a test case again replaces
+    its result, so a retried test case shows how it last turned out. Once the run
+    has finished, its results can't change.
 
     Once an operator has claimed a kill of the run (claim_kill), results are
     refused too, so a step cut short by the kill's teardown isn't recorded as how
@@ -796,13 +800,20 @@ def record_test_result(
         updated = conn.execute(
             """
             UPDATE ocmer.execution_test_results r
-            SET result = %s, actual_outcome = %s, duration_seconds = %s
+            SET result = %s, actual_outcome = %s, duration_seconds = %s, step_results = %s
             FROM ocmer.scenario_executions e
             WHERE e.execution_id = r.execution_id AND e.run_key = %s AND e.status = 'running'
               AND e.killed_at IS NULL AND r.test_case_key = %s
             RETURNING r.test_case_key
             """,
-            (result, actual_outcome, duration_seconds, run_key, test_case_id),
+            (
+                result,
+                actual_outcome,
+                duration_seconds,
+                None if steps is None else Jsonb(steps),
+                run_key,
+                test_case_id,
+            ),
         ).fetchone()
         if updated is None:
             # Say which of the conditions failed.

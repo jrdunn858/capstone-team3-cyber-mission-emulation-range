@@ -10,7 +10,7 @@ from ocmer.db.runs import TestPlan
 from ocmer.db.setup import with_timeout
 from ocmer.services.kill_switch import Cleanup, tear_down_run
 from ocmer.services.range_lifecycle import DockerComposeRangeLifecycle
-from ocmer.services.run_pipeline import start_pipeline
+from ocmer.services.run_pipeline import start_pipeline, start_pipelines_in_turn
 
 
 def get_conn() -> Iterator[psycopg.Connection]:
@@ -37,6 +37,14 @@ def get_start_pipeline() -> Callable[[TestPlan], threading.Thread]:
     Tests replace it, so they never touch Docker or start a thread.
     """
     return start_pipeline
+
+
+def get_start_pipelines_in_turn() -> Callable[[list[TestPlan]], threading.Thread]:
+    """The step that carries several new runs out one after another in the background (5.8.4).
+
+    Tests replace it, so they never touch Docker or start a thread.
+    """
+    return start_pipelines_in_turn
 
 
 def get_lifecycle() -> DockerComposeRangeLifecycle:
