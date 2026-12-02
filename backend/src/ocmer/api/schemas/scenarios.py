@@ -146,8 +146,8 @@ class TestStep(BaseModel):
         """Whether a finished run of the command passed, from its exit code and its standard output.
 
         The exit code must be expected_exit_code, and the output must contain expected_output when the
-        step sets one: plain text, case and all. Running the step is 2.6.3's part; this is how it
-        decides, so every caller judges a step the same way.
+        step sets one: plain text, case and all. Running the step is ocmer.services.step_execution's
+        part (2.6.3); this is how it decides, so every caller judges a step the same way.
         """
         if exit_code != self.expected_exit_code:
             return False

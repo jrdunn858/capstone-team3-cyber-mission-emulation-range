@@ -73,10 +73,11 @@ const summary = computed(() => {
       </Column>
       <Column field="action" header="Action" />
       <Column field="expected_outcome" header="Expected outcome" />
-      <Column field="actual_outcome" header="Actual outcome">
-        <!-- Null until the test case has run. -->
+      <Column field="actual_outcome" header="Actual outcome" class="outcome-column">
+        <!-- Null until the test case has run. A run's own (2.6.3) has a few lines per step: the command,
+             how it ended and the end of its output, so the line breaks are kept. -->
         <template #body="{ data }: { data: TestCaseResult }">
-          {{ data.actual_outcome ?? EMPTY }}
+          <span class="outcome">{{ data.actual_outcome ?? EMPTY }}</span>
         </template>
       </Column>
       <Column field="result" header="Result">
@@ -125,5 +126,17 @@ const summary = computed(() => {
 
 .nowrap {
   white-space: nowrap;
+}
+
+/* What was observed, line by line as recorded; long commands and output wrap anywhere. */
+.outcome {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* The observed outcome is the longest text in a row, so its column gets the most room. */
+:deep(.outcome-column) {
+  min-width: 16rem;
+  width: 40%;
 }
 </style>

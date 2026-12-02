@@ -60,6 +60,19 @@ describe('TestCaseResultsTable', () => {
     expect(rows[1]?.slice(3)).toEqual(['—', 'Not run', '—'])
   })
 
+  it("keeps the line breaks of what a run's steps observed (2.6.3)", () => {
+    const observed =
+      'Step 1 of 1, in target ocmer-run-1-linux-target-1: cat /etc/ocmer/config/target.conf\n' +
+      'Exited with 0 in 0.2 s, and its output contains "profile=lab": passed.\n' +
+      'Output: profile=lab'
+    const { wrapper } = table([{ ...testCase('tc-01', 'pass'), actual_outcome: observed }])
+
+    const outcome = wrapper.find('tbody td .outcome')
+    expect(outcome.element.textContent).toBe(observed)
+    // pre-wrap shows each line break; scoped styles aren't applied here, so the class is what's checked.
+    expect(outcome.classes()).toContain('outcome')
+  })
+
   it.each<[TestCaseOutcome, string, string]>([
     ['pass', 'Pass', 'success'],
     ['fail', 'Fail', 'danger'],

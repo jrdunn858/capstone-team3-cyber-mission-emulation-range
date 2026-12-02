@@ -280,7 +280,7 @@ def test_the_run_is_saved_before_the_pipeline_starts_and_is_carried_out(
     assert not threads[0].is_alive()
     with psycopg.connect(empty_database_url) as other:
         finished = get_run_detail(other, response.json()["run_id"])
-    # Nothing executes test cases until 2.6.3, so a run that gets its environment ends as failed.
+    # The example's test cases have no steps, so a run that gets its environment ends as failed.
     assert finished.status == ends_as
     assert (finished.error_reason is not None) == (ends_as == "error")
     assert finished.cleanup_status == "verified"

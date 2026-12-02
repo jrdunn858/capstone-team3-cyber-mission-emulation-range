@@ -10,8 +10,9 @@ from psycopg.conninfo import make_conninfo
 
 from ocmer.config import settings
 from ocmer.db.setup import prepare_database, with_timeout
-from ocmer.services import range_lifecycle
+from ocmer.services import range_lifecycle, step_execution
 from ocmer.services.range_lifecycle import DockerComposeRangeLifecycle
+from ocmer.services.step_execution import StepRun
 
 MAINTENANCE_URL = make_conninfo(with_timeout(settings.database_url), dbname='postgres')
 EXAMPLE_PATH = Path(__file__).resolve().parents[2] / 'data' / 'scenario.example.json'
@@ -133,11 +134,18 @@ class FakeDocker:
     target image while image is False, and docker pull takes an image off it. Each call's command
     line and compose environment are in commands.
 
+    It runs scenario steps too (run_step, 2.6.3), as step_execution.run_step would with docker exec:
+    steps[command] is how a step's command ends, a StepRun or a function of (container, step) that
+    returns one; exit code 0 with no output by default. A step in a container that isn't running
+    can't run, as with Docker. steps_run lists (container, command) for every step, in order.
+
     It can be called from several threads at once, as by the pipeline and its monitor.
     """
 
     def __init__(self):
         self.containers = {}
+        self.steps = {}
+        self.steps_run = []
         self.tools = {}
         self.networks = set()
         self.image = True
@@ -244,12 +252,33 @@ class FakeDocker:
         """The time limits the command was called with."""
         return {timeout for name, timeout in self.calls if name == command}
 
+    def run_step(self, container, step):
+        """Stands in for step_execution.run_step: runs a step's command in a container of this Docker."""
+        with self._lock:
+            self.steps_run.append((container, step.command))
+            running = self.containers.get(container) == "running"
+        if not running:
+            return StepRun(problem=f"Error response from daemon: container {container} is not running")
+        answer = self.steps.get(step.command, StepRun(exit_code=0, seconds=0.1))
+        return answer(container, step) if callable(answer) else answer
+
+
+@pytest.fixture(autouse=True)
+def no_real_steps(monkeypatch):
+    """A test never runs a scenario step with the real Docker: the docker fixture's fake runs them."""
+
+    def refuse(container, step):
+        raise AssertionError(f"a test ran the step {step.command!r} with the real Docker; use the docker fixture")
+
+    monkeypatch.setattr(step_execution, "run_step", refuse)
+
 
 @pytest.fixture
 def docker(tmp_path, monkeypatch):
     fake = FakeDocker()
     monkeypatch.setattr(range_lifecycle.subprocess, "run", fake)
     monkeypatch.setattr(range_lifecycle, "_ROLLBACK_RETRY_SECONDS", 0)
+    monkeypatch.setattr(step_execution, "run_step", fake.run_step)
     monkeypatch.setattr(settings, "data_dir", tmp_path)
     return fake
 

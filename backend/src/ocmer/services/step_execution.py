@@ -1,0 +1,347 @@
+"""Execute a run's test cases: each step's command in its container, judged by its pass check (2.6.3).
+
+The run pipeline (ocmer.services.run_pipeline) calls execute_test_cases once the run's environment
+is up and the run is running. For each of the scenario's test cases, in order:
+
+- A test case with no steps isn't run: it's recorded as not_run, with the reason.
+- Otherwise its steps run in order, each with docker exec in the container containers_for_step
+  names (2.6.2): the run's first target, or its tool container for a step whose run_in is "tool".
+  As each step starts it's logged as an attacker event (command_execution, Epic 4.4), tagged with
+  its test case, so the run's page shows what was done.
+- A step passes by its pass check, TestStep.passes (2.6.1). The test case passes when every step
+  passes. It fails at the first step that doesn't, and it errors at the first step that runs out of
+  time, prints more than OUTPUT_LIMIT_BYTES, or can't run at all. Either way the steps after that
+  one aren't run, and the next test case still runs.
+- Its result is saved with record_test_result, with what was observed (each step's command, where
+  it ran, how it ended and the end of its output, kept to OUTCOME_MAX_CHARS) and how long its steps
+  took.
+- Then, when the pipeline hands over a look (its environment collector's capture, Epic 4.7.2), the
+  targets are looked at for that test case, so what they were seen doing right after its steps is
+  tagged with its ID. The run's attack footprint (Epic 4.8) pairs a test case's commands with its own
+  look, which is the evidence a complete footprint needs. A test case that wasn't run gets no look,
+  and a look that fails is logged and skipped: it never changes how a test case or the run ends.
+
+A step's time limit is kept inside its container, with timeout -s KILL, so a command that runs too
+long is stopped there: a docker exec that's given up on leaves its command running in the container.
+So a container needs the timeout command, which the target image and busybox-based images such as
+Alpine have; in one without it, the step errors and says so. The docker exec call itself gets
+BACKSTOP_SECONDS more, in case Docker stops answering. busybox's timeout stops only the command's own
+shell, so in a busybox-based tool container the rest of a pipeline (a | b) can outlive it until the
+run's environment is removed.
+
+When an operator kills the run, or OCMER stops it at its time limit (5.14.4), record_test_result
+raises InvalidRunTransition. It's let through: the pipeline then stops and cleans up, and the test
+case in progress is recorded as not run. The kill removes the containers first, which ends a step
+running in one.
+"""
+
+from __future__ import annotations
+
+import logging
+import subprocess
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import IO, Any
+
+import psycopg
+
+from ocmer.api.schemas.scenarios import TestCase, TestStep
+from ocmer.db.runs import TestPlan, record_test_result
+from ocmer.services.attacker_event_log import AttackerEventLog
+from ocmer.services.attacker_event_recorder import AttackerEventRecorder
+from ocmer.services.attacker_events import AttackerAction
+from ocmer.services.range_lifecycle import TARGET_ROLE, TOOL_ROLE
+
+# The run pipeline's logger, so the run's records stay together in lifecycle.log.
+logger = logging.getLogger("ocmer.lifecycle")
+
+DOCKER_COMMAND = ["docker"]
+"""How Docker's command line is started. Tests put a stand-in here."""
+
+OUTPUT_LIMIT_BYTES = 1_000_000
+"""The most a step may print on each of its outputs (standard output and errors).
+
+Its output is read into memory to check it, and a command such as yes would fill that within its
+time limit, so a step that prints more is stopped and errors.
+"""
+
+OUTCOME_OUTPUT_CHARS = 500
+OUTCOME_OUTPUT_LINES = 20
+"""How much of the end of each of a step's outputs its test case's observed outcome keeps: at most
+OUTCOME_OUTPUT_CHARS characters on at most OUTCOME_OUTPUT_LINES lines."""
+
+OUTCOME_MAX_CHARS = 4000
+"""The longest a test case's observed outcome can be. The run page shows it whole."""
+
+BACKSTOP_SECONDS = 15
+"""How much longer than a step's time limit its docker exec call may take before it's given up on."""
+
+KILLED_EXIT_CODE = 137
+"""How docker exec reports a command killed with SIGKILL (128 + 9), as timeout -s KILL does at the limit."""
+
+NO_STEPS = "No steps, so it wasn't run."
+
+# How Docker's own failures start, as opposed to the step's command failing.
+_DOCKER_FAILURES = (
+    "error response from daemon",
+    "oci runtime exec failed",
+    "cannot connect to the docker daemon",
+    "error during connect",
+)
+
+
+def containers_for_step(environment: dict[str, Any], step: TestStep) -> list[str]:
+    """The containers a step can run in (2.6.2), from the running environment as the lifecycle's start reports it.
+
+    A step whose run_in is "tool" runs in the run's tool container, so the answer is that one
+    container. Any other step runs in a target, so the answer is every target, in name order; a step
+    runs in the first. An empty answer means the environment has no such container, which the
+    scenario check (a "tool" step needs a tool image) and provisioning (a tool image gets a tool
+    container) rule out.
+    """
+    wanted = TOOL_ROLE if step.runs_in_tool else TARGET_ROLE
+    return [entry["name"] for entry in environment.get("containers", []) if entry.get("role", TARGET_ROLE) == wanted]
+
+
+@dataclass(frozen=True)
+class StepRun:
+    """How one run of a step's command went, as run_step reports it."""
+
+    exit_code: int | None = None
+    """The command's exit code, or None when it didn't finish: then timed_out, too_much_output or problem says why."""
+    stdout: str = ""
+    stderr: str = ""
+    seconds: float = 0.0
+    timed_out: bool = False
+    too_much_output: bool = False
+    problem: str | None = None
+    """Why the command couldn't run at all, in Docker's words; None when it ran."""
+
+
+@dataclass(frozen=True)
+class CaseOutcome:
+    """How a test case turned out, as record_test_result takes it."""
+
+    result: str
+    observed: str
+    seconds: float | None
+
+
+def execute_test_cases(
+    conn: psycopg.Connection,
+    test_plan: TestPlan,
+    environment: dict[str, Any],
+    *,
+    events: AttackerEventRecorder | None = None,
+    look: Callable[[str], None] | None = None,
+) -> None:
+    """Execute each of the plan's test cases in order, and save how each turned out (see the module's description).
+
+    events is where the steps are logged as attacker events; by default the run's event log, which
+    the run's page reads. look, when given, looks at the targets for a test case, given its ID, after
+    its result is saved. InvalidRunTransition from record_test_result is let through.
+    """
+    run_key = test_plan.run_key
+    if events is None:
+        events = AttackerEventRecorder(run_key, event_log=AttackerEventLog(run_key))
+    for test_case in test_plan.scenario.test_cases:
+        outcome = execute_test_case(test_case, environment, events)
+        record_test_result(
+            conn,
+            run_key,
+            test_case.test_case_id,
+            outcome.result,
+            actual_outcome=outcome.observed,
+            duration_seconds=outcome.seconds,
+        )
+        if look is not None and outcome.result != "not_run":
+            _look_safely(look, run_key, test_case.test_case_id)
+
+
+def _look_safely(look: Callable[[str], None], run_key: str, test_case_id: str) -> None:
+    """Look at the targets for a test case. Nothing about looking can change how a test case or the run ends."""
+    try:
+        look(test_case_id)
+    except Exception as error:
+        logger.warning(
+            "range_id=%s op=environment_collection event=look_failed test_case=%s error=%s",
+            run_key,
+            test_case_id,
+            error,
+        )
+
+
+def execute_test_case(
+    test_case: TestCase, environment: dict[str, Any], events: AttackerEventRecorder
+) -> CaseOutcome:
+    """Run a test case's steps in order, up to the first that doesn't pass, and say how it turned out."""
+    steps = test_case.steps or []
+    if not steps:
+        return CaseOutcome("not_run", NO_STEPS, None)
+
+    blocks: list[str] = []
+    seconds = 0.0
+    result = "pass"
+    ran = 0
+    for number, step in enumerate(steps, start=1):
+        ran = number
+        heading = f"Step {number} of {len(steps)}"
+        containers = containers_for_step(environment, step)
+        if not containers:
+            missing = "tool container" if step.runs_in_tool else "target"
+            blocks.append(f"{heading} couldn't run, because the run has no {missing}: {step.command}")
+            result = "error"
+            break
+        container = containers[0]
+        place = f"the tool container {container}" if step.runs_in_tool else f"target {container}"
+        # Logged as it starts, so it's on the run's page even if the step never finishes. A log that
+        # can't be written is counted and logged by the recorder, and never stops the test case.
+        events.record_action_safely(
+            AttackerAction.COMMAND_EXECUTION.value,
+            source="attacker_execution",
+            test_case_id=test_case.test_case_id,
+            detail=f"In {place}: {step.command}",
+        )
+        step_run = run_step(container, step)
+        seconds += step_run.seconds
+        verdict, step_result = _judge(step, step_run)
+        blocks.append(_describe(f"{heading}, in {place}: {step.command}", verdict, step_run))
+        if step_result != "pass":
+            result = step_result
+            break
+
+    if ran < len(steps):
+        first = ran + 1
+        blocks.append(
+            f"Step {first} wasn't run." if first == len(steps) else f"Steps {first} to {len(steps)} weren't run."
+        )
+    return CaseOutcome(result, _bounded("\n\n".join(blocks), OUTCOME_MAX_CHARS), round(seconds, 3))
+
+
+def run_step(container: str, step: TestStep) -> StepRun:
+    """Run a step's command once with docker exec, under the step's time limit, and report how it went."""
+    limit = step.time_limit_seconds
+    argv = [*DOCKER_COMMAND, "exec", container, "timeout", "-s", "KILL", str(limit), "sh", "-c", step.command]
+    started = time.monotonic()
+    try:
+        process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except (OSError, ValueError) as error:  # ValueError: a NUL character in the command
+        return StepRun(problem=f"docker exec couldn't be started: {error}")
+
+    with process:
+        stdout = _Capture(process, process.stdout)
+        stderr = _Capture(process, process.stderr)
+        backstop = False
+        try:
+            process.wait(timeout=limit + BACKSTOP_SECONDS)
+        except subprocess.TimeoutExpired:
+            backstop = True
+            process.kill()
+            process.wait()
+        stdout.join(timeout=5)
+        stderr.join(timeout=5)
+    seconds = round(time.monotonic() - started, 3)
+    out, err = stdout.text(), stderr.text()
+
+    if stdout.over or stderr.over:
+        return StepRun(stdout=out, stderr=err, seconds=seconds, too_much_output=True)
+    if backstop or (process.returncode == KILLED_EXIT_CODE and seconds >= limit):
+        return StepRun(stdout=out, stderr=err, seconds=seconds, timed_out=True)
+    problem = _docker_problem(process.returncode, err)
+    if problem is not None:
+        return StepRun(stdout=out, stderr=err, seconds=seconds, problem=problem)
+    return StepRun(exit_code=process.returncode, stdout=out, stderr=err, seconds=seconds)
+
+
+class _Capture(threading.Thread):
+    """Reads one of a process's outputs, keeping up to OUTPUT_LIMIT_BYTES and stopping the process past that."""
+
+    def __init__(self, process: subprocess.Popen, stream: IO[bytes]) -> None:
+        super().__init__(daemon=True)
+        self._process = process
+        self._stream = stream
+        self.data = bytearray()
+        self.over = False
+        self.start()
+
+    def run(self) -> None:
+        try:
+            while chunk := self._stream.read1(65536):  # type: ignore[attr-defined]
+                if self.over:
+                    continue  # read on until the process has gone, so it never blocks writing
+                if len(self.data) + len(chunk) > OUTPUT_LIMIT_BYTES:
+                    self.over = True
+                    self._process.kill()
+                    continue
+                self.data += chunk
+        except (OSError, ValueError):
+            pass  # the stream was closed under it: what was read so far is kept
+
+    def text(self) -> str:
+        return bytes(self.data).decode("utf-8", errors="replace")
+
+
+def _docker_problem(exit_code: int, stderr: str) -> str | None:
+    """Why docker exec itself failed, when it did, rather than the step's command; otherwise None."""
+    if exit_code == 0:
+        return None
+    if 'exec: "timeout"' in stderr:
+        return "the container has no timeout command, so the step's time limit can't be kept"
+    first = next((line.strip() for line in stderr.splitlines() if line.strip()), "")
+    if first.lower().startswith(_DOCKER_FAILURES):
+        return first
+    return None
+
+
+def _judge(step: TestStep, run: StepRun) -> tuple[str, str]:
+    """How the step ended, in words, and what it makes its test case: pass, fail or error."""
+    if run.problem is not None:
+        return f"Couldn't run: {run.problem}", "error"
+    if run.too_much_output:
+        return (
+            f"Printed more than {OUTPUT_LIMIT_BYTES:,} bytes of output, so it was stopped after "
+            f"{_duration(run.seconds)}.",
+            "error",
+        )
+    if run.timed_out:
+        return f"Ran out of time at its {step.time_limit_seconds} s limit and was stopped.", "error"
+    exited = f"Exited with {run.exit_code} in {_duration(run.seconds)}"
+    if step.passes(run.exit_code, run.stdout):
+        if step.expected_output is None:
+            return f"{exited}: passed.", "pass"
+        return f'{exited}, and its output contains "{step.expected_output}": passed.', "pass"
+    if run.exit_code != step.expected_exit_code:
+        return f"{exited}, not {step.expected_exit_code}: failed.", "fail"
+    return f'{exited}, but its output doesn\'t contain "{step.expected_output}": failed.', "fail"
+
+
+def _describe(heading: str, verdict: str, run: StepRun) -> str:
+    """A step as its test case's observed outcome shows it: what ran where, how it ended, and the end of its output."""
+    lines = [heading, verdict]
+    for label, text in (("Output", run.stdout), ("Errors", run.stderr)):
+        kept = text.rstrip()
+        if kept:
+            lines.append(f"{label}: {_tail(kept)}")
+    return "\n".join(lines)
+
+
+def _tail(text: str) -> str:
+    """The end of an output: its last OUTCOME_OUTPUT_LINES lines and OUTCOME_OUTPUT_CHARS characters, after "…" if cut."""
+    kept = "\n".join(text.splitlines()[-OUTCOME_OUTPUT_LINES:])[-OUTCOME_OUTPUT_CHARS:]
+    return kept if kept == text else f"…{kept}"
+
+
+def _duration(seconds: float) -> str:
+    return f"{seconds:.1f} s" if seconds >= 0.1 else "under 0.1 s"
+
+
+def _bounded(text: str, limit: int) -> str:
+    """The text, or its start and end around a gap when it's longer than limit."""
+    if len(text) <= limit:
+        return text
+    gap = "\n…\n"
+    start = (limit - len(gap)) // 3
+    end = limit - len(gap) - start
+    return f"{text[:start]}{gap}{text[-end:]}"
