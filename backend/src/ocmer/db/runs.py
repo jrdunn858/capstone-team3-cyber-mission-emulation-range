@@ -60,6 +60,7 @@ from ocmer.services.range_lifecycle import (
     setup_lifecycle_logging,
 )
 from ocmer.services.scenario_validation import validate_scenario
+from ocmer.services.target_types import DEFAULT_TARGET_TYPE, get_target_type
 
 from ocmer.services.run_environment import record_provisioning_settings
 
@@ -123,7 +124,9 @@ class NewRun:
 class TestPlan:
     """A test plan built from an approved scenario and its pending run record (2.3.3).
 
-    tool_image is the scenario's tool image (2.6.2), or None when it has none.
+    tool_image is the scenario's tool image (2.6.2), or None when it has none. target_template is
+    the target type the run's environment is built as (1.8.1): the scenario's own, or the one the
+    run was given.
     """
 
     plan_id: str
@@ -134,6 +137,7 @@ class TestPlan:
     profile: str
     replicas: int
     tool_image: str | None = None
+    target_template: str = DEFAULT_TARGET_TYPE
 
 
 def create_run(conn: psycopg.Connection, plan_id: str, *, run_key: str | None = None) -> NewRun:
@@ -236,6 +240,7 @@ def build_test_plan(
     run_key: str | None = None,
     profile: str | None = None,
     replicas: int | None = None,
+    target_template: str | None = None,
 ) -> TestPlan:
     """Build a test plan from an approved saved scenario and create its pending run record (2.3.3).
 
@@ -243,10 +248,17 @@ def build_test_plan(
     PlanNotApproved if the scenario is waiting for approval or rejected), and
     packages the loaded scenario with its run record and lifecycle settings.
 
+    The run's environment is built as the scenario's target template, or as
+    target_template when one is given (1.8.1), which the run then records as its
+    template. One that isn't a target type raises UnknownTargetType (a ValueError)
+    before anything is saved.
+
     All of it is one transaction, so if any step fails nothing is saved. Like
     create_run, it commits on its own unless the caller already has a transaction
     open, so the run is saved before its environment is provisioned.
     """
+    if target_template is not None:
+        get_target_type(target_template)
     with conn.transaction():
         row = conn.execute(
             """
@@ -282,6 +294,11 @@ def build_test_plan(
             profile=resolved_profile,
             replicas=resolved_replicas,
         )
+        # create_run recorded the scenario's template on the run; a run given another one records that
+        # instead (1.8.1), so the run says what it was built as.
+        resolved_template = target_template or scenario.target_template
+        if resolved_template != scenario.target_template:
+            record_target_template(conn, run.run_key, resolved_template)
 
 
     return TestPlan(
@@ -294,7 +311,26 @@ def build_test_plan(
         replicas=resolved_replicas,
         # Already on the run's record: create_run copies all of the scenario's settings onto it.
         tool_image=scenario.tool_image,
+        target_template=resolved_template,
     )
+
+
+def record_target_template(conn: psycopg.Connection, run_key: str, target_template: str) -> None:
+    """Record the target template a pending run's environment is built as, when it isn't its scenario's (1.8.1).
+
+    The run's page and the runs list show it, as they show the scenario's template for any other run.
+    Raises InvalidRunTransition when the run isn't pending, or an operator is killing it.
+    """
+    updated = conn.execute(
+        """
+        UPDATE ocmer.scenario_executions SET template_key_snapshot = %s
+        WHERE run_key = %s AND status = 'pending' AND killed_at IS NULL
+        RETURNING run_key
+        """,
+        (target_template, run_key),
+    ).fetchone()
+    if updated is None:
+        raise InvalidRunTransition(f"Run {run_key} isn't pending, so its target template can't be changed")
 
 
 def run_scenario(
@@ -306,6 +342,7 @@ def run_scenario(
     profile: str | None = None,
     replicas: int | None = None,
     start: bool = False,
+    target_template: str | None = None,
 ) -> tuple[TestPlan, dict[str, Any]]:
     """Build a test plan from an approved scenario and hand it to the lifecycle interface (2.3.3).
 
@@ -319,6 +356,7 @@ def run_scenario(
         run_key=run_key,
         profile=profile,
         replicas=replicas,
+        target_template=target_template,
     )
     if lifecycle is None:
         setup_lifecycle_logging()
@@ -336,8 +374,9 @@ def provision_environment(
 ) -> dict[str, Any]:
     """Create the environment for a test plan's run, under the run's ID, and start it if asked (2.3.3).
 
-    The environment has the plan's profile and replicas, and its tool container when the plan has
-    a tool image (2.6.2). Returns the environment as the lifecycle reports it. If it can't be
+    The environment is the plan's target type (1.8.1), with its profile and replicas, and its tool
+    container when the plan has a tool image (2.6.2). Returns the environment as the lifecycle
+    reports it. If it can't be
     created or started, the run is saved as error with the reason, and the lifecycle's error is
     raised again.
 
@@ -352,6 +391,7 @@ def provision_environment(
             profile=test_plan.profile,
             replicas=test_plan.replicas,
             tool_image=test_plan.tool_image,
+            target_type=test_plan.target_template,
         )
         if start:
             step = "started"

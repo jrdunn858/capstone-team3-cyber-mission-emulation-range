@@ -339,8 +339,11 @@ def run_saved_scenario(
     run_key: str | None = None,
     profile: str | None = None,
     replicas: int | None = None,
+    target_template: str | None = None,
 ) -> TestPlan:
     """Create a run for an approved saved scenario and carry it through the pipeline (2.3.3, 5.14.1).
+
+    profile, replicas and target_template (1.8.1), when given, are used instead of the scenario's.
 
     Like run_scenario (ocmer.db.runs), but it doesn't stop once the environment is created: it
     returns when the run has ended and its environment is removed. Pass a connection with no
@@ -352,7 +355,9 @@ def run_saved_scenario(
     """
     if lifecycle is None:
         lifecycle = _default_lifecycle()
-    test_plan = build_test_plan(conn, scenario_key, run_key=run_key, profile=profile, replicas=replicas)
+    test_plan = build_test_plan(
+        conn, scenario_key, run_key=run_key, profile=profile, replicas=replicas, target_template=target_template
+    )
     run_pipeline(conn, test_plan, lifecycle)
     return test_plan
 

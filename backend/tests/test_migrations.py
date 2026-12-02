@@ -12,6 +12,7 @@ from conftest import MAINTENANCE_URL
 from ocmer.api import app as app_module
 from ocmer.db import migrate
 from ocmer.db.setup import prepare_database, with_timeout
+from ocmer.services.target_types import TARGET_TYPES
 
 # The real migration files, so adding one doesn't mean updating every test below.
 ALL_FILES = [path.name for _, path in migrate.find_migrations()]
@@ -51,9 +52,9 @@ def test_migrations_only_run_once(empty_database_url):
     created, applied = prepare_database(empty_database_url)
     assert (created, applied) == (False, [])
     assert applied_versions(empty_database_url) == ALL_VERSIONS
-    # The seed migration didn't add the starter template twice.
+    # The seed migrations didn't add a template twice: one row per target type (1.8.1).
     with psycopg.connect(empty_database_url) as conn:
-        assert conn.execute("SELECT count(*) FROM ocmer.target_templates").fetchone()[0] == 1
+        assert conn.execute("SELECT count(*) FROM ocmer.target_templates").fetchone()[0] == len(TARGET_TYPES)
 
 
 def test_only_new_migrations_run(empty_database_url, tmp_path, monkeypatch):

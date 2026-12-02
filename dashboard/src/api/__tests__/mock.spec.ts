@@ -12,11 +12,11 @@ import aiCatalog from '../../../../data/ai/approved-templates.json'
 import minimalBaseline from '../../../../data/examples/valid/minimal-baseline.json'
 
 describe('GET /api/scenarios/schema', () => {
-  it('is the format file with its template listed, and chosen since it is the only one', async () => {
+  it('is the format file with its templates listed, and none chosen since there are two', async () => {
     const served = (await mockRequest('GET', '/api/scenarios/schema')) as ScenarioSchema
 
-    expect(served.properties?.target_template?.enum).toEqual(['linux-basic'])
-    expect(served.properties?.target_template?.default).toBe('linux-basic')
+    expect(served.properties?.target_template?.enum).toEqual(['linux-basic', 'linux-ssh'])
+    expect(served.properties?.target_template?.default).toBeUndefined()
     const { enum: _listed, default: _chosen, ...field } = served.properties!.target_template!
     expect({ ...served, properties: { ...served.properties, target_template: field } }).toEqual(formatFile)
   })

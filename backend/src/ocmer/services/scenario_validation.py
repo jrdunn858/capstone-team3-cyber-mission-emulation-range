@@ -27,9 +27,11 @@ from referencing import Registry, Resource
 
 from ocmer.api.schemas.scenarios import Scenario
 from ocmer.config import settings
+from ocmer.services.target_types import TARGET_TYPES
 
-# Epic 1 target template catalog (ticket 1.1 / 0002_seed_linux_basic_template.sql).
-EPIC1_TEMPLATE_CATALOG: frozenset[str] = frozenset({"linux-basic"})
+# Epic 1 target template catalog: the target types (1.8.1, ocmer.services.target_types), each of which
+# has its row in the target_templates table (migrations 0002 and 0012; a test keeps the two the same).
+EPIC1_TEMPLATE_CATALOG: frozenset[str] = frozenset(TARGET_TYPES)
 
 # The shared scenario format (2.1.1), in the data folder.
 SCENARIO_SCHEMA_FILE = "scenario.schema.json"

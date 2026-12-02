@@ -38,7 +38,7 @@ def test_every_docker_call_has_a_time_limit_that_suits_it(docker, lifecycle):
     lifecycle.verify_teardown(RANGE)
     lifecycle.destroy(RANGE)
 
-    assert docker.limits("compose build") == {DOCKER_BUILD_TIMEOUT_SECONDS}
+    assert docker.limits("build") == {DOCKER_BUILD_TIMEOUT_SECONDS}
     for command in ("compose up", "cp", "start", "stop"):
         assert docker.limits(command) == {DOCKER_SLOW_TIMEOUT_SECONDS}, command
     for command in ("ps", "network ls", "image inspect", "rm", "network rm"):

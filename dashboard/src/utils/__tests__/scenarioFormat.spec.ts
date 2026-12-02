@@ -21,9 +21,13 @@ import {
 import formatFile from '../../../../data/scenario.schema.json'
 import aiCatalog from '../../../../data/ai/approved-templates.json'
 
-/** The format as GET /api/scenarios/schema serves it: the file, with its one template listed and chosen. */
+/** The format as GET /api/scenarios/schema serves it with one template: listed and chosen. */
 const SERVED = structuredClone(formatFile) as ScenarioSchema
 Object.assign(SERVED.properties!.target_template!, { enum: ['linux-basic'], default: 'linux-basic' })
+
+/** The format as it's served with the target types there are now (1.8.1): both listed, none chosen. */
+const SERVED_NOW = structuredClone(formatFile) as ScenarioSchema
+Object.assign(SERVED_NOW.properties!.target_template!, { enum: ['linux-basic', 'linux-ssh'] })
 
 /** The environment settings: profile and replicas named, other settings allowed as text. */
 const SETTINGS = SERVED.properties!.environment_config as SchemaNode
@@ -59,18 +63,22 @@ describe('the target template', () => {
 
     expect(problems.map(({ path, type }) => ({ path, type }))).toEqual([{ path: 'target_template', type: 'enum' }])
   })
+
+  it('starts with none chosen when more than one is listed, so the user picks', () => {
+    expect((emptyValue(SERVED_NOW, SERVED_NOW) as Record<string, unknown>).target_template).toBeNull()
+  })
 })
 
 describe('toFormValue', () => {
   it('fills the form so that Save sends each example just as it is written', () => {
-    // Four example files (tool-network-check, 2.6.2, with a tool image and steps that run in it) and
-    // the AI catalog's two templates.
+    // Four example files (tool-network-check, 2.6.2, with a tool image and steps that run in it;
+    // ssh-password-auth, 1.8.5, on linux-ssh) and the AI catalog's two templates.
     expect(EXAMPLES).toHaveLength(6)
     for (const [, example] of EXAMPLES) {
-      const form = toFormValue(SERVED, SERVED, example)
+      const form = toFormValue(SERVED_NOW, SERVED_NOW, example)
 
-      expect(sentValue(SERVED, SERVED, form, true)).toEqual(example)
-      expect(checkValue(SERVED, sentValue(SERVED, SERVED, form, true))).toEqual([])
+      expect(sentValue(SERVED_NOW, SERVED_NOW, form, true)).toEqual(example)
+      expect(checkValue(SERVED_NOW, sentValue(SERVED_NOW, SERVED_NOW, form, true))).toEqual([])
     }
   })
 

@@ -137,21 +137,23 @@ export const STEPS: LifecycleStep[] = [
     link: APPROVED_SCENARIOS,
     details: {
       dashboard:
-        "Run on an approved scenario's page starts a run on new, isolated targets and opens the run's page. " +
-        'A scenario with a tool image also gets its tool container, on the same private network, which has no ' +
-        'internet. The first run with a new tool image waits while Docker downloads it. Everything is removed ' +
-        "when the run ends. A run that can't start ends as error, and its page says why.",
+        "Run on an approved scenario's page starts a run on new, isolated targets built from the scenario's " +
+        "target template, and opens the run's page. A scenario with a tool image also gets its tool container, " +
+        'on the same private network, which has no internet. The first run with a new tool image, or on a ' +
+        "target template this computer hasn't built yet, waits while Docker downloads or builds it. Everything " +
+        "is removed when the run ends. A run that can't start ends as error, and its page says why.",
       remaining: [
         {
-          title: "Targets with something to test, and the scenario's other settings applied",
+          title: "Targets with more to test, and the scenario's other settings applied",
           jira: [],
           forNow:
-            'The target is a plain Ubuntu 24.04 machine with everyday Linux commands and ping, but no services, ' +
-            'such as SSH or a web server, to test. Only profile, replicas and tool image change what a run ' +
+            'There are two target templates: linux-basic, a plain Ubuntu 24.04 machine with everyday Linux ' +
+            'commands and ping, and linux-ssh, the same with an SSH server. Neither runs a web server or other ' +
+            'services to test. Only the target template, profile, replicas and tool image change what a run ' +
             "builds. Other settings are saved with the run, but don't change anything yet.",
         },
         { title: 'Kata container isolation', task: '1.7', epic: 1, jira: ['SCRUM-64'] },
-        { title: 'Other kinds of environment', task: '1.8', epic: 1, jira: ['SCRUM-65'] },
+        { title: 'Windows and Cisco targets', task: '1.8.2 and 1.8.3', epic: 1, jira: ['SCRUM-124', 'SCRUM-125'] },
       ],
     },
   },

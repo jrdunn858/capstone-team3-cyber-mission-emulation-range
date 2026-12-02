@@ -446,10 +446,11 @@ once it's there, as 2.6.1's steps and named `profile` and `replicas` settings di
 **500** if the file is missing or isn't valid JSON. What the form relies on:
 
 - The file names no target templates: the validator checks `target_template` against Epic 1's
-  template catalog (`EPIC1_TEMPLATE_CATALOG`). So the answer lists that catalog as
-  `target_template`'s `enum`, which the form shows as a dropdown, and with only one template (today
-  `linux-basic`) also as its `default`, so the form starts with it chosen. Only the answer has them,
-  never the file.
+  template catalog (`EPIC1_TEMPLATE_CATALOG`), which is the target types (1.8.1,
+  `ocmer.services.target_types`): today `linux-basic` and `linux-ssh`. So the answer lists that
+  catalog as `target_template`'s `enum`, which the form shows as a dropdown. With only one template
+  it would also be the `default`, so the form would start with it chosen; with two, the user picks.
+  Only the answer has them, never the file.
 - A field whose format lists its allowed values (`enum`) is a dropdown in the form, so a setting the
   format names with its allowed values, such as a `profile`, gets one too. An object that names some
   settings and allows others (`properties` plus a text `additionalProperties`) is drawn as those
@@ -666,7 +667,9 @@ answered both, without changing this contract.
 - **Does a scenario name its target template?** Yes, exactly one `target_template`, as in the
   backlog, rather than the ERD's separate Scenario and Environment joined in a Test Plan. To test
   a capability on several environments, write one scenario per template, or vary
-  `environment_config`. Every run of a scenario therefore uses the same template.
+  `environment_config`. A run uses the scenario's template unless it's given another (1.8.1:
+  `build_test_plan`'s `target_template`, `run_scenario.py --target`), and its `target_template`
+  shows what it was built as.
 - **Where is the capability under test recorded?** In the scenario's `vulnerability` (`id`,
   `name`, `version`). A run links to its scenario through `scenario_id`, so runs don't repeat
   these fields. The schema describes `version` as the version of the vulnerability definition or

@@ -1,0 +1,7 @@
+{
+  "files": [],
+  "processes": [
+    {"name": "ssh-server", "command": "/usr/sbin/sshd", "expect": "running"}
+  ],
+  "artifacts": ["/target-data/*", "/tmp/*"]
+}

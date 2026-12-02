@@ -26,10 +26,12 @@ still need the 1.3 reset (``reset_range.py``).
 
 What "clean" means is defined in ``Documentation/1.6-Scenario-Janitor.md``
 (*What a clean target is*): a target is clean when it is indistinguishable
-from a freshly created target of the same profile, in everything a scenario
-can touch. The checks, derived from the profile's baseline manifest
-(``config/<profile>/baseline/manifest.json``, task 1.6.2's definition
-serialized) and from the profile's config:
+from a freshly created target of the same target type and profile, in
+everything a scenario can touch. The checks, derived from the profile's
+baseline manifest (``config/<profile>/baseline/manifest.json`` for
+linux-basic, and the same under each target type's own config folder, such
+as ``config/linux-ssh/``, 1.8.1; task 1.6.2's definition serialized) and from
+the profile's config:
 
 - **files** — byte-identical to the baseline copy (sha256), with the declared
   owner and mode when given;
@@ -78,14 +80,15 @@ from pydantic import BaseModel, field_validator
 from ocmer.config import settings
 from ocmer.services.range_lifecycle import (
     DOCKER_TIMEOUT_SECONDS,
-    PROFILE_CONFIG_DIRS,
     RangeError,
     RangeNotFoundError,
     RangeOperationError,
     setup_lifecycle_logging,
     setup_ocmer_logging,
 )
+from ocmer.services import target_types
 from ocmer.services.run_keys import is_valid_run_key
+from ocmer.services.target_types import DEFAULT_TARGET_TYPE, TargetTypeError
 
 logger = logging.getLogger("ocmer.janitor")
 """The janitor's logger; every record carries ``range_id=`` and ``op=`` (task 1.6.8)."""
@@ -230,26 +233,39 @@ class Baseline:
     artifacts: list[str]
     config_dir: Path | None  # the profile's config directory on the host; None for an unknown profile
     config_files: list[ManagedFile]  # every file in it, as copied under CONFIG_TARGET
+    target_type: str = DEFAULT_TARGET_TYPE  # whose config and baseline these are (1.8.1)
 
 
-def load_baseline(profile: str, manifest_path: str | Path | None = None) -> Baseline:
+def load_baseline(
+    profile: str,
+    manifest_path: str | Path | None = None,
+    target_type: str = DEFAULT_TARGET_TYPE,
+) -> Baseline:
     """Load and validate a profile's baseline manifest, and list the profile's config.
 
-    By default the manifest is the profile's ``config/<profile>/baseline/manifest.json``
-    under the repository root (the config tree the lifecycle copies into targets);
-    ``manifest_path`` overrides where it is read from, for tests and for developing
-    baselines. Every file in the profile's config directory becomes a check of its copy
-    under ``/etc/ocmer/config``, with nothing to declare: the lifecycle copies the whole
+    Both are the target type's (1.8.1): by default the manifest is
+    ``<the type's config folder>/<profile's folder>/baseline/manifest.json`` under the
+    repository root (the config tree the lifecycle copies into targets), which for
+    linux-basic is ``config/<profile>/baseline/manifest.json``; ``manifest_path``
+    overrides where it is read from, for tests and for developing baselines. Every file
+    in the profile's config directory becomes a check of its copy under
+    ``/etc/ocmer/config``, with nothing to declare: the lifecycle copies the whole
     directory. With ``manifest_path`` and a profile that isn't known, there is no config
-    to compare, so those checks are left out. Raises ``BaselineError`` when the profile
-    is unknown (without ``manifest_path``), the manifest is missing or doesn't validate,
-    a file's baseline copy is missing or escapes the baseline directory, or the
-    profile's config directory is missing.
+    to compare, so those checks are left out. Raises ``BaselineError`` when the target
+    type is unknown or has no baselines, or the profile is unknown (without
+    ``manifest_path``), the manifest is missing or doesn't validate, a file's baseline
+    copy is missing or escapes the baseline directory, or the profile's config
+    directory is missing.
     """
-    config_dir = _profile_config_dir(profile)
+    try:
+        target = target_types.get_target_type(target_type)
+        target_types.require(target, target_types.BASELINE_CHECK)
+    except TargetTypeError as exc:
+        raise BaselineError(str(exc)) from exc
+    config_dir = _profile_config_dir(profile, target_type)
     if manifest_path is None:
         if config_dir is None:
-            known = ", ".join(sorted(PROFILE_CONFIG_DIRS))
+            known = ", ".join(sorted(target.profiles))
             raise BaselineError(f"unknown profile {profile!r} (known profiles: {known})")
         path = config_dir / "baseline" / MANIFEST_NAME
     else:
@@ -291,14 +307,16 @@ def load_baseline(profile: str, manifest_path: str | Path | None = None) -> Base
         artifacts=manifest.artifacts,
         config_dir=config_dir,
         config_files=_config_files(profile, config_dir),
+        target_type=target.key,
     )
 
 
-def _profile_config_dir(profile: str) -> Path | None:
-    """The profile's config directory on the host, the one the lifecycle copies; None if unknown."""
-    if profile not in PROFILE_CONFIG_DIRS:
+def _profile_config_dir(profile: str, target_type: str = DEFAULT_TARGET_TYPE) -> Path | None:
+    """The target type's config directory for the profile on the host, the one the lifecycle copies; None if unknown."""
+    target = target_types.TARGET_TYPES.get(target_type)
+    if target is None:
         return None
-    return Path(settings.compose_file).parent / "config" / PROFILE_CONFIG_DIRS[profile]
+    return target_types.config_dir(target, profile, Path(settings.compose_file).parent)
 
 
 def _config_files(profile: str, config_dir: Path | None) -> list[ManagedFile]:
@@ -658,7 +676,13 @@ def _status_and_baseline(
         raise BaselineError(
             f"range {range_id!r} has no recorded profile; pass profile= or manifest_path="
         )
-    return report, load_baseline(resolved_profile, manifest_path)
+    # The range's target type says whose baseline it is (1.8.1). A report without one is from before
+    # target types, when every range was the default's. A range not in the registry has the same
+    # "unknown" for its type as for its profile, so it's the default's when a profile is given.
+    resolved_type = report.get("target_type", DEFAULT_TARGET_TYPE)
+    if resolved_type == "unknown":
+        resolved_type = DEFAULT_TARGET_TYPE
+    return report, load_baseline(resolved_profile, manifest_path, resolved_type)
 
 
 def _log_failed_checks(range_id: str, op: str, container_reports: list[dict], phase: str | None = None) -> None:
@@ -715,6 +739,7 @@ def verify_baseline(
     _log(logging.INFO, range_id, "verify", "success", status=status, passed=passed, failed=failed)
     return {
         "range_id": range_id,
+        "target_type": baseline.target_type,
         "profile": baseline.profile,
         "status": status,
         "containers": container_reports,
@@ -1116,6 +1141,7 @@ def cleanup_range(
              failed_actions=failed, failed_checks=v_failed)
     return {
         "range_id": range_id,
+        "target_type": baseline.target_type,
         "profile": baseline.profile,
         "status": status,
         "verified": verified,

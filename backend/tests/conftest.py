@@ -2,6 +2,7 @@ import json
 import subprocess
 import threading
 from pathlib import Path
+from types import MappingProxyType
 
 import psycopg
 import pytest
@@ -10,7 +11,7 @@ from psycopg.conninfo import make_conninfo
 
 from ocmer.config import settings
 from ocmer.db.setup import prepare_database, with_timeout
-from ocmer.services import range_lifecycle, step_execution
+from ocmer.services import range_lifecycle, step_execution, target_types
 from ocmer.services.range_lifecycle import DockerComposeRangeLifecycle
 from ocmer.services.step_execution import StepRun
 
@@ -131,13 +132,15 @@ class FakeDocker:
     compose up creates one target, whatever the replicas, and the tool container too when the
     compose environment turns its profile on (2.6.2). tools[container] is the image a tool container
     was created from. missing_images are the images docker image inspect can't find, besides the
-    target image while image is False, and docker pull takes an image off it. Each call's command
-    line and compose environment are in commands.
+    target image while image is False. docker pull takes an image off it, and so does docker build
+    (1.8.1), which also lists the image it built in built. Each call's command line and compose
+    environment are in commands.
 
     It runs scenario steps too (run_step, 2.6.3), as step_execution.run_step would with docker exec:
     steps[command] is how a step's command ends, a StepRun or a function of (container, step) that
     returns one; exit code 0 with no output by default. A step in a container that isn't running
-    can't run, as with Docker. steps_run lists (container, command) for every step, in order.
+    can't run, as with Docker. steps_run lists (container, command) for every step, in order, and
+    step_targets the key of the target type each was run for (1.8.1), None for the tool container.
 
     It can be called from several threads at once, as by the pipeline and its monitor.
     """
@@ -146,10 +149,12 @@ class FakeDocker:
         self.containers = {}
         self.steps = {}
         self.steps_run = []
+        self.step_targets = []
         self.tools = {}
         self.networks = set()
         self.image = True
         self.missing_images = set()
+        self.built = []
         self.hang = set()
         self.fail = set()
         self.after = {}
@@ -238,8 +243,12 @@ class FakeDocker:
                 self.containers[f"{project}-tool-1"] = "created"
                 self.tools[f"{project}-tool-1"] = self._env["TOOL_IMAGE"]
             self.networks.add(f"{project}-network")
-        elif command == "compose build":
-            self.image = True
+        elif command == "build":
+            image = cmd[cmd.index("-t") + 1]
+            self.built.append(image)
+            if image == settings.target_image:
+                self.image = True
+            self.missing_images.discard(image)
         elif command == "pull":
             self.missing_images.discard(cmd[2])
         elif command == "image inspect":
@@ -252,11 +261,19 @@ class FakeDocker:
         """The time limits the command was called with."""
         return {timeout for name, timeout in self.calls if name == command}
 
-    def run_step(self, container, step):
-        """Stands in for step_execution.run_step: runs a step's command in a container of this Docker."""
+    def run_step(self, container, step, target=None):
+        """Stands in for step_execution.run_step: runs a step's command in a container of this Docker.
+
+        Like the real one, a target type that can't run a command gives the step a problem (1.8.1).
+        """
         with self._lock:
             self.steps_run.append((container, step.command))
+            self.step_targets.append(None if target is None else target.key)
             running = self.containers.get(container) == "running"
+        try:
+            target_types.command_argv(target, step.command, step.time_limit_seconds)
+        except target_types.TargetTypeError as error:
+            return StepRun(problem=str(error))
         if not running:
             return StepRun(problem=f"Error response from daemon: container {container} is not running")
         answer = self.steps.get(step.command, StepRun(exit_code=0, seconds=0.1))
@@ -267,10 +284,24 @@ class FakeDocker:
 def no_real_steps(monkeypatch):
     """A test never runs a scenario step with the real Docker: the docker fixture's fake runs them."""
 
-    def refuse(container, step):
+    def refuse(container, step, target=None):
         raise AssertionError(f"a test ran the step {step.command!r} with the real Docker; use the docker fixture")
 
     monkeypatch.setattr(step_execution, "run_step", refuse)
+
+
+@pytest.fixture
+def target_type_catalog(monkeypatch):
+    """Lets a test add or replace target types (1.8.1): call it with a TargetType, which is in the
+    catalog until the test ends. Returns the catalog as it is then."""
+    types = dict(target_types.TARGET_TYPES)
+
+    def put(target):
+        types[target.key] = target
+        monkeypatch.setattr(target_types, "TARGET_TYPES", MappingProxyType(dict(types)))
+        return target_types.TARGET_TYPES
+
+    return put
 
 
 @pytest.fixture

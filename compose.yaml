@@ -1,7 +1,10 @@
 services:
+  # The targets of the Linux target types (1.8.1): linux-basic, and linux-ssh (1.8.5), the same Linux
+  # target with an SSH server. The range lifecycle sets TARGET_IMAGE and TARGET_TYPE from the type.
   linux-target:
     image: ${TARGET_IMAGE}
     environment:
+      TARGET_TYPE: ${TARGET_TYPE:-linux-basic}
       TARGET_PROFILE: ${TARGET_PROFILE:-baseline}
       SCENARIO_ID: ${SCENARIO_ID:-default}
       TARGET_MESSAGE: ${TARGET_MESSAGE:-default}

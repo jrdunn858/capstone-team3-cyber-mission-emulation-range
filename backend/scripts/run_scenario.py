@@ -18,6 +18,11 @@ Usage, from the backend/ directory:
     uv run python scripts/run_scenario.py scn-ssh-password-auth-check
     uv run python scripts/run_scenario.py scn-ssh-password-auth-check --run-key run-20261030-141530-123456 --start
     uv run python scripts/run_scenario.py scn-ssh-password-auth-check --pipeline
+    uv run python scripts/run_scenario.py scn-ssh-password-auth-check --profile lab --pipeline
+    uv run python scripts/run_scenario.py scn-ssh-password-auth-check --target linux-basic --pipeline
+
+--profile, --replicas and --target (a target template, 1.8.1) run the scenario with another
+configuration than its own, which the run records.
 """
 
 from __future__ import annotations
@@ -70,6 +75,11 @@ def main(
         help="number of target containers (default: scenario environment_config.replicas or 1)",
     )
     parser.add_argument(
+        "--target",
+        dest="target_template",
+        help="target template to build the environment as, such as linux-ssh (default: the scenario's)",
+    )
+    parser.add_argument(
         "--start",
         action="store_true",
         help="also start the environment after creating it (default: created, not started)",
@@ -104,6 +114,7 @@ def main(
                 profile=args.profile,
                 replicas=args.replicas,
                 start=args.start,
+                target_template=args.target_template,
             )
         else:
             prepare_database(settings.database_url)
@@ -116,6 +127,7 @@ def main(
                     profile=args.profile,
                     replicas=args.replicas,
                     start=args.start,
+                    target_template=args.target_template,
                 )
     except psycopg.OperationalError as exc:
         print(f"error: could not reach PostgreSQL: {exc}", file=sys.stderr)
@@ -134,7 +146,7 @@ def main(
         "status": test_plan.status,
         "scenario_id": test_plan.scenario.scenario_id,
         "scenario_name": test_plan.scenario.scenario_name,
-        "target_template": test_plan.scenario.target_template,
+        "target_template": test_plan.target_template,
         "profile": test_plan.profile,
         "replicas": test_plan.replicas,
         "test_cases": [case.model_dump() for case in test_plan.scenario.test_cases],
@@ -163,6 +175,7 @@ def _run_through_pipeline(
             run_key=args.run_key,
             profile=args.profile,
             replicas=args.replicas,
+            target_template=args.target_template,
         )
         finished_run = get_run_detail(db_conn, test_plan.run_key)
         assert finished_run is not None  # the pipeline has just finished it
