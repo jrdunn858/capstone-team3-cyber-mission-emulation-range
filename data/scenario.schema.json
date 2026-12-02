@@ -75,7 +75,7 @@
     },
     "environment_config": {
       "type": "object",
-      "description": "Settings for the scenario's target, as names and text values. A run reads profile and replicas; other settings are saved with the scenario.",
+      "description": "Settings for the scenario's target, as names and text values. A run reads profile, replicas and tool_image; other settings are saved with the scenario.",
       "properties": {
         "profile": {
           "type": "string",
@@ -96,6 +96,15 @@
             "5"
           ],
           "description": "How many targets the run starts, 1 to 5. A run uses 1 when it's left out."
+        },
+        "tool_image": {
+          "type": "string",
+          "maxLength": 255,
+          "pattern": "^(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*(?::[0-9]+)?/)?[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(?:@sha256:[a-f0-9]{64})?$",
+          "description": "A Docker image for the tool under test, such as alpine:3.20. A run starts it on the run's private network next to the targets, and removes it with them. Docker downloads it when this computer doesn't have it. Steps with run_in tool run in it. A run starts no tool container when it's left out.",
+          "examples": [
+            "alpine:3.20"
+          ]
         }
       },
       "additionalProperties": {
@@ -156,7 +165,7 @@
     },
     "test_step": {
       "title": "Step",
-      "description": "One command a test case runs in the target, and how to tell it passed. The command runs with sh -c inside the target container, as root. It passes when it exits with expected_exit_code and, if expected_output is set, its standard output contains that text.",
+      "description": "One command a test case runs, and how to tell it passed. The command runs with sh -c inside a target container, as root, or in the scenario's tool container when run_in is tool. It passes when it exits with expected_exit_code and, if expected_output is set, its standard output contains that text. A step can only run in the tool container when the scenario has a tool_image; JSON Schema can't express that, so the backend scenario validator checks it.",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -172,14 +181,14 @@
           ],
           "default": "CLI_COMMAND",
           "maxLength": 50,
-          "description": "The kind of step. CLI_COMMAND: a shell command run inside the target container."
+          "description": "The kind of step. CLI_COMMAND: a shell command run inside a container of the run (see run_in)."
         },
         "command": {
           "type": "string",
           "minLength": 1,
           "maxLength": 1000,
           "pattern": "\\S",
-          "description": "The command to run, with sh -c inside the target container, as root. Pipes and && work."
+          "description": "The command to run, with sh -c in the container run_in names. Pipes and && work."
         },
         "expected_exit_code": {
           "type": "integer",
@@ -200,6 +209,14 @@
           "minimum": 1,
           "maximum": 600,
           "description": "Optional: how long the command may run, in seconds, 1 to 600; 30 when it's left out. A step that runs out of time is stopped, and its test case ends in error."
+        },
+        "run_in": {
+          "type": "string",
+          "enum": [
+            "target",
+            "tool"
+          ],
+          "description": "Optional: where the command runs. target, the default: a target container, as root. tool: the scenario's tool container, as the image's own user, which needs environment_config.tool_image."
         }
       }
     }

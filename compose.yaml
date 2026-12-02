@@ -11,6 +11,19 @@ services:
     volumes:
       - ${TARGET_CONFIG_DIR:-./config/default}:/etc/ocmer/config:ro
 
+  # The tool under test (2.6.2): any Docker image a scenario names as its tool_image. It's only created
+  # with the "tool" profile, which the range lifecycle turns on for a range with a tool image, and is on
+  # the targets' internal network only. Whatever the image's own command, it waits, so scenario steps can
+  # run in it with docker exec. init stops it at once when the range is stopped.
+  tool:
+    image: ${TOOL_IMAGE:-ocmer-no-tool-image}
+    profiles:
+      - tool
+    entrypoint: ["sleep", "infinity"]
+    init: true
+    networks:
+      - ocmer-range
+
 networks:
   ocmer-range:
     name: ${TARGET_NETWORK}

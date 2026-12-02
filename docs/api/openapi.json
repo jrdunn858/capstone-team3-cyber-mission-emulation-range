@@ -2352,6 +2352,13 @@
             ],
             "title": "Replicas",
             "description": "How many targets the run starts, 1 to 5."
+          },
+          "tool_image": {
+            "type": "string",
+            "maxLength": 255,
+            "pattern": "^(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*(?::[0-9]+)?/)?[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(?:@sha256:[a-f0-9]{64})?$",
+            "title": "Tool Image",
+            "description": "A Docker image for the tool under test, such as alpine:3.20 (2.6.2). A run starts it on the run's private network next to the targets, and removes it with them. Docker downloads it when this computer doesn't have it."
           }
         },
         "additionalProperties": {
@@ -2359,7 +2366,7 @@
         },
         "type": "object",
         "title": "EnvironmentConfig",
-        "description": "A scenario's settings for its target: names and text values.\n\nA run reads profile and replicas. The others are saved with the scenario, and a run copies them\nonto its record. Both are optional: a run uses baseline and 1 when they're left out."
+        "description": "A scenario's settings for its target: names and text values.\n\nA run reads profile, replicas and tool_image. The others are saved with the scenario, and a run\ncopies them onto its record. All three are optional: a run uses baseline and 1 when they're left\nout, and starts no tool container."
       },
       "ErrorResponse": {
         "properties": {
@@ -3653,7 +3660,7 @@
           },
           "environment_config": {
             "$ref": "#/components/schemas/EnvironmentConfig",
-            "description": "Settings for the scenario's target, as names and text values. A run reads profile (baseline, default or lab) and replicas (1 to 5); other settings are saved with the scenario."
+            "description": "Settings for the scenario's target, as names and text values. A run reads profile (baseline, default or lab), replicas (1 to 5) and tool_image (a Docker image); other settings are saved with the scenario."
           },
           "test_cases": {
             "items": {
@@ -4190,7 +4197,7 @@
             "type": "string",
             "const": "CLI_COMMAND",
             "title": "Action Type",
-            "description": "The kind of step. CLI_COMMAND: a shell command run inside the target container."
+            "description": "The kind of step. CLI_COMMAND: a shell command run inside a container of the run (see run_in)."
           },
           "command": {
             "type": "string",
@@ -4198,7 +4205,7 @@
             "minLength": 1,
             "pattern": "\\S",
             "title": "Command",
-            "description": "The command to run, with sh -c inside the target container, as root. Pipes and && work."
+            "description": "The command to run, with sh -c in the container run_in names. Pipes and && work."
           },
           "expected_exit_code": {
             "type": "integer",
@@ -4235,6 +4242,22 @@
             ],
             "title": "Timeout Seconds",
             "description": "Optional: how long the command may run, in seconds, 1 to 600; 30 when it's left out. A step that runs out of time is stopped, and its test case ends in error."
+          },
+          "run_in": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "target",
+                  "tool"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run In",
+            "description": "Optional: where the command runs. target, the default: a target container, as root. tool: the scenario's tool container, as the image's own user, which needs environment_config.tool_image."
           }
         },
         "additionalProperties": false,
@@ -4245,7 +4268,7 @@
           "expected_exit_code"
         ],
         "title": "TestStep",
-        "description": "One command a test case runs in the target, and how to tell it passed (2.6.1).\n\nThe command runs with sh -c inside the target container, as root. It passes when it exits with\nexpected_exit_code and, if expected_output is set, its standard output contains that text."
+        "description": "One command a test case runs, and how to tell it passed (2.6.1).\n\nThe command runs with sh -c inside a target container, as root, or in the scenario's tool container\nwhen run_in is \"tool\" (2.6.2), as the image's own user. It passes when it exits with\nexpected_exit_code and, if expected_output is set, its standard output contains that text."
       },
       "ValidationError": {
         "properties": {

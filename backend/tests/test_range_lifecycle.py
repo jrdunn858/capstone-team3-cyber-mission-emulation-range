@@ -14,8 +14,10 @@ from ocmer.services import range_lifecycle
 from ocmer.services.kill_switch import Cleanup, TeardownUnavailable, tear_down_run
 from ocmer.services.range_lifecycle import (
     DOCKER_BUILD_TIMEOUT_SECONDS,
+    DOCKER_PULL_TIMEOUT_SECONDS,
     DOCKER_SLOW_TIMEOUT_SECONDS,
     DOCKER_TIMEOUT_SECONDS,
+    InvalidRangeError,
     RangeOperationError,
 )
 
@@ -310,6 +312,234 @@ def test_a_repeated_kill_retries_leftover_residue_and_converges(docker, lifecycl
     docker.fail.clear()  # whatever blocked the removal is gone
     assert tear_down_run(RANGE, lifecycle) == Cleanup("verified")
     assert docker.containers == {}
+
+
+# ---- The tool container (2.6.2): any Docker image, next to the targets on the range's network.
+
+TOOL_IMAGE = "alpine:3.20"
+TOOL = f"{PROJECT}-tool-1"
+SECOND = f"{PROJECT}-linux-target-2"
+
+
+def compose_up(docker):
+    """compose up's command line and environment."""
+    return next((cmd, env) for cmd, env in docker.commands if cmd[1] == "compose" and "up" in cmd)
+
+
+def test_a_tool_image_adds_a_tool_container_on_the_range_network(docker, lifecycle, tmp_path):
+    report = lifecycle.create(RANGE, tool_image=TOOL_IMAGE)
+
+    _, env = compose_up(docker)
+    assert env["COMPOSE_PROFILES"] == "tool"  # compose.yaml's tool service
+    assert env["TOOL_IMAGE"] == TOOL_IMAGE
+    assert env["TARGET_NETWORK"] == NETWORK  # the targets' internal network, the only one it joins
+    assert report["containers"] == [CONTAINER, TOOL]
+    assert report["tool_container"] == TOOL
+    assert report["tool_image"] == TOOL_IMAGE
+    registry = json.loads((tmp_path / "ranges.json").read_text(encoding="utf-8"))
+    assert registry["ranges"][RANGE]["tool_image"] == TOOL_IMAGE
+
+
+def test_the_profile_config_is_copied_into_the_targets_only(docker, lifecycle):
+    lifecycle.create(RANGE, profile="lab", tool_image=TOOL_IMAGE)
+
+    assert [cmd[-1] for cmd, _ in docker.commands if cmd[1] == "cp"] == [f"{CONTAINER}:/etc/"]
+
+
+def test_without_a_tool_image_there_is_no_tool_container(docker, lifecycle, tmp_path, monkeypatch):
+    # Even when the backend's own environment would turn the tool's profile on.
+    monkeypatch.setenv("COMPOSE_PROFILES", "tool")
+    monkeypatch.setenv("TOOL_IMAGE", TOOL_IMAGE)
+
+    report = lifecycle.create(RANGE)
+
+    _, env = compose_up(docker)
+    assert env["COMPOSE_PROFILES"] == ""
+    assert "TOOL_IMAGE" not in env
+    assert report["containers"] == [CONTAINER]
+    assert report["tool_container"] is None
+    assert report["tool_image"] is None
+    assert "tool_image" not in json.loads((tmp_path / "ranges.json").read_text(encoding="utf-8"))["ranges"][RANGE]
+    assert "pull" not in {name for name, _ in docker.calls}
+
+
+def test_a_tool_image_this_computer_lacks_is_downloaded_first(docker, lifecycle):
+    docker.missing_images.add(TOOL_IMAGE)
+
+    lifecycle.create(RANGE, tool_image=TOOL_IMAGE)
+
+    commands = [name for name, _ in docker.calls]
+    assert commands.index("pull") < commands.index("compose up")
+    assert ["docker", "pull", TOOL_IMAGE] in [cmd for cmd, _ in docker.commands]
+    assert docker.limits("pull") == {DOCKER_PULL_TIMEOUT_SECONDS}
+
+
+def test_a_tool_image_already_here_is_not_downloaded(docker, lifecycle):
+    lifecycle.create(RANGE, tool_image=TOOL_IMAGE)
+
+    assert "pull" not in {name for name, _ in docker.calls}
+
+
+def test_a_tool_image_that_cant_be_downloaded_fails_before_anything_is_created(docker, lifecycle):
+    docker.missing_images.add(TOOL_IMAGE)
+    docker.fail.add("pull")
+
+    with pytest.raises(RangeOperationError, match="tool image 'alpine:3.20' isn't on this computer") as error:
+        lifecycle.create(RANGE, tool_image=TOOL_IMAGE)
+
+    assert DAEMON_DOWN in str(error.value)  # Docker's own words
+    assert "compose up" not in {name for name, _ in docker.calls}
+    assert docker.containers == {}
+    assert docker.networks == set()
+
+
+@pytest.mark.parametrize("tool_image", ["", "-h", "--all-tags", "Alpine", "alpine;id", 3])
+def test_a_tool_image_that_isnt_an_image_name_never_reaches_docker(docker, lifecycle, tool_image):
+    with pytest.raises(InvalidRangeError, match="tool_image must be a Docker image name"):
+        lifecycle.create(RANGE, tool_image=tool_image)
+
+    assert docker.calls == []
+
+
+def test_start_and_status_say_which_container_is_the_tool(docker, lifecycle):
+    lifecycle.create(RANGE, tool_image=TOOL_IMAGE)
+
+    started = lifecycle.start(RANGE)
+    status = lifecycle.status(RANGE)
+
+    expected = [
+        {"name": CONTAINER, "status": "running", "role": "target"},
+        {"name": TOOL, "status": "running", "role": "tool"},
+    ]
+    assert started["containers"] == expected
+    assert status["containers"] == expected
+    assert status["tool_image"] == TOOL_IMAGE
+    assert status["replicas"] == 1
+
+
+def test_a_range_without_a_tool_reports_none(docker, lifecycle):
+    lifecycle.create(RANGE)
+
+    status = lifecycle.status(RANGE)
+
+    assert status["tool_image"] is None
+    assert [entry["role"] for entry in status["containers"]] == ["target"]
+
+
+def test_a_range_missing_from_the_registry_still_reports_its_tool(docker, lifecycle):
+    docker.containers.update({CONTAINER: "running", TOOL: "running"})
+    docker.tools[TOOL] = TOOL_IMAGE
+    docker.networks.add(NETWORK)
+
+    status = lifecycle.status(RANGE)
+
+    assert status["replicas"] == 1  # the tool isn't a target
+    assert status["tool_image"] == TOOL_IMAGE
+
+
+def test_a_range_with_a_tool_is_listed_once(docker, lifecycle):
+    lifecycle.create(RANGE, tool_image=TOOL_IMAGE)
+
+    assert [(entry["range_id"], entry["containers"]) for entry in lifecycle.list()["ranges"]] == [(RANGE, 2)]
+
+
+def test_a_tool_container_that_stops_at_once_points_at_its_image(docker, lifecycle):
+    lifecycle.create(RANGE, tool_image=TOOL_IMAGE)
+
+    def exits_at_once():
+        if docker.containers.get(TOOL) == "running":
+            docker.containers[TOOL] = "exited"
+
+    docker.after["ps"] = exits_at_once
+
+    with pytest.raises(RangeOperationError, match="its image needs sleep"):
+        lifecycle.start(RANGE)
+
+
+def test_a_tool_image_without_sleep_gets_a_hint():
+    detail = 'OCI runtime create failed: exec: "sleep": executable file not found in $PATH'
+
+    assert "its image needs sleep" in range_lifecycle._failure_hint(detail)
+
+
+def test_the_network_check_pings_the_tool_from_each_target_and_never_from_the_tool(docker, lifecycle):
+    docker.containers.update({CONTAINER: "running", SECOND: "running", TOOL: "running"})
+    docker.networks.add(NETWORK)
+
+    report = lifecycle.check_network_health(RANGE)
+
+    pings = [cmd[2:] for cmd, _ in docker.commands if cmd[1] == "exec"]
+    assert pings == [
+        [CONTAINER, "ping", "-c", "1", "-W", "2", SECOND],
+        [CONTAINER, "ping", "-c", "1", "-W", "2", TOOL],
+        [SECOND, "ping", "-c", "1", "-W", "2", TOOL],
+    ]
+    assert report["status"] == "passed"
+    assert report["pairs_tested"] == 3
+
+
+def test_the_tool_never_pings_even_when_its_name_sorts_first(docker, lifecycle):
+    # Compose's names put the tool last, so it's the role that decides, not the order.
+    target = f"{PROJECT}-zz-linux-target-1"
+    docker.containers.update({TOOL: "running", target: "running"})
+    docker.networks.add(NETWORK)
+
+    lifecycle.check_network_health(RANGE)
+
+    assert [cmd[2:] for cmd, _ in docker.commands if cmd[1] == "exec"] == [
+        [target, "ping", "-c", "1", "-W", "2", TOOL]
+    ]
+
+
+def test_one_target_and_its_tool_are_one_pair(docker, lifecycle):
+    docker.containers.update({CONTAINER: "running", TOOL: "running"})
+    docker.networks.add(NETWORK)
+
+    assert lifecycle.check_network_health(RANGE)["pairs_tested"] == 1
+
+
+def test_reset_recreates_the_tool_container_from_the_same_image(docker, lifecycle):
+    lifecycle.create(RANGE, tool_image=TOOL_IMAGE)
+    lifecycle.start(RANGE)
+    docker.commands.clear()
+
+    report = lifecycle.reset(RANGE, start=True)
+
+    assert report["tool_image"] == TOOL_IMAGE
+    assert compose_up(docker)[1]["TOOL_IMAGE"] == TOOL_IMAGE
+    assert docker.containers == {CONTAINER: "running", TOOL: "running"}
+
+
+def test_reset_without_a_registry_entry_keeps_the_tool_and_counts_only_targets(docker, lifecycle):
+    docker.containers.update({CONTAINER: "running", TOOL: "running"})
+    docker.tools[TOOL] = TOOL_IMAGE
+    docker.networks.add(NETWORK)
+
+    report = lifecycle.reset(RANGE)
+
+    assert report["replicas"] == 1
+    assert report["tool_image"] == TOOL_IMAGE
+    cmd, env = compose_up(docker)
+    assert cmd[cmd.index("--scale") + 1] == "linux-target=1"
+    assert env["TOOL_IMAGE"] == TOOL_IMAGE
+
+
+def test_destroy_and_the_teardown_check_include_the_tool_container(docker, lifecycle):
+    lifecycle.create(RANGE, tool_image=TOOL_IMAGE)
+
+    assert [entry["name"] for entry in lifecycle.verify_teardown(RANGE)["leftover_containers"]] == [CONTAINER, TOOL]
+    assert lifecycle.destroy(RANGE)["removed_containers"] == [CONTAINER, TOOL]
+    assert lifecycle.verify_teardown(RANGE)["status"] == "clean"
+
+
+def test_a_kill_removes_the_tool_container_too(docker, lifecycle):
+    lifecycle.create(RANGE, tool_image=TOOL_IMAGE)
+    lifecycle.start(RANGE)
+
+    report = lifecycle.kill(RANGE)
+
+    assert report["removed_containers"] == [CONTAINER, TOOL]
+    assert report["leftovers"]["status"] == "clean"
 
 
 # ---- The range registry is always whole (5.14.3).

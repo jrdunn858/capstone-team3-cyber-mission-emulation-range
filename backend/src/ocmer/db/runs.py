@@ -121,7 +121,10 @@ class NewRun:
 
 @dataclass(frozen=True)
 class TestPlan:
-    """A test plan built from an approved scenario and its pending run record (2.3.3)."""
+    """A test plan built from an approved scenario and its pending run record (2.3.3).
+
+    tool_image is the scenario's tool image (2.6.2), or None when it has none.
+    """
 
     plan_id: str
     execution_id: str
@@ -130,6 +133,7 @@ class TestPlan:
     scenario: Scenario
     profile: str
     replicas: int
+    tool_image: str | None = None
 
 
 def create_run(conn: psycopg.Connection, plan_id: str, *, run_key: str | None = None) -> NewRun:
@@ -288,6 +292,8 @@ def build_test_plan(
         scenario=scenario,
         profile=resolved_profile,
         replicas=resolved_replicas,
+        # Already on the run's record: create_run copies all of the scenario's settings onto it.
+        tool_image=scenario.tool_image,
     )
 
 
@@ -330,8 +336,10 @@ def provision_environment(
 ) -> dict[str, Any]:
     """Create the environment for a test plan's run, under the run's ID, and start it if asked (2.3.3).
 
-    Returns the environment as the lifecycle reports it. If it can't be created or started, the
-    run is saved as error with the reason, and the lifecycle's error is raised again.
+    The environment has the plan's profile and replicas, and its tool container when the plan has
+    a tool image (2.6.2). Returns the environment as the lifecycle reports it. If it can't be
+    created or started, the run is saved as error with the reason, and the lifecycle's error is
+    raised again.
 
     A failed creation leaves nothing behind, but a failed start leaves the created environment
     in place, stopped. The run pipeline (ocmer.services.run_pipeline) removes it. Without the
@@ -343,6 +351,7 @@ def provision_environment(
             test_plan.run_key,
             profile=test_plan.profile,
             replicas=test_plan.replicas,
+            tool_image=test_plan.tool_image,
         )
         if start:
             step = "started"

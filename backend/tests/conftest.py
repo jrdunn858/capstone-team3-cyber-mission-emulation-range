@@ -127,24 +127,35 @@ class FakeDocker:
     container, as (CPU, memory) in Docker's wording; IDLE_USAGE by default. exec answers a running
     container, with OS_RELEASE for a read of /etc/os-release, and fails as Docker does otherwise.
 
+    compose up creates one target, whatever the replicas, and the tool container too when the
+    compose environment turns its profile on (2.6.2). tools[container] is the image a tool container
+    was created from. missing_images are the images docker image inspect can't find, besides the
+    target image while image is False, and docker pull takes an image off it. Each call's command
+    line and compose environment are in commands.
+
     It can be called from several threads at once, as by the pipeline and its monitor.
     """
 
     def __init__(self):
         self.containers = {}
+        self.tools = {}
         self.networks = set()
         self.image = True
+        self.missing_images = set()
         self.hang = set()
         self.fail = set()
         self.after = {}
         self.usage = {}
         self.calls = []
+        self.commands = []
+        self._env = {}
         self._lock = threading.Lock()
 
     def __call__(self, cmd, **kwargs):
         command = self._name(cmd)
         with self._lock:
             self.calls.append((command, kwargs.get("timeout")))
+            self.commands.append((list(cmd), kwargs.get("env")))
         # Outside the lock, so a function here can wait for another thread that calls Docker.
         if command in self.after:
             self.after[command]()
@@ -154,6 +165,8 @@ class FakeDocker:
             if command in self.fail:
                 result = subprocess.CompletedProcess(cmd, 1, "", DAEMON_DOWN)
             else:
+                # Under the lock, so _answer reads this call's environment (compose up needs it).
+                self._env = kwargs.get("env") or {}
                 result = subprocess.CompletedProcess(cmd, *self._answer(command, cmd))
         if kwargs.get("check"):  # as subprocess.run does; the monitor asks for this, the lifecycle doesn't
             result.check_returncode()
@@ -165,6 +178,10 @@ class FakeDocker:
             return f"compose {next(arg for arg in cmd[2:] if arg in ('build', 'up'))}"
         return " ".join(cmd[1:3]) if cmd[1] in ("network", "image") else cmd[1]
 
+    @staticmethod
+    def _service(name):
+        return "tool" if "-tool-" in name else "linux-target"
+
     def _answer(self, command, cmd):
         """The return code, stdout and stderr."""
         if command == "exec":
@@ -174,11 +191,15 @@ class FakeDocker:
             return 0, OS_RELEASE if "/etc/os-release" in cmd else "", ""
         if command == "ps":
             output = cmd[cmd.index("--format") + 1]
+            if "com.docker.compose.service" in output:
+                return 0, "".join(f"{name}\t{self._service(name)}\n" for name in self.containers), ""
             if "Label" in output:
-                projects = (name.rsplit("-linux-target-", 1)[0] for name in self.containers)
+                projects = (name.rsplit(f"-{self._service(name)}-", 1)[0] for name in self.containers)
                 return 0, "".join(f"{project}\n" for project in projects), ""
             if "State" in output:
                 return 0, "".join(f"{name}\t{state}\n" for name, state in self.containers.items()), ""
+            if output == "{{.Image}}":  # the tool container's, asked for with a service filter
+                return 0, "".join(f"{image}\n" for name, image in self.tools.items() if name in self.containers), ""
             return 0, "".join(f"{name}\n" for name in self.containers), ""
         if command == "network ls":
             wanted = cmd[cmd.index("--filter") + 1].removeprefix("name=")
@@ -205,11 +226,18 @@ class FakeDocker:
         elif command == "compose up":
             project = cmd[cmd.index("-p") + 1]
             self.containers[f"{project}-linux-target-1"] = "created"
+            if "tool" in self._env.get("COMPOSE_PROFILES", "").split(","):
+                self.containers[f"{project}-tool-1"] = "created"
+                self.tools[f"{project}-tool-1"] = self._env["TOOL_IMAGE"]
             self.networks.add(f"{project}-network")
         elif command == "compose build":
             self.image = True
-        elif command == "image inspect" and not self.image:
-            return 1, "", "No such image"
+        elif command == "pull":
+            self.missing_images.discard(cmd[2])
+        elif command == "image inspect":
+            image = cmd[3]
+            if (image == settings.target_image and not self.image) or image in self.missing_images:
+                return 1, "", "No such image"
         return 0, "", ""
 
     def limits(self, command):

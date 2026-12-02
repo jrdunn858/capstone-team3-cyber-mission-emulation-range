@@ -49,7 +49,14 @@ From the `backend/` directory (requires [uv](https://docs.astral.sh/uv/)):
 ```bash
 uv run python scripts/create_range.py range-001 --replicas 3
 uv run python scripts/create_range.py range-002 --profile lab --replicas 2
+uv run python scripts/create_range.py range-003 --tool-image alpine:3.20
 ```
+
+`--tool-image` (2.6.2) adds a tool container from any Docker image, on the
+range's internal network next to its targets. Docker downloads the image if
+this computer doesn't have it. A scenario names one with
+`environment_config.tool_image`; see "The tool container" in
+`docs/api/dashboard-api.md`.
 
 Containers are created but not started, per the lifecycle contract. Start a
 created or stopped environment with:

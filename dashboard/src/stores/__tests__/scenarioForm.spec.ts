@@ -168,9 +168,10 @@ describe('startFrom', () => {
     const { scenario_id: _id, scenario_name: _name, ...rest } = multiStepAudit
     expect(store.draft?.scenario_id).toBe('')
     expect(store.draft?.scenario_name).toBe('')
-    // The profile the format names is a field of its own (2.6.1), and the other setting a row.
+    // The profile the format names is a field of its own (2.6.1), and the other setting a row. The
+    // audit has no tool image (2.6.2), so that field starts empty.
     expect(store.draft?.environment_config).toEqual({
-      named: { profile: 'lab', replicas: null },
+      named: { profile: 'lab', replicas: null, tool_image: '' },
       rows: [{ name: 'audit_logging', value: 'enabled' }],
     })
     // Everything else is sent as the example has it, steps included.

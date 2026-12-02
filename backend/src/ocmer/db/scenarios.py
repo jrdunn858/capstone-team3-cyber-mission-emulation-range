@@ -9,7 +9,7 @@ A scenario file maps onto the spec's tables like this:
   each step           -> a test_steps row under its test_cases row, ordered by step_number,
                          with command in payload_template, expected_exit_code in
                          expected_status_code, expected_output and timeout_seconds in
-                         columns of their own (2.6.1)
+                         columns of their own (2.6.1), and run_in too (2.6.2)
 
 The plan's approval_status says whether it can be run (ocmer.db.approvals, 5.5.1). Saving with
 update_existing=True replaces a saved scenario's contents in place, so its run history stays
@@ -255,9 +255,9 @@ def save_scenario(
                     """
                     INSERT INTO ocmer.test_steps (
                         test_case_id, step_number, action_type, payload_template,
-                        expected_status_code, expected_output, timeout_seconds
+                        expected_status_code, expected_output, timeout_seconds, run_in
                     )
-                    VALUES (%s, %s, %s, %s, %s, %s, %s)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                     """,
                     (
                         test_case_id,
@@ -267,6 +267,7 @@ def save_scenario(
                         step.expected_exit_code,
                         step.expected_output,
                         step.timeout_seconds,
+                        step.run_in,
                     ),
                 )
 
@@ -317,7 +318,7 @@ def load_scenario(conn: psycopg.Connection, scenario_key: str) -> Scenario | Non
     step_rows = conn.execute(
         """
         SELECT pc.test_case_key, ts.action_type, ts.payload_template,
-               ts.expected_status_code, ts.expected_output, ts.timeout_seconds
+               ts.expected_status_code, ts.expected_output, ts.timeout_seconds, ts.run_in
         FROM ocmer.test_plan_cases pc
         JOIN ocmer.test_steps ts ON ts.test_case_id = pc.test_case_id
         WHERE pc.plan_id = %s
@@ -326,7 +327,7 @@ def load_scenario(conn: psycopg.Connection, scenario_key: str) -> Scenario | Non
         (plan_id,),
     ).fetchall()
     steps_by_case: dict[str, list[dict[str, Any]]] = {}
-    for case_key, action_type, command, expected_exit_code, expected_output, timeout_seconds in step_rows:
+    for case_key, action_type, command, expected_exit_code, expected_output, timeout_seconds, run_in in step_rows:
         step_data: dict[str, Any] = {
             "action_type": action_type,
             "command": command,
@@ -336,6 +337,8 @@ def load_scenario(conn: psycopg.Connection, scenario_key: str) -> Scenario | Non
             step_data["expected_output"] = expected_output
         if timeout_seconds is not None:
             step_data["timeout_seconds"] = timeout_seconds
+        if run_in is not None:
+            step_data["run_in"] = run_in
         steps_by_case.setdefault(case_key, []).append(step_data)
 
     # Leave out optional fields that were never set, so the result matches the original file.

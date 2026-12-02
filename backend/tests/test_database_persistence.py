@@ -356,6 +356,7 @@ class _InMemoryPersistenceConn:
                     "expected_status_code": params[4],
                     "expected_output": params[5],
                     "timeout_seconds": params[6],
+                    "run_in": params[7],
                 }
             )
             return _FakeResult([])
@@ -422,6 +423,7 @@ class _InMemoryPersistenceConn:
                             s["expected_status_code"],
                             s["expected_output"],
                             s["timeout_seconds"],
+                            s["run_in"],
                         )
                     )
             return _FakeResult(rows)
@@ -1060,7 +1062,7 @@ def test_postgres_persistence_scenario_save_load_and_status_workflow(conn, examp
 def test_postgres_persistence_run_record_and_status_lifecycle(conn, example_data):
     """Verify run-record creation, status transitions, test results, metrics, and cleanup on PostgreSQL 17 and 18."""
     class _StubLifecycle:
-        def create(self, range_id: str, profile: str = "baseline", replicas: int = 1):
+        def create(self, range_id: str, profile: str = "baseline", replicas: int = 1, tool_image: str | None = None):
             return {"range_id": range_id, "status": "created", "profile": profile, "replicas": replicas}
 
         def start(self, range_id: str):

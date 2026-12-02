@@ -50,10 +50,13 @@ const FIELD_TEXT: Record<string, Partial<FieldText>> = {
   'vulnerability.version': { label: 'Version', placeholder: 'e.g. 1.0' },
   environment_config: {
     label: 'Environment settings',
-    help: 'A run reads profile and replicas. Add any other settings as names and values; they are saved with the scenario.',
+    help:
+      'A run reads profile, replicas and tool image. Add any other settings as names and values; they are saved ' +
+      'with the scenario.',
     addLabel: 'Add setting',
   },
-  // The two settings the format names (2.6.1), each a dropdown of its allowed values.
+  // The settings the format names: profile and replicas (2.6.1), each a dropdown of its allowed values,
+  // and the tool image (2.6.2), any Docker image.
   'environment_config.profile': {
     label: 'Profile',
     help: 'Which configuration the target gets: baseline and default share one, lab has its own. A run uses baseline when none is chosen.',
@@ -61,6 +64,14 @@ const FIELD_TEXT: Record<string, Partial<FieldText>> = {
   'environment_config.replicas': {
     label: 'Replicas',
     help: 'How many targets, 1 to 5. A run uses 1 when none is chosen.',
+  },
+  'environment_config.tool_image': {
+    label: 'Tool image',
+    help:
+      "Any Docker image for the tool under test, such as alpine:3.20 or nicolaka/netshoot. A run starts it next to " +
+      "the targets, on the run's private network with no internet, and removes it with them. Docker downloads it " +
+      "if this computer doesn't have it. Leave it empty for no tool container.",
+    placeholder: 'e.g. alpine:3.20',
   },
   test_cases: {
     label: 'Test cases',
@@ -78,12 +89,15 @@ const FIELD_TEXT: Record<string, Partial<FieldText>> = {
   'test_cases[].steps': {
     label: 'Steps',
     help:
-      'The commands that check this test case, run in order in the target. It passes when every step passes. ' +
-      'With no steps, a run records it as not run.',
+      'The commands that check this test case, run in order in the target or the tool container. It passes when ' +
+      'every step passes. With no steps, a run records it as not run.',
     itemLabel: 'Step',
     addLabel: 'Add step',
   },
-  'test_cases[].steps[].action_type': { label: 'Kind', help: 'A shell command run in the target container, as root.' },
+  'test_cases[].steps[].action_type': {
+    label: 'Kind',
+    help: 'A shell command run in a container of the run: a target, or the tool container (see Runs in).',
+  },
   'test_cases[].steps[].command': {
     label: 'Command',
     help: 'Run with sh -c, so pipes and && work.',
@@ -102,6 +116,12 @@ const FIELD_TEXT: Record<string, Partial<FieldText>> = {
   'test_cases[].steps[].timeout_seconds': {
     label: 'Time limit (seconds)',
     help: '1 to 600. A run stops the command after 30 seconds when this is empty.',
+  },
+  'test_cases[].steps[].run_in': {
+    label: 'Runs in',
+    help:
+      'Empty or target: a target container, as root. tool: the tool container, which needs a tool image in the ' +
+      'settings above.',
   },
 }
 

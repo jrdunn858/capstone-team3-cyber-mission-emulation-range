@@ -728,6 +728,58 @@ def test_every_container_is_cleaned(tmp_path, monkeypatch):
     assert report["message"] == "2 action(s) done in place; verified clean — the targets keep running."
 
 
+# ---- A range's tool container (2.6.2) isn't a target
+
+
+TOOL = "ocmer-range-001-tool-1"
+
+
+class WithToolContainer(FakeLifecycle):
+    """status() as the lifecycle reports a range with a tool container: each container has a role."""
+
+    def status(self, range_id):
+        report = super().status(range_id)
+        report["containers"] = [
+            {**entry, "role": "tool" if entry["name"] == TOOL else "target"} for entry in report["containers"]
+        ]
+        return report
+
+
+def test_the_tool_container_is_not_checked_against_the_target_baseline(tmp_path, monkeypatch):
+    manifest = write_baseline(tmp_path, {"files": [], "processes": [], "artifacts": []})
+    fake_inspection(monkeypatch)
+    inspected = []
+    monkeypatch.setattr(janitor, "_process_snapshot", lambda container: inspected.append(container) or {})
+
+    report = verify_baseline("range-001", lifecycle=WithToolContainer(containers=(TARGET, TOOL)), manifest_path=manifest)
+
+    assert report["status"] == "clean"
+    assert [c["container"] for c in report["containers"]] == [TARGET]
+    assert inspected == [TARGET]
+
+
+def test_the_tool_container_is_not_cleaned_or_required_to_run(tmp_path, monkeypatch):
+    manifest = write_baseline(tmp_path, {})
+    state = fake_cleaning(monkeypatch, snapshot={123: "sleep 5000"})
+    lifecycle = WithToolContainer(containers=(TARGET, TOOL))
+    real_status = lifecycle.status
+
+    def tool_stopped(range_id):
+        report = real_status(range_id)
+        for entry in report["containers"]:
+            if entry["name"] == TOOL:
+                entry["status"] = "stopped"
+        return report
+
+    lifecycle.status = tool_stopped
+
+    report = cleanup_range("range-001", lifecycle=lifecycle, manifest_path=manifest)
+
+    assert [c["container"] for c in report["containers"]] == [TARGET]
+    assert report["actions"] == {"passed": 1, "failed": 0}
+    assert state["events"] == [("kill", TARGET)]
+
+
 def test_a_process_that_survives_the_kill_fails_the_cleanup(tmp_path, monkeypatch):
     manifest = write_baseline(tmp_path, {})
     state = fake_cleaning(monkeypatch, snapshot={123: "sleep 5000"}, apply=False)

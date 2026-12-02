@@ -111,11 +111,15 @@ watch(() => props.runId, load, { immediate: true })
         <dt>Duration</dt>
         <dd>{{ formatDuration(run.duration_seconds) }}</dd>
       </div>
-      <!-- Only profile and replicas change the target so far, and they hold the values used for the
-           run's environment (4.5.1). The others are recorded but not applied, so a run's results can't
-           be put down to them. Change the note when they are. -->
+      <!-- Only profile, replicas and tool_image change the environment so far: profile and replicas hold
+           the values used for the run's environment (4.5.1), and tool_image is the image its tool
+           container was started from (2.6.2). The others are recorded but not applied, so a run's
+           results can't be put down to them. Change the note when they are. -->
       <div class="settings-field">
-        <dt>Environment settings <span class="note">(only profile and replicas are applied to the target so far)</span></dt>
+        <dt>
+          Environment settings
+          <span class="note">(only profile, replicas and tool_image are applied to the environment so far)</span>
+        </dt>
         <dd>
           <ul v-if="settings.length > 0" class="settings">
             <li v-for="[name, value] in settings" :key="name">{{ name }} = {{ value }}</li>

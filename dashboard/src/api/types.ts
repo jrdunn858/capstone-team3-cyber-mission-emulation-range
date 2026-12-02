@@ -106,10 +106,10 @@ export interface RunDetail extends RunSummary {
   /**
    * The settings the scenario asks for, copied onto the run when it's created, with profile and
    * replicas set to the values used for its environment (4.5.1), e.g.
-   * { "profile": "baseline", "replicas": "1", "ssh_password_auth": "yes" }. Only those two change the
-   * target so far, so the run page says the others aren't applied. Two runs of the same template can
-   * differ here, which is how run comparison and failure tracing will show which environment change
-   * broke a test.
+   * { "profile": "baseline", "replicas": "1", "tool_image": "alpine:3.20", "ssh_password_auth": "yes" }.
+   * Only those three change the environment so far, so the run page says the others aren't applied.
+   * Two runs of the same template can differ here, which is how run comparison and failure tracing
+   * will show which environment change broke a test.
    */
   environment_config: Record<string, string>
   /**
@@ -285,13 +285,13 @@ export interface ScenarioSummary {
 }
 
 /**
- * One command a test case runs in the target, and how to tell it passed (2.6.1). It passes when the
- * command exits with expected_exit_code and, if expected_output is set, its output contains that text.
+ * One command a test case runs, and how to tell it passed (2.6.1). It passes when the command exits
+ * with expected_exit_code and, if expected_output is set, its output contains that text.
  */
 export interface ScenarioTestStep {
-  /** The kind of step. Only CLI_COMMAND so far: a shell command run inside the target container. */
+  /** The kind of step. Only CLI_COMMAND so far: a shell command run inside a container of the run. */
   action_type: 'CLI_COMMAND'
-  /** The command, run with sh -c inside the target, as root. */
+  /** The command, run with sh -c in the container run_in names. */
   command: string
   /** The exit code that counts as a pass, 0 to 255. */
   expected_exit_code: number
@@ -299,6 +299,11 @@ export interface ScenarioTestStep {
   expected_output?: string
   /** How long the command may run, in seconds, 1 to 600. Left out for the default (utils/scenarioSteps.ts). */
   timeout_seconds?: number
+  /**
+   * Where the command runs (2.6.2): a target, as root ("target", or left out), or the scenario's tool
+   * container ("tool"), which needs environment_config.tool_image.
+   */
+  run_in?: 'target' | 'tool'
 }
 
 /** One test case in a scenario: what to do, and what should happen. */

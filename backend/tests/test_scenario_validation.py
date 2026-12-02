@@ -20,9 +20,12 @@ from ocmer.api.schemas.scenarios import (
     STEP_TIMEOUT_DEFAULT,
     STEP_TIMEOUT_MAX,
     STEP_TIMEOUT_MIN,
+    TOOL_IMAGE_MAX,
+    TOOL_IMAGE_PATTERN,
     Profile,
     Replicas,
     Scenario,
+    StepPlace,
     TestStep as Step,  # not "TestStep" here, or pytest takes it for a class of tests
 )
 from ocmer.services.range_lifecycle import PROFILE_CONFIG_DIRS
@@ -178,6 +181,20 @@ def test_profiles_and_replicas_match_the_lifecycle():
     assert get_args(Replicas) == ("1", "2", "3", "4", "5")
     # Settings are text, so other names stay allowed with text values.
     assert settings["additionalProperties"] == {"type": "string"}
+
+
+def test_tool_image_and_run_in_match_the_model():
+    """2.6.2: the format file and the model allow the same tool images, and the same places for a step."""
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    tool_image = schema["properties"]["environment_config"]["properties"]["tool_image"]
+    assert tool_image["pattern"] == TOOL_IMAGE_PATTERN
+    assert tool_image["maxLength"] == TOOL_IMAGE_MAX
+    run_in = schema["$defs"]["test_step"]["properties"]["run_in"]
+    assert run_in["enum"] == list(get_args(StepPlace)) == ["target", "tool"]
+    # No default: the New scenario form leaves it empty, which means the target, so a step that doesn't
+    # say where it runs is saved from the form just as it was written.
+    assert "default" not in run_in
+    assert "run_in" not in schema["$defs"]["test_step"]["required"]
 
 
 def test_shared_validator_accepts_dict_json_and_path(example_data):
@@ -517,7 +534,7 @@ def test_cli_run_scenario_creates_run_record_and_hands_test_plan_to_lifecycle(
             self.calls = []
             self.fail_on_create = fail_on_create
 
-        def create(self, range_id: str, profile: str = "baseline", replicas: int = 1):
+        def create(self, range_id: str, profile: str = "baseline", replicas: int = 1, tool_image: str | None = None):
             self.calls.append(("create", range_id, profile, replicas))
             if self.fail_on_create:
                 raise RangeError("docker daemon unavailable")
@@ -850,6 +867,119 @@ def test_step_time_limit_is_30_seconds_unless_the_step_says():
     assert step.timeout_seconds is None
     assert step.time_limit_seconds == STEP_TIMEOUT_DEFAULT == 30
     assert Step(action_type="CLI_COMMAND", command="true", expected_exit_code=0, timeout_seconds=120).time_limit_seconds == 120
+
+
+def _tool_step(**overrides):
+    return {"action_type": "CLI_COMMAND", "command": "ping -c 1 -W 2 linux-target", "expected_exit_code": 0, **overrides}
+
+
+def test_a_tool_image_and_steps_that_run_in_it_validate_and_read_back(example_data):
+    """2.6.2 AC1: a scenario can name any Docker image as its tool, and say which steps run in it."""
+    data = copy.deepcopy(example_data)
+    data["environment_config"] = {"profile": "lab", "replicas": "2", "tool_image": "nicolaka/netshoot:v0.13"}
+    data["test_cases"][0]["steps"] = [
+        _tool_step(run_in="tool"),
+        _tool_step(command="test -d /target-data", run_in="target"),
+        _tool_step(command="true"),
+    ]
+
+    validated = validate_scenario(data)
+
+    assert validated.model_dump() == data
+    assert validated.tool_image == "nicolaka/netshoot:v0.13"
+    assert [step.run_in for step in validated.test_cases[0].steps] == ["tool", "target", None]
+    assert [step.runs_in_tool for step in validated.test_cases[0].steps] == [True, False, False]
+
+
+def test_without_a_tool_image_every_step_runs_in_a_target(example_data):
+    """2.6.2 AC3: a scenario that names no tool image has no tool, and its steps run in the target."""
+    data = copy.deepcopy(example_data)
+    data["environment_config"] = {"profile": "lab"}
+    data["test_cases"][0]["steps"] = [_tool_step(), _tool_step(run_in="target")]
+
+    validated = validate_scenario(data)
+
+    assert validated.tool_image is None
+    assert not any(step.runs_in_tool for step in validated.test_cases[0].steps)
+
+
+def test_a_step_can_only_run_in_the_tool_when_the_scenario_has_one(example_data):
+    """Each step that runs in the tool is named at its own run_in, so the form shows the problem on that step."""
+    data = copy.deepcopy(example_data)
+    data["environment_config"] = {"profile": "lab"}
+    data["test_cases"][0]["steps"] = [_tool_step(run_in="tool"), _tool_step(), _tool_step(run_in="tool")]
+    data["test_cases"][1]["steps"] = [_tool_step(run_in="tool")]
+
+    with pytest.raises(ScenarioValidationError) as exc_info:
+        validate_scenario(data)
+
+    assert [(issue.path, issue.error_type) for issue in exc_info.value.errors] == [
+        ("test_cases[0].steps[0].run_in", "tool_image_missing"),
+        ("test_cases[0].steps[2].run_in", "tool_image_missing"),
+        ("test_cases[1].steps[0].run_in", "tool_image_missing"),
+    ]
+    assert "needs a tool image" in exc_info.value.errors[0].message
+
+
+@pytest.mark.parametrize(
+    "tool_image",
+    [
+        "",
+        " alpine",
+        "alpine ",
+        "Alpine:3.20",
+        "alpine:",
+        "-h",
+        "--all-tags",
+        "alpine;id",
+        "alpine:3.20\n",
+        "foo//bar",
+        "alpine@sha256:abc",
+        "x" * (TOOL_IMAGE_MAX + 1),
+    ],
+)
+def test_a_tool_image_must_be_a_docker_image_name(example_data, tool_image):
+    """Anything docker pull wouldn't take as an image is refused at the setting, before a run reaches Docker."""
+    data = copy.deepcopy(example_data)
+    data["environment_config"] = {"tool_image": tool_image}
+
+    with pytest.raises(ScenarioValidationError) as exc_info:
+        validate_scenario(data)
+
+    assert [issue.path for issue in exc_info.value.errors] == ["environment_config.tool_image"]
+
+
+@pytest.mark.parametrize(
+    "tool_image",
+    [
+        "alpine",
+        "alpine:3.20",
+        "nicolaka/netshoot:v0.13",
+        "ghcr.io/example/scanner:1.2.3",
+        "localhost:5000/tools/scan",
+        "registry.example.com:5000/team/scanner:1.2@sha256:" + "a" * 64,
+        "ocmer-linux-target:latest",
+    ],
+)
+def test_any_docker_image_name_is_allowed(example_data, tool_image):
+    data = copy.deepcopy(example_data)
+    data["environment_config"] = {"tool_image": tool_image}
+
+    assert validate_scenario(data).tool_image == tool_image
+
+
+@pytest.mark.parametrize("run_in", ["host", "Tool", "", None, 1])
+def test_a_step_runs_in_the_target_or_the_tool_only(example_data, run_in):
+    """Leaving run_in out means the target; a null, like any other optional field's, isn't a value."""
+    data = copy.deepcopy(example_data)
+    data["environment_config"] = {"tool_image": "alpine:3.20"}
+    data["test_cases"][0]["steps"] = [_tool_step(run_in=run_in)]
+
+    with pytest.raises(ScenarioValidationError) as exc_info:
+        validate_scenario(data)
+
+    # A null breaks two of the format file's rules (text, one of two values), each its own issue.
+    assert {issue.path for issue in exc_info.value.errors} == {"test_cases[0].steps[0].run_in"}
 
 
 def test_empty_steps_are_the_same_as_no_steps(example_data):

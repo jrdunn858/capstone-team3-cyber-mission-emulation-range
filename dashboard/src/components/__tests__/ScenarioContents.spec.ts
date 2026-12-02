@@ -42,6 +42,33 @@ describe('ScenarioContents', () => {
     expect(rows[1]![3]!.text()).toBe('None, so a run records it as not run.')
   })
 
+  it("doesn't mention a tool container when the scenario has none", () => {
+    const { wrapper } = contents(WAITING)
+
+    expect(wrapper.text()).not.toContain('Tool container')
+    expect(wrapper.text()).not.toContain('Runs in')
+  })
+
+  it('names the tool image for the reviewer, and where each step runs (2.6.2)', () => {
+    const detail = structuredClone(WAITING)
+    detail.scenario.environment_config = { ...detail.scenario.environment_config, tool_image: 'nicolaka/netshoot:v0.13' }
+    detail.scenario.test_cases[0]!.steps = [
+      { action_type: 'CLI_COMMAND', command: 'ping -c 1 -W 2 linux-target', expected_exit_code: 0, run_in: 'tool' },
+      { action_type: 'CLI_COMMAND', command: 'test -d /target-data', expected_exit_code: 0 },
+    ]
+
+    const { wrapper, rows } = contents(detail)
+
+    const field = wrapper.findAll('.scenario-fields > div').find((entry) => entry.find('dt').text() === 'Tool container')
+    expect(field?.find('dd code').text()).toBe('nicolaka/netshoot:v0.13')
+    expect(field?.find('dd').text()).toContain("Docker downloads the image if this computer doesn't have it.")
+    const checks = rows[0]![3]!.findAll('.check').map((check) => check.text())
+    expect(checks).toEqual([
+      'Runs in the tool container. Passes when it exits with 0. Time limit 30 s (the default).',
+      'Runs in a target, as root. Passes when it exits with 0. Time limit 30 s (the default).',
+    ])
+  })
+
   it('shows a command whole, with its own line breaks', () => {
     const detail = structuredClone(WAITING)
     detail.scenario.test_cases[0]!.steps = [
