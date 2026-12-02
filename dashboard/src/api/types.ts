@@ -449,6 +449,70 @@ export interface RejectRequest {
 export interface SavedScenarioDetail {
   scenario: Scenario
   approval: PlanDecision
+  /**
+   * Where it came from, when Draft with AI made it (3.7); null for a scenario a person wrote. Mock
+   * fixtures from before 3.7 leave it out.
+   */
+  ai?: DraftOriginInfo | null
+}
+
+/**
+ * How Draft with AI makes a draft (3.7): copied from one of the AI planner's approved templates
+ * ("template"), or written by the AI for a goal in the operator's own words ("write").
+ */
+export type DraftMode = 'template' | 'write'
+
+/**
+ * Something a reviewer should look at in one step of a draft the AI wrote (3.7). A hint, not a refusal.
+ * Part of DraftOriginInfo.
+ */
+export interface StepFlag {
+  test_case_id: string
+  /** The step's number in its test case, from 1. */
+  step: number
+  /**
+   * no_check: the command can't fail and there's no expected text. reads_only: it only reads, with no
+   * expected text. prints_expected: the expected text is in a command that prints it. grep_finds_itself:
+   * ps piped to grep. missing_command: it runs a command its container doesn't have. changes_target: it
+   * changes the target.
+   */
+  kind: 'no_check' | 'reads_only' | 'prints_expected' | 'grep_finds_itself' | 'missing_command' | 'changes_target'
+  /** What to look at, in words. */
+  message: string
+}
+
+/** Where an AI draft came from (3.7). Part of SavedScenarioDetail. */
+export interface DraftOriginInfo {
+  mode: DraftMode
+  /** The goal it was drafted for, as typed. */
+  goal: string
+  /** The Ollama model that drafted it. */
+  model: string
+  /** The template it was copied from; null for a draft the AI wrote. */
+  template_id: string | null
+  /** For a draft the AI wrote: what a reviewer should look at, step by step. Empty otherwise. */
+  flags: StepFlag[]
+}
+
+/**
+ * How a draft did when it was tried once on a scratch range (3.7). Returned by
+ * POST /api/scenarios/{scenario_id}/trial (client tryScenario) when the review page's Try it is selected.
+ * Nothing about it is saved.
+ */
+export interface ScenarioTrial {
+  scenario_id: string
+  /** The scratch range it ran on (trial-...), removed again when the trial ended. */
+  range_id: string
+  /** Whether every test case passed. */
+  passed: boolean
+  /** Each test case's result, in the scenario's order, in the shape a run's test case results have. */
+  test_cases: TestCaseResult[]
+  /** Why the scratch range couldn't be started; null when it started. */
+  error: string | null
+  /** verified when nothing of the scratch range was left, failed otherwise. */
+  cleanup_status: CleanupStatus
+  /** What was left behind, or why that couldn't be checked. */
+  cleanup_error: string | null
 }
 
 /**
@@ -482,12 +546,15 @@ export interface SavedScenario {
 
 /**
  * The AI draft that was just saved, waiting for approval. Returned by POST /api/scenarios/drafts (client
- * draftScenario) when Draft with AI on the New scenario page (5.5.2) has the AI planner draft one. Its
- * ID and name are the AI's, with -2 or (2) and so on added when a saved scenario already has them.
+ * draftScenario) when Draft with AI on the New scenario page (5.5.2) has the AI planner draft one, or
+ * the AI write one (3.7). Its ID and name are the AI's, with -2 or (2) and so on added when a saved
+ * scenario already has them.
  */
 export interface SavedDraft extends SavedScenario {
-  /** The AI catalog template it was drafted from, e.g. "linux-basic-os-check". */
-  template_id: string
+  /** How it was drafted: copied from a template, or written by the AI. */
+  mode: DraftMode
+  /** The AI catalog template it was copied from, e.g. "linux-basic-os-check"; null for one the AI wrote. */
+  template_id: string | null
   /** The Ollama model that drafted it. */
   model: string
 }

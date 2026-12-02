@@ -109,4 +109,15 @@ describe('TestCaseResultsTable', () => {
     expect(summary).toBe('0 test cases')
     expect(wrapper.find('tbody').text()).toBe('This run has no test cases.')
   })
+
+  it("is headed Test case results, or a title of its own, as a draft's trial results are (3.7)", () => {
+    const { wrapper } = table([testCase('tc-01', 'pass')])
+    const trial = mount(TestCaseResultsTable, {
+      props: { testCases: [testCase('tc-01', 'pass')], title: 'Trial results' },
+      global: { plugins: [[PrimeVue, { theme: 'none' }]] },
+    })
+
+    expect(wrapper.find('h2').text()).toBe('Test case results')
+    expect(trial.find('h2').text()).toBe('Trial results')
+  })
 })

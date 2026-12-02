@@ -1,9 +1,10 @@
 <script setup lang="ts">
 // A saved scenario's contents (tasks 5.5.6 and 5.5.3): its ID, target template, vulnerability,
-// approval decision, description, environment settings, its tool container (2.6.2) and test cases,
-// each with its steps (2.6.1): the exact commands a run would carry out and where, which is what a
-// reviewer approves. A scenario's page and its review page both show a scenario this way, so they
-// always agree on what it holds.
+// approval decision, where an AI draft came from (3.7), description, environment settings, its tool
+// container (2.6.2) and test cases, each with its steps (2.6.1): the exact commands a run would carry
+// out and where, which is what a reviewer approves. For a draft the AI wrote, what a reviewer should
+// look at in a step is under it (the draft's review flags). A scenario's page and its review page both
+// show a scenario this way, so they always agree on what it holds.
 //
 // Usage: <ScenarioContents :detail="detail" />, or :show-decision="false" to leave the Decision out,
 // as the review page does while the scenario is still waiting for one.
@@ -11,7 +12,7 @@ import { computed } from 'vue'
 import Column from 'primevue/column'
 import DataTable from 'primevue/datatable'
 
-import type { SavedScenarioDetail, ScenarioTestStep } from '@/api/types'
+import type { SavedScenarioDetail, ScenarioTestStep, StepFlag } from '@/api/types'
 import { formatDateTime, formatUtc } from '@/utils/format'
 import { passCheckText, placeText, timeLimitText } from '@/utils/scenarioSteps'
 
@@ -36,6 +37,14 @@ const toolImage = computed(() => props.detail.scenario.environment_config.tool_i
 function checkText(step: ScenarioTestStep): string {
   const place = placeText(step, toolImage.value !== undefined)
   return [place, passCheckText(step), `${timeLimitText(step)}.`].filter(Boolean).join(' ')
+}
+
+// Where an AI draft came from (3.7), or undefined for a scenario a person wrote.
+const origin = computed(() => props.detail.ai ?? undefined)
+
+// What to look at in each step of a draft the AI wrote, by test case and step number (from 1).
+function flagsFor(testCaseId: string, step: number): StepFlag[] {
+  return (origin.value?.flags ?? []).filter((flag) => flag.test_case_id === testCaseId && flag.step === step)
 }
 </script>
 
@@ -69,6 +78,15 @@ function checkText(step: ScenarioTestStep): string {
         Waiting for a person to approve or reject it.
       </dd>
       <dd v-else>Approved when it was saved, since a person wrote it.</dd>
+    </div>
+    <!-- How Draft with AI made it, for what goal and with which model (3.7). -->
+    <div v-if="origin" class="wide-field">
+      <dt>Drafted with AI</dt>
+      <dd class="wrap">
+        <template v-if="origin.mode === 'write'">Written by the AI ({{ origin.model }})</template>
+        <template v-else>Copied by the AI planner ({{ origin.model }}) from its template {{ origin.template_id }}</template>
+        for the goal “{{ origin.goal }}”.
+      </dd>
     </div>
     <div v-if="detail.scenario.description" class="wide-field">
       <dt>Description</dt>
@@ -106,6 +124,10 @@ function checkText(step: ScenarioTestStep): string {
           <li v-for="(step, index) in data.steps" :key="index">
             <code class="command">{{ step.command }}</code>
             <span class="check">{{ checkText(step) }}</span>
+            <!-- What a reviewer should look at in a step the AI wrote (3.7). -->
+            <span v-for="flag in flagsFor(data.test_case_id, Number(index) + 1)" :key="flag.kind" class="flag">
+              <span class="pi pi-flag" aria-hidden="true" /> {{ flag.message }}
+            </span>
           </li>
         </ol>
         <span v-else class="no-steps">None, so a run records it as not run.</span>
@@ -200,6 +222,22 @@ h2 {
   margin-top: 0.25rem;
   font-size: 0.875rem;
   color: var(--p-text-muted-color);
+}
+
+/* A review flag, in the theme's orange: darker in light mode so it's easy to read. */
+.flag {
+  display: flex;
+  align-items: baseline;
+  gap: 0.375rem;
+  margin-top: 0.25rem;
+  font-size: 0.875rem;
+  color: var(--p-orange-700);
+}
+
+@media (prefers-color-scheme: dark) {
+  .flag {
+    color: var(--p-orange-300);
+  }
 }
 
 .image {

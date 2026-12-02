@@ -4,7 +4,8 @@
 // expected, what was observed, whether it passed and how long it took. A summary line above the
 // table counts the results, so failures stand out before reading the rows.
 //
-// Usage: <TestCaseResultsTable :test-cases="run.test_cases" />
+// Usage: <TestCaseResultsTable :test-cases="run.test_cases" />. A draft's review page shows its trial's
+// results with it too (3.7), under a title of its own: <TestCaseResultsTable :test-cases="..." title="..." />.
 import { computed } from 'vue'
 import Column from 'primevue/column'
 import DataTable from 'primevue/datatable'
@@ -14,7 +15,14 @@ import type { TestCaseOutcome, TestCaseResult } from '@/api/types'
 import { EMPTY, formatDuration } from '@/utils/format'
 import { resultLabel } from '@/utils/results'
 
-const props = defineProps<{ testCases: TestCaseResult[] }>()
+const props = withDefaults(
+  defineProps<{
+    testCases: TestCaseResult[]
+    /** The heading above the table. */
+    title?: string
+  }>(),
+  { title: 'Test case results' },
+)
 
 // The order and wording of the counts in the summary line.
 const SUMMARY_WORDS: [TestCaseOutcome, string][] = [
@@ -40,7 +48,7 @@ const summary = computed(() => {
 <template>
   <section class="results">
     <div class="heading">
-      <h2>Test case results</h2>
+      <h2>{{ title }}</h2>
       <span class="summary">{{ summary }}</span>
     </div>
 

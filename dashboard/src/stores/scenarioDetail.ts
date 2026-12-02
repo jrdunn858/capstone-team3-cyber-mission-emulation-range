@@ -1,12 +1,13 @@
-// Scenario detail store (tasks 5.5.6, 5.5.4 and 5.5.3).
+// Scenario detail store (tasks 5.5.6, 5.5.4, 5.5.3, 5.8.3, 5.8.4 and 3.7).
 //
 // Holds the saved scenario a scenario's page or review page is showing, with its approval decision
 // and the request state around it, as the run detail store does for a run. It sends the Run button's
-// request (5.5.4), Run with…'s (5.8.3, 5.8.4) and the review page's Approve and Reject (5.5.3), and
-// loads the target templates Run with… offers (1.8.1). The pages call fetchScenario(), startRun(),
-// startRunsToCompare(), fetchTargetTemplates(), approve() and reject() and display the state below;
-// they never call the API client themselves. Both pages use this one store, so a decision made on the
-// review page is already on the scenario's page when it opens.
+// request (5.5.4), Run with…'s (5.8.3, 5.8.4), the review page's Approve and Reject (5.5.3), and its
+// Try it (3.7), keeping the trial's results while that scenario is shown, and loads the target
+// templates Run with… offers (1.8.1). The pages call fetchScenario(), startRun(), startRunsToCompare(),
+// fetchTargetTemplates(), approve(), reject() and tryDraft() and display the state below; they never
+// call the API client themselves. Both pages use this one store, so a decision made on the review page
+// is already on the scenario's page when it opens.
 //
 //   Pages  ->  this store  ->  API client (src/api/client.ts)  ->  backend API or mock data
 
@@ -21,8 +22,9 @@ import {
   rejectScenario,
   startRun as requestRun,
   startRunsToCompare as requestRunsToCompare,
+  tryScenario,
 } from '@/api/client'
-import type { PlanDecision, RunSettings, SavedScenarioDetail } from '@/api/types'
+import type { PlanDecision, RunSettings, SavedScenarioDetail, ScenarioTrial } from '@/api/types'
 import { targetTemplatesOf } from '@/utils/runSettings'
 
 // Built like the run detail store (stores/runDetail.ts).
@@ -69,6 +71,15 @@ export const useScenarioDetailStore = defineStore('scenarioDetail', () => {
   /** Message for the review page to show when the last approve or reject failed (5.5.3), or null. */
   const decisionError = ref<string | null>(null)
 
+  /** True while a tryDraft request is in progress (3.7). */
+  const trying = ref(false)
+
+  /** The last trial of the scenario being shown (3.7), or null before one, after a failed one, or for another scenario. */
+  const trial = ref<ScenarioTrial | null>(null)
+
+  /** Message for the review page to show when the last tryDraft failed (3.7), or null. */
+  const trialError = ref<string | null>(null)
+
   /** Increases with each fetchScenario call, so only the latest request updates the store. */
   let latestRequest = 0
 
@@ -87,13 +98,15 @@ export const useScenarioDetailStore = defineStore('scenarioDetail', () => {
     // A message from an earlier Run, Approve or Reject goes when a page loads the scenario again.
     startError.value = null
     decisionError.value = null
-    // Opening another scenario: clear the previous one now, before the new one arrives.
+    // Opening another scenario: clear the previous one now, before the new one arrives, with its trial.
     if (scenarioId !== currentScenarioId) {
       currentScenarioId = scenarioId
       detail.value = null
       checkedAt.value = null
       error.value = null
       notFound.value = false
+      trial.value = null
+      trialError.value = null
     }
     loading.value = true
     try {
@@ -245,6 +258,35 @@ export const useScenarioDetailStore = defineStore('scenarioDetail', () => {
     }
   }
 
+  /**
+   * Try a draft waiting for approval once on a scratch range (POST /api/scenarios/{scenarioId}/trial).
+   * Called by the review page when the operator selects Try it (3.7), after reading the commands.
+   *
+   * The trial's results go in trial, replacing the last one's. When it failed, trial is cleared and
+   * trialError holds the API's message. A 409 (the scenario was decided meanwhile, or another draft is
+   * being tried) or a 404 can mean the page is out of date, so the scenario is reloaded too. Nothing is
+   * saved either way. Never throws.
+   */
+  async function tryDraft(scenarioId: string): Promise<void> {
+    trying.value = true
+    trialError.value = null
+    trial.value = null
+    try {
+      const result = await tryScenario(scenarioId)
+      if (scenarioId === currentScenarioId) trial.value = result
+    } catch (caught) {
+      // Leave the state alone if the operator has opened a different scenario in the meantime.
+      if (scenarioId !== currentScenarioId) return
+      const outOfDate = caught instanceof ApiError && (caught.status === 409 || caught.status === 404)
+      if (outOfDate) await fetchScenario(scenarioId)
+      if (scenarioId === currentScenarioId) {
+        trialError.value = caught instanceof ApiError ? caught.detail : 'Something went wrong trying the draft.'
+      }
+    } finally {
+      trying.value = false
+    }
+  }
+
   return {
     detail,
     loading,
@@ -257,11 +299,15 @@ export const useScenarioDetailStore = defineStore('scenarioDetail', () => {
     targetTemplatesError,
     deciding,
     decisionError,
+    trying,
+    trial,
+    trialError,
     fetchScenario,
     fetchTargetTemplates,
     startRun,
     startRunsToCompare,
     approve,
     reject,
+    tryDraft,
   }
 })

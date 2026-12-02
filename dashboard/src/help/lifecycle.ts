@@ -103,11 +103,12 @@ export const STEPS: LifecycleStep[] = [
     link: { label: 'Open New scenario', to: '/scenarios/new' },
     details: {
       dashboard:
-        'The New scenario page. Write one yourself, from a blank form or one of the examples, or select Draft ' +
-        'with AI and pick a goal: the AI planner drafts the scenario, and it waits for your approval. Each test ' +
-        'case has steps: the commands that check it, and how to tell each one passed. A scenario can also name ' +
-        'a tool image, the Docker image of the tool you want to test, to run next to the targets. A scenario ' +
-        'you write is approved, so you can run it straight away. Every saved scenario is on the Scenarios page.',
+        'The New scenario page. Write one yourself, from a blank form or one of the examples, or use Draft ' +
+        'with AI: pick a goal from a template, or describe what to test in your own words and the AI writes ' +
+        'the test cases and their commands. Either way the draft waits for your approval. Each test case has ' +
+        'steps: the commands that check it, and how to tell each one passed. A scenario can also name a tool ' +
+        'image, the Docker image of the tool you want to test, to run next to the targets. A scenario you ' +
+        'write is approved, so you can run it straight away. Every saved scenario is on the Scenarios page.',
       remaining: [
         {
           title: 'Change or delete a saved scenario from the dashboard',
@@ -126,7 +127,9 @@ export const STEPS: LifecycleStep[] = [
       dashboard:
         'Saving a scenario checks it for mistakes. One you write is approved straight away, and an AI draft ' +
         'waits for a person. Open the draft from the Scenarios page and select Review to approve it, or reject ' +
-        'it with a reason. A rejected scenario never runs.',
+        'it with a reason. A rejected scenario never runs. When the AI wrote the commands itself, the review ' +
+        'page marks the steps to look at, you tick that you have read every command before approving, and ' +
+        'Try it runs the draft once on a scratch range first, saving nothing.',
       remaining: [],
     },
   },

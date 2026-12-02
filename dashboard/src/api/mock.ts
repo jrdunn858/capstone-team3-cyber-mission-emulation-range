@@ -23,10 +23,12 @@
 //   GET  /api/scenarios/schema        -> the repo's own data/scenario.schema.json, with TARGET_TEMPLATES listed (see servedSchema)
 //   GET  /api/scenarios/examples      -> the repo's own example files and AI templates (see mockExamples)
 //   POST /api/scenarios               -> checked and added to the fixtures (see mockSave)
-//   POST /api/scenarios/drafts        -> the AI template for the goal, added to the fixtures waiting for approval (see mockDraft)
+//   POST /api/scenarios/drafts        -> the AI template for the goal, or with mode "write" a fixed draft the AI
+//                                        "wrote", added to the fixtures waiting for approval (see mockDraft)
 //   POST /api/scenarios/{scenario_id}/runs -> built from the scenario's fixture (see mockStartRun)
 //   POST /api/scenarios/{scenario_id}/runs/compare -> one run per settings, built as above (see mockRunsToCompare)
 //   POST /api/scenarios/{scenario_id}/approve and /reject -> recorded on the scenario's fixture (see mockDecide)
+//   POST /api/scenarios/{scenario_id}/trial -> built from the scenario's fixture: every step passes (see mockTrial)
 //   GET  /api/ollama/status           -> ollama/status.json
 //
 // The only state the mock keeps is kills, started runs, decisions and saved scenarios: a successful
@@ -49,6 +51,8 @@ import type {
   ApprovalCounts,
   ApprovalStatus,
   ApproveRequest,
+  DraftMode,
+  DraftOriginInfo,
   ExampleScenario,
   FieldError,
   KillRequest,
@@ -66,6 +70,7 @@ import type {
   Scenario,
   ScenarioSchema,
   ScenarioSummary,
+  ScenarioTrial,
 } from './types'
 
 /** The scenario format, as its file has it. GET /api/scenarios/schema answers it with the templates listed (servedSchema). */
@@ -173,6 +178,62 @@ const DRAFT_DELAY_MS = 1200
 const UNSUPPORTED_GOAL = 'The goal is not supported by the available scenario templates.'
 
 /**
+ * The draft the AI "writes" in mock mode for any goal (3.7), as the backend's WRITTEN_DRAFT_DETAIL
+ * example has it (backend/src/ocmer/api/schemas/scenario_examples.py): its second step only reads the
+ * file, so the review page flags it (WRITTEN_DRAFT_FLAGS).
+ */
+const WRITTEN_DRAFT: Scenario = {
+  scenario_format_version: '1.0',
+  scenario_id: 'scn-lab-hostname-check',
+  scenario_name: 'Lab hostname check',
+  description: null,
+  target_template: 'linux-basic',
+  vulnerability: { id: null, name: 'Target configuration audit', version: '1.0' },
+  environment_config: { profile: 'lab', replicas: '1' },
+  test_cases: [
+    {
+      test_case_id: 'tc-lab-hostname',
+      action: "Look for the lab hostname in the target's configuration file.",
+      expected_outcome: 'The file names ocmer-lab-target.',
+      steps: [
+        {
+          action_type: 'CLI_COMMAND',
+          command: "grep -q 'hostname=ocmer-lab-target' /etc/ocmer/config/target.conf",
+          expected_exit_code: 0,
+          timeout_seconds: 10,
+        },
+        {
+          action_type: 'CLI_COMMAND',
+          command: 'cat /etc/ocmer/config/target.conf',
+          expected_exit_code: 0,
+          timeout_seconds: 10,
+        },
+      ],
+    },
+  ],
+}
+
+const WRITTEN_DRAFT_FLAGS: DraftOriginInfo['flags'] = [
+  {
+    test_case_id: 'tc-lab-hostname',
+    step: 2,
+    kind: 'reads_only',
+    message: 'Only checks that it can read this: nothing it says is checked.',
+  },
+]
+
+/**
+ * In mock mode the AI refuses a goal about SSH when it writes a draft, as the real one should: the
+ * target has no SSH server (DRAFT_REFUSED in backend/src/ocmer/api/schemas/scenario_examples.py).
+ */
+const REFUSED_WRITE =
+  "The AI says this target can't check the goal: The target has no SSH server and can't install one, so no " +
+  "command here can check how it's configured."
+
+/** How much longer a trial takes than other requests in mock mode, so its "Trying" state shows. */
+const TRIAL_DELAY_MS = 1500
+
+/**
  * The longest scenario_id and scenario_name the format allows, so a draft's -2 or (2) still fits
  * (SCENARIO_ID_MAX_LENGTH and SCENARIO_NAME_MAX_LENGTH in backend/src/ocmer/api/routes/scenarios.py).
  */
@@ -267,6 +328,10 @@ export async function mockRequest(method: string, path: string, body?: unknown):
   if (method === 'POST' && decideMatch?.[1]) {
     const decision = decideMatch[2] === 'approve' ? 'approved' : 'rejected'
     return mockDecide(decodeURIComponent(decideMatch[1]), decision, body)
+  }
+  const trialMatch = path.match(/^\/api\/scenarios\/([^/]+)\/trial$/)
+  if (method === 'POST' && trialMatch?.[1]) {
+    return mockTrial(decodeURIComponent(trialMatch[1]))
   }
 
   const rangeId = path.match(/^\/api\/ranges\/([^/]+)$/)?.[1]
@@ -585,10 +650,14 @@ function scenarioInvalid(problems: FieldError[]): ApiError {
 
 /**
  * Add a saved scenario to the fixtures, in memory, as the backend saves one: approved (or, for an AI
- * draft, waiting for approval), with nobody's decision, last in the Scenarios list (which is oldest
- * first), with no runs, and counted on the System page. Reloading the page undoes this.
+ * draft, waiting for approval, with where it came from), with nobody's decision, last in the Scenarios
+ * list (which is oldest first), with no runs, and counted on the System page. Reloading the page undoes this.
  */
-function addScenario(scenario: Scenario, approval_status: 'approved' | 'pending_approval' = 'approved'): SavedScenario {
+function addScenario(
+  scenario: Scenario,
+  approval_status: 'approved' | 'pending_approval' = 'approved',
+  ai: DraftOriginInfo | null = null,
+): SavedScenario {
   const { scenario_id, scenario_name, target_template } = scenario
   const saved: SavedScenarioDetail = {
     // As the backend reads it back: an optional field that wasn't sent is null.
@@ -598,6 +667,7 @@ function addScenario(scenario: Scenario, approval_status: 'approved' | 'pending_
       vulnerability: { ...scenario.vulnerability, id: scenario.vulnerability.id ?? null },
     },
     approval: { scenario_id, approval_status, decided_by: null, decided_at: null, reason: null },
+    ai,
   }
   fixtures[`../mocks/fixtures/scenarios/${scenario_id}.json`] = saved
   ;(fixtures['../mocks/fixtures/scenarios.json'] as ScenarioSummary[]).push({
@@ -613,28 +683,35 @@ function addScenario(scenario: Scenario, approval_status: 'approved' | 'pending_
 
 /**
  * Answer a request to draft a scenario with AI (POST /api/scenarios/drafts) as the backend does, with
- * the AI planner standing in for itself: the catalog template whose supported_goals has the goal is the
- * draft. Checked in the backend's order:
+ * the AI standing in for itself. Checked in the backend's order:
  *
- * 1. 422 when the body isn't {"goal": ...} with 1 to 1,000 characters that aren't all spaces, as the
- *    backend's request model refuses it before the AI is asked.
- * 2. 422 with the AI planner's message when no template supports the goal. (The real planner reads the
- *    goal's meaning, so other wording can work there; mock mode takes only a template's own goals.)
- * 3. Otherwise the template's scenario is saved in memory waiting for approval (addScenario), under the
+ * 1. 422 when the body isn't {"goal": ..., "mode": ...} with 1 to 1,000 characters that aren't all
+ *    spaces and a mode of template (the default) or write, as the backend's request model refuses it
+ *    before the AI is asked.
+ * 2. With mode "template": 422 with the AI planner's message when no template supports the goal. (The
+ *    real planner reads the goal's meaning, so other wording can work there; mock mode takes only a
+ *    template's own goals.) Otherwise the draft is the template's scenario.
+ * 3. With mode "write" (3.7): 422 with the AI's reason for a goal about SSH, which the target can't check.
+ *    Otherwise the draft is WRITTEN_DRAFT, whatever the goal, with its review flags.
+ * 4. The draft is saved in memory waiting for approval, with where it came from (addScenario), under the
  *    first ID and name no saved scenario has, with -2 or (2) and so on added, as the backend saves a draft.
  *
  * Takes DRAFT_DELAY_MS longer than other requests, as drafting does.
  */
 async function mockDraft(body: unknown): Promise<SavedDraft> {
-  const goal = draftGoal(body)
+  const { goal, mode } = draftRequest(body)
   const wanted = goal.trim().toLowerCase()
-  const template = AI_TEMPLATES.find((candidate) =>
-    (candidate.supported_goals ?? []).some((supported) => supported.trim().toLowerCase() === wanted),
-  )
+  const template =
+    mode === 'template'
+      ? AI_TEMPLATES.find((candidate) =>
+          (candidate.supported_goals ?? []).some((supported) => supported.trim().toLowerCase() === wanted),
+        )
+      : undefined
   await new Promise((resolve) => setTimeout(resolve, DRAFT_DELAY_MS))
-  if (!template || !savingTakes(template.scenario)) throw new ApiError(422, UNSUPPORTED_GOAL)
+  if (mode === 'template' && (!template || !savingTakes(template.scenario))) throw new ApiError(422, UNSUPPORTED_GOAL)
+  if (mode === 'write' && wanted.includes('ssh')) throw new ApiError(422, REFUSED_WRITE)
 
-  const draft = structuredClone(template.scenario) as Scenario
+  const draft = structuredClone(template ? template.scenario : WRITTEN_DRAFT) as Scenario
   const listed = fixtures['../mocks/fixtures/scenarios.json'] as ScenarioSummary[]
   const ids = new Set(listed.map((entry) => entry.scenario_id))
   const names = new Set(listed.map((entry) => entry.scenario_name))
@@ -645,24 +722,73 @@ async function mockDraft(body: unknown): Promise<SavedDraft> {
     SCENARIO_ID_MAX_LENGTH,
   )
   draft.scenario_name = firstFree(draft.scenario_name, (value) => names.has(value), (number) => ` (${number})`, SCENARIO_NAME_MAX_LENGTH)
-  const saved = addScenario(draft, 'pending_approval')
   const status = fixtures['../mocks/fixtures/ollama/status.json'] as { model?: string } | undefined
-  return { ...saved, template_id: template.template_id, model: status?.model ?? 'llama3.2:3b' }
+  const model = status?.model ?? 'llama3.2:3b'
+  const template_id = template?.template_id ?? null
+  const flags = template ? [] : WRITTEN_DRAFT_FLAGS.map((flag) => ({ ...flag }))
+  const saved = addScenario(draft, 'pending_approval', { mode, goal, model, template_id, flags })
+  return { ...saved, mode, template_id, model }
 }
 
-/** The goal in a draft request, or the backend's 422 for a body its request model refuses. */
-function draftGoal(body: unknown): string {
+/** The goal and mode in a draft request, or the backend's 422 for a body its request model refuses. */
+function draftRequest(body: unknown): { goal: string; mode: DraftMode } {
   const fields = typeof body === 'object' && body !== null && !Array.isArray(body) ? (body as Record<string, unknown>) : null
   if (!fields) throw new ApiError(422, 'Input should be a valid dictionary or object to extract fields from')
-  const extra = Object.keys(fields).filter((name) => name !== 'goal')
+  const extra = Object.keys(fields).filter((name) => name !== 'goal' && name !== 'mode')
   if (extra.length > 0) throw new ApiError(422, extra.map(() => 'Extra inputs are not permitted').join('; '))
-  const { goal } = fields
+  const { goal, mode = 'template' } = fields
   if (goal === undefined) throw new ApiError(422, 'Field required')
   if (typeof goal !== 'string') throw new ApiError(422, 'Input should be a valid string')
   if (goal.length < 1) throw new ApiError(422, 'String should have at least 1 character')
   if (goal.length > 1000) throw new ApiError(422, 'String should have at most 1000 characters')
   if (!goal.trim()) throw new ApiError(422, 'Value error, Enter a goal containing more than whitespace.')
-  return goal
+  if (mode !== 'template' && mode !== 'write') throw new ApiError(422, "Input should be 'template' or 'write'")
+  return { goal: goal.trim(), mode }
+}
+
+/**
+ * Answer a request to try a draft (POST /api/scenarios/{scenario_id}/trial, 3.7) as the backend does,
+ * with every step passing:
+ *
+ * 1. 404 when there is no fixture for the scenario ID.
+ * 2. 409 when it isn't waiting for approval.
+ * 3. Otherwise each test case with steps passes, with what a run would show for it, and one without any
+ *    isn't run. Nothing is saved. Takes TRIAL_DELAY_MS longer than other requests, as a trial does.
+ */
+async function mockTrial(scenarioId: string): Promise<ScenarioTrial> {
+  const saved = fixtures[`../mocks/fixtures/scenarios/${scenarioId}.json`] as SavedScenarioDetail | undefined
+  if (!saved?.scenario || !saved.approval) throw new ApiError(404, `Scenario ${scenarioId} not found`)
+  const status = saved.approval.approval_status
+  if (status !== 'pending_approval') {
+    throw new ApiError(409, `Scenario ${scenarioId} is ${status}; only a draft waiting for approval can be tried`)
+  }
+  await new Promise((resolve) => setTimeout(resolve, TRIAL_DELAY_MS))
+  const range_id = 'trial-mock'
+  const test_cases = saved.scenario.test_cases.map(({ test_case_id, action, expected_outcome, steps = [] }) => ({
+    test_case_id,
+    action,
+    expected_outcome,
+    result: steps.length > 0 ? ('pass' as const) : ('not_run' as const),
+    actual_outcome:
+      steps.length > 0
+        ? steps
+            .map(
+              (step, index) =>
+                `Step ${index + 1} of ${steps.length}, in ${step.run_in === 'tool' ? `the tool container ${range_id}-tool-1` : `target ${range_id}-linux-target-1`}: ${step.command}\nExited with ${step.expected_exit_code} in 0.1 s: passed.`,
+            )
+            .join('\n\n')
+        : "No steps, so it wasn't run.",
+    duration_seconds: steps.length > 0 ? 0.1 * steps.length : null,
+  }))
+  return {
+    scenario_id: scenarioId,
+    range_id,
+    passed: test_cases.every((testCase) => testCase.result === 'pass'),
+    test_cases,
+    error: null,
+    cleanup_status: 'verified',
+    cleanup_error: null,
+  }
 }
 
 /** value if it isn't taken, or else value with the first free ending, shortened so it fits maxLength (as _first_free in the backend). */

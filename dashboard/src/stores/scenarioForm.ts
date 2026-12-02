@@ -35,7 +35,7 @@ import {
   listScenarios,
   saveScenario,
 } from '@/api/client'
-import type { ExampleScenario, FieldError, ScenarioSchema } from '@/api/types'
+import type { DraftMode, ExampleScenario, FieldError, ScenarioSchema } from '@/api/types'
 import {
   checkValue,
   emptyValue,
@@ -324,19 +324,21 @@ export const useScenarioFormStore = defineStore('scenarioForm', () => {
   }
 
   /**
-   * Have the AI planner draft a scenario for a goal (one of goalGroups') and save it waiting for approval
-   * (POST /api/scenarios/drafts). Called by the page's Draft with AI.
+   * Have AI draft a scenario for a goal and save it waiting for approval (POST /api/scenarios/drafts).
+   * Called by the page's Draft with AI: with mode "template", the goal is one of goalGroups' and the AI
+   * planner copies its template; with mode "write" (3.7), the goal is the operator's own words and the AI
+   * writes the test cases and steps.
    *
    * Returns the draft's ID, for the page to open its review page. Returns null when no draft was saved,
    * with draftError saying why; after a 502, drafting again often works. What's typed in the form stays
    * as it is either way. Never throws.
    */
-  async function draftWithAi(goal: string): Promise<string | null> {
+  async function draftWithAi(goal: string, mode: DraftMode = 'template'): Promise<string | null> {
     if (drafting.value || saving.value) return null
     drafting.value = true
     draftError.value = null
     try {
-      const result = await draftScenario(goal)
+      const result = await draftScenario(goal, mode)
       savedIds.value?.add(result.scenario_id)
       savedNames.value?.set(result.scenario_name, result.scenario_id)
       return result.scenario_id

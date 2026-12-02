@@ -82,6 +82,7 @@ const DRAFT = {
   scenario_id: 'scn-linux-basic-os-check-2',
   scenario_name: 'Linux target operating system check (2)',
   approval_status: 'pending_approval',
+  mode: 'template',
   template_id: 'linux-basic-os-check',
   model: 'llama3.2:3b',
 }
@@ -106,11 +107,26 @@ describe('Draft with AI', () => {
     expect(await drafting).toBe(DRAFT.scenario_id)
     expect(store.drafting).toBe(false)
     expect(store.draftError).toBeNull()
-    expect(api.calls.at(-1)).toEqual({ method: 'POST', path: '/api/scenarios/drafts', body: { goal: GOAL } })
+    expect(api.calls.at(-1)).toEqual({
+      method: 'POST',
+      path: '/api/scenarios/drafts',
+      body: { goal: GOAL, mode: 'template' },
+    })
     expect(JSON.stringify(store.draft)).toBe(typed)
     // The form's "already used" checks know the draft's ID and name now.
     expect(store.savedIds?.has(DRAFT.scenario_id)).toBe(true)
     expect(store.savedNames?.get(DRAFT.scenario_name)).toBe(DRAFT.scenario_id)
+  })
+
+  it('sends the mode with the goal when the AI is to write the draft (3.7)', async () => {
+    const store = await loaded([OS_CHECK!])
+    const written = { ...DRAFT, scenario_id: 'scn-lab-hostname-check', mode: 'write', template_id: null }
+    api.reply('POST', '/api/scenarios/drafts', { status: 201, json: written })
+
+    expect(await store.draftWithAi('Check the lab hostname', 'write')).toBe('scn-lab-hostname-check')
+
+    expect(api.calls.at(-1)?.body).toEqual({ goal: 'Check the lab hostname', mode: 'write' })
+    expect(store.savedIds?.has('scn-lab-hostname-check')).toBe(true)
   })
 
   it.each([
