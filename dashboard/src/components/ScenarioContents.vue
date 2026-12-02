@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // A saved scenario's contents (tasks 5.5.6 and 5.5.3): its ID, target template, vulnerability,
-// approval decision, description, environment settings and test cases. A scenario's page and its
-// review page both show a scenario this way, so they always agree on what it holds.
+// approval decision, description, environment settings and test cases, each with its steps (2.6.1):
+// the exact commands a run would carry out, which is what a reviewer approves. A scenario's page and
+// its review page both show a scenario this way, so they always agree on what it holds.
 //
 // Usage: <ScenarioContents :detail="detail" />, or :show-decision="false" to leave the Decision out,
 // as the review page does while the scenario is still waiting for one.
@@ -11,6 +12,7 @@ import DataTable from 'primevue/datatable'
 
 import type { SavedScenarioDetail } from '@/api/types'
 import { formatDateTime, formatUtc } from '@/utils/format'
+import { passCheckText, timeLimitText } from '@/utils/scenarioSteps'
 
 const props = withDefaults(
   defineProps<{
@@ -77,6 +79,18 @@ const settings = computed(() => Object.entries(props.detail.scenario.environment
     <Column field="test_case_id" header="ID" class="nowrap" />
     <Column field="action" header="Action" />
     <Column field="expected_outcome" header="Expected outcome" />
+    <!-- In order: each command, then when it passes and how long it may take. -->
+    <Column header="Steps" class="steps-column">
+      <template #body="{ data }">
+        <ol v-if="data.steps?.length" class="steps">
+          <li v-for="(step, index) in data.steps" :key="index">
+            <code class="command">{{ step.command }}</code>
+            <span class="check">{{ passCheckText(step) }} {{ timeLimitText(step) }}.</span>
+          </li>
+        </ol>
+        <span v-else class="no-steps">None, so a run records it as not run.</span>
+      </template>
+    </Column>
   </DataTable>
 </template>
 
@@ -131,5 +145,40 @@ h2 {
 
 :deep(.nowrap) {
   white-space: nowrap;
+}
+
+/* Commands are the widest part, so their column gets the most room. */
+:deep(.steps-column) {
+  min-width: 16rem;
+  width: 40%;
+}
+
+.steps {
+  margin: 0;
+  padding-left: 1.25rem;
+}
+
+.steps li + li {
+  margin-top: 0.75rem;
+}
+
+/* A command as it's run: monospaced, its own line breaks kept, and long ones wrapped. */
+.command {
+  display: block;
+  padding: 0.125rem 0.375rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.875rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--p-content-hover-background);
+  border-radius: var(--p-content-border-radius);
+}
+
+.check,
+.no-steps {
+  display: block;
+  margin-top: 0.25rem;
+  font-size: 0.875rem;
+  color: var(--p-text-muted-color);
 }
 </style>

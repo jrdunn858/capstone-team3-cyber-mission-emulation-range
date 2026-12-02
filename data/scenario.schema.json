@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "OCMER Scenario",
   "description": "Shared JSON scenario format for the Scenario Builder, Testing Center, Evaluation Framework, and dashboard API.",
-  "$comment": "Each maxLength matches its database column (0001_initial_schema.sql), so a scenario that passes this check also fits the database. scenario_id is 93, not 100, because its configuration is saved as \"<scenario_id> config\" in a 100-character column.",
+  "$comment": "Each maxLength matches its database column (0001_initial_schema.sql, and 0007_test_step_pass_check.sql for steps), so a scenario that passes this check also fits the database. scenario_id is 93, not 100, because its configuration is saved as \"<scenario_id> config\" in a 100-character column.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -75,7 +75,29 @@
     },
     "environment_config": {
       "type": "object",
-      "description": "String-to-string configuration values used to provision this scenario's target.",
+      "description": "Settings for the scenario's target, as names and text values. A run reads profile and replicas; other settings are saved with the scenario.",
+      "properties": {
+        "profile": {
+          "type": "string",
+          "enum": [
+            "baseline",
+            "default",
+            "lab"
+          ],
+          "description": "Which configuration the target gets: baseline and default share one, lab has its own. A run uses baseline when it's left out."
+        },
+        "replicas": {
+          "type": "string",
+          "enum": [
+            "1",
+            "2",
+            "3",
+            "4",
+            "5"
+          ],
+          "description": "How many targets the run starts, 1 to 5. A run uses 1 when it's left out."
+        }
+      },
       "additionalProperties": {
         "type": "string"
       }
@@ -122,6 +144,62 @@
           "minLength": 1,
           "pattern": "\\S",
           "description": "The result that counts as a pass for this test case."
+        },
+        "steps": {
+          "type": "array",
+          "description": "Optional: the commands that check this test case, run in order. The test case passes when every step passes, and the first step that fails ends it. A test case with no steps isn't run, and its result says so.",
+          "items": {
+            "$ref": "#/$defs/test_step"
+          }
+        }
+      }
+    },
+    "test_step": {
+      "title": "Step",
+      "description": "One command a test case runs in the target, and how to tell it passed. The command runs with sh -c inside the target container, as root. It passes when it exits with expected_exit_code and, if expected_output is set, its standard output contains that text.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "action_type",
+        "command",
+        "expected_exit_code"
+      ],
+      "properties": {
+        "action_type": {
+          "type": "string",
+          "enum": [
+            "CLI_COMMAND"
+          ],
+          "default": "CLI_COMMAND",
+          "maxLength": 50,
+          "description": "The kind of step. CLI_COMMAND: a shell command run inside the target container."
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "pattern": "\\S",
+          "description": "The command to run, with sh -c inside the target container, as root. Pipes and && work."
+        },
+        "expected_exit_code": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255,
+          "default": 0,
+          "description": "The exit code that counts as a pass, 0 to 255. Most commands exit with 0 when they succeed."
+        },
+        "expected_output": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "pattern": "\\S",
+          "description": "Optional: text the command's standard output must contain for the step to pass, as written (case matters, and it's not a pattern). Errors count only if the command adds 2>&1."
+        },
+        "timeout_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 600,
+          "description": "Optional: how long the command may run, in seconds, 1 to 600; 30 when it's left out. A step that runs out of time is stopped, and its test case ends in error."
         }
       }
     }

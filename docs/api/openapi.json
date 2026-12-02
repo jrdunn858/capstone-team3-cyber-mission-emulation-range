@@ -1016,6 +1016,51 @@
                       }
                     ]
                   }
+                },
+                "with_steps": {
+                  "summary": "With steps, a profile and replicas",
+                  "value": {
+                    "scenario_format_version": "1.0",
+                    "scenario_id": "scn-lab-profile-check",
+                    "scenario_name": "Lab profile check",
+                    "target_template": "linux-basic",
+                    "vulnerability": {
+                      "name": "Target configuration audit",
+                      "version": "1.0"
+                    },
+                    "environment_config": {
+                      "profile": "lab",
+                      "replicas": "1"
+                    },
+                    "test_cases": [
+                      {
+                        "test_case_id": "tc-profile",
+                        "action": "Read the profile from the target's configuration file.",
+                        "expected_outcome": "The target has the lab configuration.",
+                        "steps": [
+                          {
+                            "action_type": "CLI_COMMAND",
+                            "command": "cat /etc/ocmer/config/target.conf",
+                            "expected_exit_code": 0,
+                            "expected_output": "profile=lab",
+                            "timeout_seconds": 10
+                          }
+                        ]
+                      },
+                      {
+                        "test_case_id": "tc-no-ssh-key",
+                        "action": "Check that root has no SSH private key.",
+                        "expected_outcome": "/root/.ssh/id_rsa doesn't exist.",
+                        "steps": [
+                          {
+                            "action_type": "CLI_COMMAND",
+                            "command": "test -e /root/.ssh/id_rsa",
+                            "expected_exit_code": 1
+                          }
+                        ]
+                      }
+                    ]
+                  }
                 }
               }
             }
@@ -1268,7 +1313,15 @@
                         {
                           "test_case_id": "tc-01",
                           "action": "Read ID and VERSION_ID from /etc/os-release inside the target container.",
-                          "expected_outcome": "ID is ubuntu and VERSION_ID is 24.04."
+                          "expected_outcome": "ID is ubuntu and VERSION_ID is 24.04.",
+                          "steps": [
+                            {
+                              "action_type": "CLI_COMMAND",
+                              "command": "cat /etc/os-release",
+                              "expected_exit_code": 0,
+                              "expected_output": "Ubuntu 24.04"
+                            }
+                          ]
                         }
                       ]
                     },
@@ -2275,6 +2328,38 @@
         ],
         "title": "CorrelatedEventPair",
         "description": "A temporal/scope association that explicitly does NOT prove causation."
+      },
+      "EnvironmentConfig": {
+        "properties": {
+          "profile": {
+            "type": "string",
+            "enum": [
+              "baseline",
+              "default",
+              "lab"
+            ],
+            "title": "Profile",
+            "description": "Which configuration the target gets: baseline and default share one, lab has its own."
+          },
+          "replicas": {
+            "type": "string",
+            "enum": [
+              "1",
+              "2",
+              "3",
+              "4",
+              "5"
+            ],
+            "title": "Replicas",
+            "description": "How many targets the run starts, 1 to 5."
+          }
+        },
+        "additionalProperties": {
+          "type": "string"
+        },
+        "type": "object",
+        "title": "EnvironmentConfig",
+        "description": "A scenario's settings for its target: names and text values.\n\nA run reads profile and replicas. The others are saved with the scenario, and a run copies them\nonto its record. Both are optional: a run uses baseline and 1 when they're left out."
       },
       "ErrorResponse": {
         "properties": {
@@ -3567,12 +3652,8 @@
             "$ref": "#/components/schemas/Vulnerability"
           },
           "environment_config": {
-            "additionalProperties": {
-              "type": "string"
-            },
-            "type": "object",
-            "title": "Environment Config",
-            "description": "String-to-string configuration values used to provision this scenario's target."
+            "$ref": "#/components/schemas/EnvironmentConfig",
+            "description": "Settings for the scenario's target, as names and text values. A run reads profile (baseline, default or lab) and replicas (1 to 5); other settings are saved with the scenario."
           },
           "test_cases": {
             "items": {
@@ -3950,6 +4031,21 @@
             "pattern": "\\S",
             "title": "Expected Outcome",
             "description": "The result that counts as a pass for this test case."
+          },
+          "steps": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/TestStep"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Steps",
+            "description": "Optional: the commands that check this test case, run in order. The test case passes when every step passes, and the first step that fails ends it. A test case with no steps isn't run, and its result says so."
           }
         },
         "additionalProperties": false,
@@ -4087,6 +4183,69 @@
         ],
         "title": "TestCaseResult",
         "description": "Result of one test case from the run's scenario"
+      },
+      "TestStep": {
+        "properties": {
+          "action_type": {
+            "type": "string",
+            "const": "CLI_COMMAND",
+            "title": "Action Type",
+            "description": "The kind of step. CLI_COMMAND: a shell command run inside the target container."
+          },
+          "command": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Command",
+            "description": "The command to run, with sh -c inside the target container, as root. Pipes and && work."
+          },
+          "expected_exit_code": {
+            "type": "integer",
+            "maximum": 255.0,
+            "minimum": 0.0,
+            "title": "Expected Exit Code",
+            "description": "The exit code that counts as a pass, 0 to 255. Most commands exit with 0 when they succeed."
+          },
+          "expected_output": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000,
+                "minLength": 1,
+                "pattern": "\\S"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Output",
+            "description": "Optional: text the command's standard output must contain for the step to pass, as written (case matters, and it's not a pattern). Errors count only if the command adds 2>&1."
+          },
+          "timeout_seconds": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 600.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timeout Seconds",
+            "description": "Optional: how long the command may run, in seconds, 1 to 600; 30 when it's left out. A step that runs out of time is stopped, and its test case ends in error."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "action_type",
+          "command",
+          "expected_exit_code"
+        ],
+        "title": "TestStep",
+        "description": "One command a test case runs in the target, and how to tell it passed (2.6.1).\n\nThe command runs with sh -c inside the target container, as root. It passes when it exits with\nexpected_exit_code and, if expected_output is set, its standard output contains that text."
       },
       "ValidationError": {
         "properties": {

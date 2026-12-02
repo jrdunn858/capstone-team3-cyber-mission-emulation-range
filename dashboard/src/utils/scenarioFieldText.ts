@@ -2,9 +2,9 @@
 //
 // The fields themselves come from the scenario format (see scenarioFormat.ts); this says how to word
 // them: labels in the scenario page's words, help where the format's own description is written for
-// developers, hints, and which texts get several lines. A field this doesn't list, such as one 2.6.1
-// adds, gets its label from the format's title or its name, and its help from the format's
-// description, so it still reads well.
+// developers, hints, and which texts get several lines. A field this doesn't list, such as one a
+// later change to the format adds, gets its label from the format's title or its name, and its help
+// from the format's description, so it still reads well.
 
 import type { SchemaNode } from '@/api/types'
 
@@ -50,19 +50,17 @@ const FIELD_TEXT: Record<string, Partial<FieldText>> = {
   'vulnerability.version': { label: 'Version', placeholder: 'e.g. 1.0' },
   environment_config: {
     label: 'Environment settings',
-    help:
-      'Names and values for the target. A run reads profile (baseline, default or lab) and replicas (how many ' +
-      'targets, a whole number); other settings are saved with the scenario.',
+    help: 'A run reads profile and replicas. Add any other settings as names and values; they are saved with the scenario.',
     addLabel: 'Add setting',
   },
-  // Used once the format names these two settings (2.6.1); until then they're rows like any other.
+  // The two settings the format names (2.6.1), each a dropdown of its allowed values.
   'environment_config.profile': {
     label: 'Profile',
-    help: 'Which configuration the target gets. A run uses baseline when none is chosen.',
+    help: 'Which configuration the target gets: baseline and default share one, lab has its own. A run uses baseline when none is chosen.',
   },
   'environment_config.replicas': {
     label: 'Replicas',
-    help: "How many targets, a whole number from 1. A run uses 1 when it's empty.",
+    help: 'How many targets, 1 to 5. A run uses 1 when none is chosen.',
   },
   test_cases: {
     label: 'Test cases',
@@ -76,6 +74,35 @@ const FIELD_TEXT: Record<string, Partial<FieldText>> = {
   },
   'test_cases[].action': { label: 'Action', multiline: true },
   'test_cases[].expected_outcome': { label: 'Expected outcome', multiline: true },
+  // A test case's steps (2.6.1): the exact commands a run carries out, and how to tell each passed.
+  'test_cases[].steps': {
+    label: 'Steps',
+    help:
+      'The commands that check this test case, run in order in the target. It passes when every step passes. ' +
+      'With no steps, a run records it as not run.',
+    itemLabel: 'Step',
+    addLabel: 'Add step',
+  },
+  'test_cases[].steps[].action_type': { label: 'Kind', help: 'A shell command run in the target container, as root.' },
+  'test_cases[].steps[].command': {
+    label: 'Command',
+    help: 'Run with sh -c, so pipes and && work.',
+    placeholder: 'e.g. cat /etc/ocmer/config/target.conf',
+    multiline: true,
+  },
+  'test_cases[].steps[].expected_exit_code': {
+    label: 'Exit code',
+    help: 'The exit code that counts as a pass, 0 to 255. Most commands exit with 0 when they succeed.',
+  },
+  'test_cases[].steps[].expected_output': {
+    label: 'Output contains',
+    help: "Text the command's output must contain, as written (case matters). Add 2>&1 to the command to include its errors.",
+    placeholder: 'e.g. profile=lab',
+  },
+  'test_cases[].steps[].timeout_seconds': {
+    label: 'Time limit (seconds)',
+    help: '1 to 600. A run stops the command after 30 seconds when this is empty.',
+  },
 }
 
 /** A field's path with list positions written as [], to look its wording up: "test_cases[].action". */

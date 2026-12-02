@@ -284,12 +284,34 @@ export interface ScenarioSummary {
   run_count: number
 }
 
+/**
+ * One command a test case runs in the target, and how to tell it passed (2.6.1). It passes when the
+ * command exits with expected_exit_code and, if expected_output is set, its output contains that text.
+ */
+export interface ScenarioTestStep {
+  /** The kind of step. Only CLI_COMMAND so far: a shell command run inside the target container. */
+  action_type: 'CLI_COMMAND'
+  /** The command, run with sh -c inside the target, as root. */
+  command: string
+  /** The exit code that counts as a pass, 0 to 255. */
+  expected_exit_code: number
+  /** Text the command's standard output must contain, as written. Left out when the step has none. */
+  expected_output?: string
+  /** How long the command may run, in seconds, 1 to 600. Left out for the default (utils/scenarioSteps.ts). */
+  timeout_seconds?: number
+}
+
 /** One test case in a scenario: what to do, and what should happen. */
 export interface ScenarioTestCase {
   /** Stable ID within the scenario, e.g. "tc-01"; a run's test case results use the same IDs. */
   test_case_id: string
   action: string
   expected_outcome: string
+  /**
+   * The commands that check it, in order (2.6.1). Left out when it has none: a run then records the
+   * test case as not run.
+   */
+  steps?: ScenarioTestStep[]
 }
 
 /**

@@ -115,6 +115,7 @@ class _InMemoryPersistenceConn:
         self.configs: dict[str, dict[str, Any]] = {}
         self.plans: dict[str, dict[str, Any]] = {}
         self.test_cases: dict[str, dict[str, Any]] = {}
+        self.test_steps: list[dict[str, Any]] = []
         self.plan_cases: list[dict[str, Any]] = []
         self.runs: dict[str, dict[str, Any]] = {}
         self.run_results: list[dict[str, Any]] = []
@@ -317,6 +318,7 @@ class _InMemoryPersistenceConn:
             pid = params[0]
             removed_ids = {row["test_case_id"] for row in self.plan_cases if row["plan_id"] == pid}
             self.plan_cases = [row for row in self.plan_cases if row["plan_id"] != pid]
+            self.test_steps = [row for row in self.test_steps if row["test_case_id"] not in removed_ids]
             for tcid in removed_ids:
                 self.test_cases.pop(tcid, None)
             return _FakeResult([])
@@ -339,6 +341,21 @@ class _InMemoryPersistenceConn:
                     "test_case_id": params[1],
                     "test_case_key": params[2],
                     "execution_order": params[3],
+                }
+            )
+            return _FakeResult([])
+
+        if "INSERT INTO ocmer.test_steps" in q:
+            self.test_steps.append(
+                {
+                    "step_id": self._next_id("step"),
+                    "test_case_id": params[0],
+                    "step_number": params[1],
+                    "action_type": params[2],
+                    "payload_template": params[3],
+                    "expected_status_code": params[4],
+                    "expected_output": params[5],
+                    "timeout_seconds": params[6],
                 }
             )
             return _FakeResult([])
@@ -383,6 +400,31 @@ class _InMemoryPersistenceConn:
                     for row in linked
                 ]
             )
+
+        if "SELECT pc.test_case_key, ts.action_type, ts.payload_template" in q:
+            pid = params[0]
+            linked = sorted(
+                (row for row in self.plan_cases if row["plan_id"] == pid),
+                key=lambda row: row["execution_order"],
+            )
+            rows = []
+            for case_row in linked:
+                case_steps = sorted(
+                    (s for s in self.test_steps if s["test_case_id"] == case_row["test_case_id"]),
+                    key=lambda s: s["step_number"],
+                )
+                for s in case_steps:
+                    rows.append(
+                        (
+                            case_row["test_case_key"],
+                            s["action_type"],
+                            s["payload_template"],
+                            s["expected_status_code"],
+                            s["expected_output"],
+                            s["timeout_seconds"],
+                        )
+                    )
+            return _FakeResult(rows)
 
         if "SELECT scenario_key FROM ocmer.test_plans ORDER BY created_at" in q:
             ordered = sorted(
@@ -700,6 +742,44 @@ def test_persistence_scenario_save_load_and_list_cases(example_data):
             run_count=0,
         ),
     ]
+
+    # Scenarios whose test cases carry CLI_COMMAND steps and pass checks round-trip and update in place (2.6.1).
+    stepped_data = copy.deepcopy(example_data)
+    stepped_data["scenario_id"] = "scn-stepped-persist"
+    stepped_data["scenario_name"] = "Stepped Persistence Scenario"
+    stepped_data["test_cases"][0]["steps"] = [
+        {
+            "action_type": "CLI_COMMAND",
+            "command": "sshd -T | grep -i '^passwordauthentication'",
+            "expected_exit_code": 0,
+            "expected_output": "passwordauthentication no",
+            "timeout_seconds": 10,
+        },
+        {
+            "action_type": "CLI_COMMAND",
+            "command": "test -f /etc/ocmer/config/target.conf",
+            "expected_exit_code": 0,
+        },
+    ]
+    stepped = Scenario.model_validate(stepped_data)
+    save_scenario(db, stepped)  # type: ignore[arg-type]
+    loaded_stepped = load_scenario(db, stepped.scenario_id)  # type: ignore[arg-type]
+    assert loaded_stepped == stepped
+    assert loaded_stepped.model_dump(exclude_none=True) == stepped_data
+
+    # Updating the stepped scenario replaces old steps without leaving orphan rows behind.
+    stepped_updated = copy.deepcopy(stepped_data)
+    stepped_updated["test_cases"][0]["steps"] = [
+        {
+            "action_type": "CLI_COMMAND",
+            "command": "grep -i '^profile=' /etc/ocmer/config/target.conf",
+            "expected_exit_code": 0,
+            "expected_output": "profile=baseline",
+        }
+    ]
+    save_scenario(db, stepped_updated, update_existing=True)  # type: ignore[arg-type]
+    assert len(db.test_steps) == 1
+    assert load_scenario(db, stepped.scenario_id).model_dump(exclude_none=True) == stepped_updated  # type: ignore[arg-type]
 
 
 def test_persistence_scenario_in_place_update_and_duplicate_rejection_cases(example_data):

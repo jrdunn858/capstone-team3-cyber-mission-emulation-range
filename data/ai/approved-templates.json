@@ -20,7 +20,7 @@
     "allow_unlisted_templates": false,
     "selection_rule": "Select one listed template matching the goal. Reject unsupported goals.",
     "generation_rule": "Copy the selected scenario and change only editable fields. Apply the shared schema to all generated scenarios.",
-    "execution_note": "Test actions are declarative descriptions, not executable commands. This catalog does not implement execution or provisioning."
+    "execution_note": "Each template's test cases carry fixed CLI_COMMAND steps and pass checks. This catalog does not implement execution or provisioning."
   },
   "templates": [
     {
@@ -45,7 +45,15 @@
           {
             "test_case_id": "tc-01",
             "action": "Read ID and VERSION_ID from /etc/os-release inside the target container.",
-            "expected_outcome": "ID is ubuntu and VERSION_ID is 24.04."
+            "expected_outcome": "ID is ubuntu and VERSION_ID is 24.04.",
+            "steps": [
+              {
+                "action_type": "CLI_COMMAND",
+                "command": "cat /etc/os-release",
+                "expected_exit_code": 0,
+                "expected_output": "Ubuntu 24.04"
+              }
+            ]
           }
         ]
       }
@@ -72,7 +80,14 @@
           {
             "test_case_id": "tc-01",
             "action": "Check whether /target-data exists as a directory inside the target container.",
-            "expected_outcome": "/target-data exists and is a directory."
+            "expected_outcome": "/target-data exists and is a directory.",
+            "steps": [
+              {
+                "action_type": "CLI_COMMAND",
+                "command": "test -d /target-data",
+                "expected_exit_code": 0
+              }
+            ]
           }
         ]
       }

@@ -1,6 +1,7 @@
 """Controlled prompts and candidate parsing for AI scenario generation."""
 
 import json
+from copy import deepcopy
 from typing import Any
 
 from ocmer.config import settings
@@ -99,3 +100,35 @@ def parse_scenario_output(
         )
 
     return data["template_id"], data["candidate"]
+
+
+def with_template_fixed_fields(
+    candidate: dict[str, Any], template_id: str, catalog: dict[str, Any]
+) -> tuple[dict[str, Any], list[str]]:
+    """The candidate with its template's fixed fields, and the ones the model got wrong (2.6.1).
+
+    The catalog's fixed fields (generation_policy.fixed_fields: the format version, target
+    template, vulnerability, settings, and test cases with their steps) aren't the model's to
+    write. It picks a template and writes the editable fields. So whatever it wrote for a fixed
+    field, left out or changed, the template's own value is used, and a draft can never carry a
+    command the catalog doesn't have. Editable and unknown fields are kept as the model wrote
+    them, for the checks that follow. The template_id must be in the catalog, as
+    parse_scenario_output makes sure.
+    """
+    template = next(
+        item["scenario"]
+        for item in catalog["templates"]
+        if item["template_id"] == template_id
+    )
+    fixed = catalog["generation_policy"]["fixed_fields"]
+    wrong = [field for field in fixed if candidate.get(field) != template[field]]
+    # In the template's order, then any fields the template doesn't have.
+    filled = {
+        key: deepcopy(value) if key in fixed else candidate[key]
+        for key, value in template.items()
+        if key in fixed or key in candidate
+    }
+    filled.update(
+        (key, value) for key, value in candidate.items() if key not in filled
+    )
+    return filled, wrong

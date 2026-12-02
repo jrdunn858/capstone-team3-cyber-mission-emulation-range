@@ -3,13 +3,29 @@
 import copy
 import json
 from pathlib import Path
+from typing import get_args
 
 import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
 
 from ocmer.api.routes import ollama, scenarios
-from ocmer.api.schemas.scenarios import Scenario
+from ocmer.api.schemas import scenarios as scenario_schemas
+from ocmer.api.schemas.scenarios import (
+    EXIT_CODE_MAX,
+    EXIT_CODE_MIN,
+    STEP_ACTION_TYPE_MAX,
+    STEP_COMMAND_MAX,
+    STEP_EXPECTED_OUTPUT_MAX,
+    STEP_TIMEOUT_DEFAULT,
+    STEP_TIMEOUT_MAX,
+    STEP_TIMEOUT_MIN,
+    Profile,
+    Replicas,
+    Scenario,
+    TestStep as Step,  # not "TestStep" here, or pytest takes it for a class of tests
+)
+from ocmer.services.range_lifecycle import PROFILE_CONFIG_DIRS
 from ocmer.db.scenarios import UnknownTargetTemplate as DbUnknownTargetTemplate
 from ocmer.services.scenario_validation import (
     ScenarioValidationError,
@@ -133,7 +149,35 @@ def test_json_schema_file_lists_the_same_required_fields():
     assert set(schema["required"]) == {
         name for name, field in Scenario.model_fields.items() if field.is_required()
     }
-    assert set(schema["$defs"]["test_case"]["required"]) == {"test_case_id", "action", "expected_outcome"}
+    assert set(schema["$defs"]["test_case"]["required"]) == {
+        name for name, field in scenario_schemas.TestCase.model_fields.items() if field.is_required()
+    }
+    assert set(schema["$defs"]["test_step"]["required"]) == {
+        name for name, field in scenario_schemas.TestStep.model_fields.items() if field.is_required()
+    }
+    step_props = schema["$defs"]["test_step"]["properties"]
+    assert set(step_props) == set(Step.model_fields)
+    assert step_props["action_type"]["enum"] == ["CLI_COMMAND"]
+    assert step_props["action_type"]["maxLength"] == STEP_ACTION_TYPE_MAX
+    assert step_props["command"]["maxLength"] == STEP_COMMAND_MAX
+    assert step_props["expected_output"]["maxLength"] == STEP_EXPECTED_OUTPUT_MAX
+    assert step_props["expected_exit_code"]["minimum"] == EXIT_CODE_MIN
+    assert step_props["expected_exit_code"]["maximum"] == EXIT_CODE_MAX
+    # The New scenario form starts each step's exit code at 0, the usual one for success.
+    assert step_props["expected_exit_code"]["default"] == 0
+    assert step_props["timeout_seconds"]["minimum"] == STEP_TIMEOUT_MIN
+    assert step_props["timeout_seconds"]["maximum"] == STEP_TIMEOUT_MAX
+
+
+def test_profiles_and_replicas_match_the_lifecycle():
+    """The format, the model and the range lifecycle allow the same profiles, and the same replicas."""
+    settings = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))["properties"]["environment_config"]
+    assert settings["properties"]["profile"]["enum"] == list(get_args(Profile))
+    assert set(get_args(Profile)) == set(PROFILE_CONFIG_DIRS)
+    assert settings["properties"]["replicas"]["enum"] == list(get_args(Replicas))
+    assert get_args(Replicas) == ("1", "2", "3", "4", "5")
+    # Settings are text, so other names stay allowed with text values.
+    assert settings["additionalProperties"] == {"type": "string"}
 
 
 def test_shared_validator_accepts_dict_json_and_path(example_data):
@@ -731,5 +775,234 @@ def test_cli_generate_scenario_loads_candidate_and_handles_unavailable_planner(
     db_captured = capsys.readouterr()
     assert db_captured.out == ""
     assert "error: could not reach PostgreSQL: connection refused" in db_captured.err
+
+
+def test_scenario_steps_and_pass_checks_validate_and_round_trip(example_data):
+    """AC1 & AC3: steps with an exit code, output text and a time limit validate and read back; no steps still works."""
+    data = copy.deepcopy(example_data)
+    data["test_cases"][0]["steps"] = [
+        {
+            "action_type": "CLI_COMMAND",
+            "command": "sshd -T | grep -i '^passwordauthentication'",
+            "expected_exit_code": 0,
+            "expected_output": "passwordauthentication no",
+            "timeout_seconds": 10,
+        },
+        {
+            "action_type": "CLI_COMMAND",
+            "command": "grep -i '^profile=' /etc/ocmer/config/target.conf",
+            "expected_exit_code": 0,
+            "expected_output": "profile=baseline",
+        },
+        {
+            "action_type": "CLI_COMMAND",
+            "command": "test -e /etc/shadow-",
+            "expected_exit_code": 1,
+        },
+    ]
+    # Leave test_cases[1] without steps to verify mixed step/no-step test cases (AC3).
+    data["test_cases"][1].pop("steps", None)
+
+    validated = validate_scenario(data)
+    assert validated.model_dump(exclude_none=True) == data
+    assert validated.model_dump() == data
+    assert len(validated.test_cases[0].steps) == 3
+    assert validated.test_cases[0].steps[0].expected_output == "passwordauthentication no"
+    assert validated.test_cases[0].steps[0].timeout_seconds == 10
+    assert validated.test_cases[0].steps[1].expected_exit_code == 0
+    assert validated.test_cases[0].steps[1].expected_output == "profile=baseline"
+    assert validated.test_cases[0].steps[2].expected_exit_code == 1
+    assert validated.test_cases[0].steps[2].expected_output is None
+    assert validated.test_cases[1].steps is None
+
+
+def test_step_passes_on_its_exit_code_and_then_its_output():
+    """A step passes when its command exits with the expected code and, if it says, prints the expected text."""
+    exit_code_only = Step(action_type="CLI_COMMAND", command="test -d /target-data", expected_exit_code=0)
+    assert exit_code_only.passes(0, "")
+    assert not exit_code_only.passes(1, "")
+
+    with_output = Step(
+        action_type="CLI_COMMAND",
+        command="cat /etc/ocmer/config/target.conf",
+        expected_exit_code=0,
+        expected_output="profile=lab",
+    )
+    # Anywhere in the output, even on a line with a Windows line ending.
+    assert with_output.passes(0, "# lab\r\nprofile=lab\r\nhostname=ocmer-lab-target\r\n")
+    assert not with_output.passes(0, "profile=baseline\n")
+    # Case matters, and the text isn't a pattern.
+    assert not with_output.passes(0, "PROFILE=LAB\n")
+    assert not Step(
+        action_type="CLI_COMMAND", command="echo x", expected_exit_code=0, expected_output="profile=.*"
+    ).passes(0, "profile=lab")
+    # Right text, wrong exit code: a command that failed doesn't pass because of what it printed.
+    assert not with_output.passes(2, "profile=lab\n")
+
+    # A step can expect a command to fail, such as a file that mustn't exist.
+    expects_failure = Step(action_type="CLI_COMMAND", command="test -e /root/.ssh/id_rsa", expected_exit_code=1)
+    assert expects_failure.passes(1, "")
+    assert not expects_failure.passes(0, "")
+
+
+def test_step_time_limit_is_30_seconds_unless_the_step_says():
+    step = Step(action_type="CLI_COMMAND", command="true", expected_exit_code=0)
+    assert step.timeout_seconds is None
+    assert step.time_limit_seconds == STEP_TIMEOUT_DEFAULT == 30
+    assert Step(action_type="CLI_COMMAND", command="true", expected_exit_code=0, timeout_seconds=120).time_limit_seconds == 120
+
+
+def test_empty_steps_are_the_same_as_no_steps(example_data):
+    data = copy.deepcopy(example_data)
+    data["test_cases"][0]["steps"] = []
+
+    validated = validate_scenario(data)
+    assert validated.test_cases[0].steps is None
+    assert "steps" not in validated.model_dump()["test_cases"][0]
+
+
+@pytest.mark.parametrize(
+    ("settings", "expected_path"),
+    [
+        ({"profile": "labs"}, "environment_config.profile"),
+        ({"profile": "Lab"}, "environment_config.profile"),
+        ({"profile": ""}, "environment_config.profile"),
+        ({"replicas": "two"}, "environment_config.replicas"),
+        ({"replicas": "0"}, "environment_config.replicas"),
+        ({"replicas": "6"}, "environment_config.replicas"),
+        ({"replicas": 2}, "environment_config.replicas"),
+        ({"profile": "lab", "audit_logging": 5}, "environment_config.audit_logging"),
+    ],
+)
+def test_profile_and_replicas_are_checked_when_the_scenario_is_saved(example_data, settings, expected_path):
+    """An unknown profile, or replicas that aren't a whole number from 1 to 5, fail at their own setting."""
+    data = copy.deepcopy(example_data)
+    data["environment_config"] = settings
+
+    with pytest.raises(ScenarioValidationError) as exc_info:
+        validate_scenario(data)
+
+    assert [issue.path for issue in exc_info.value.errors] == [expected_path]
+
+
+def test_other_settings_stay_free_text(example_data):
+    """Only profile and replicas have allowed values. Other names, even misspelled ones, are saved as text."""
+    data = copy.deepcopy(example_data)
+    data["environment_config"] = {"profile": "lab", "replicas": "5", "replica": "9", "profle": "x", "fail2ban": "on"}
+
+    assert validate_scenario(data).environment_config == data["environment_config"]
+
+
+@pytest.mark.parametrize(
+    ("step_override", "expected_path"),
+    [
+        (
+            {"command": "test -d /target-data", "expected_exit_code": 0},
+            "test_cases[0].steps[0].action_type",
+        ),
+        (
+            {"action_type": "UNKNOWN_STEP", "command": "test -d /target-data", "expected_exit_code": 0},
+            "test_cases[0].steps[0].action_type",
+        ),
+        (
+            {"action_type": "CLI_COMMAND", "expected_exit_code": 0},
+            "test_cases[0].steps[0].command",
+        ),
+        (
+            {"action_type": "CLI_COMMAND", "command": "", "expected_exit_code": 0},
+            "test_cases[0].steps[0].command",
+        ),
+        (
+            {"action_type": "CLI_COMMAND", "command": "   ", "expected_exit_code": 0},
+            "test_cases[0].steps[0].command",
+        ),
+        (
+            {"action_type": "CLI_COMMAND", "command": "x" * (STEP_COMMAND_MAX + 1), "expected_exit_code": 0},
+            "test_cases[0].steps[0].command",
+        ),
+        (
+            {"action_type": "CLI_COMMAND", "command": "true", "expected_exit_code": -1},
+            "test_cases[0].steps[0].expected_exit_code",
+        ),
+        (
+            {"action_type": "CLI_COMMAND", "command": "true", "expected_exit_code": 256},
+            "test_cases[0].steps[0].expected_exit_code",
+        ),
+        (
+            {"action_type": "CLI_COMMAND", "command": "true", "expected_exit_code": "0"},
+            "test_cases[0].steps[0].expected_exit_code",
+        ),
+        (
+            {"action_type": "CLI_COMMAND", "command": "true", "expected_exit_code": True},
+            "test_cases[0].steps[0].expected_exit_code",
+        ),
+        (
+            {"action_type": "CLI_COMMAND", "command": "echo hi", "expected_exit_code": 0, "expected_output": ""},
+            "test_cases[0].steps[0].expected_output",
+        ),
+        (
+            {"action_type": "CLI_COMMAND", "command": "echo hi", "expected_exit_code": 0, "expected_output": "   "},
+            "test_cases[0].steps[0].expected_output",
+        ),
+        (
+            {
+                "action_type": "CLI_COMMAND",
+                "command": "echo hi",
+                "expected_exit_code": 0,
+                "expected_output": "x" * (STEP_EXPECTED_OUTPUT_MAX + 1),
+            },
+            "test_cases[0].steps[0].expected_output",
+        ),
+        (
+            {
+                "action_type": "CLI_COMMAND",
+                "command": "echo hi",
+                "expected_exit_code": 0,
+                "expected_output": "hi",
+                "unknown_step_field": "extra",
+            },
+            "test_cases[0].steps[0].unknown_step_field",
+        ),
+        # Every step checks its exit code, so a step without one names that field.
+        (
+            {"action_type": "CLI_COMMAND", "command": "echo hi", "expected_output": "hi"},
+            "test_cases[0].steps[0].expected_exit_code",
+        ),
+        (
+            {"action_type": "CLI_COMMAND", "command": "echo hi", "expected_exit_code": None},
+            "test_cases[0].steps[0].expected_exit_code",
+        ),
+        (
+            {"action_type": "CLI_COMMAND", "command": "sleep 5", "expected_exit_code": 0, "timeout_seconds": 0},
+            "test_cases[0].steps[0].timeout_seconds",
+        ),
+        (
+            {"action_type": "CLI_COMMAND", "command": "sleep 5", "expected_exit_code": 0, "timeout_seconds": 601},
+            "test_cases[0].steps[0].timeout_seconds",
+        ),
+        (
+            {"action_type": "CLI_COMMAND", "command": "sleep 5", "expected_exit_code": 0, "timeout_seconds": "30"},
+            "test_cases[0].steps[0].timeout_seconds",
+        ),
+        (
+            {"action_type": "CLI_COMMAND", "command": "sleep 5", "expected_exit_code": 0, "timeout_seconds": 1.5},
+            "test_cases[0].steps[0].timeout_seconds",
+        ),
+    ],
+)
+def test_invalid_step_names_its_field(example_data, step_override, expected_path):
+    """AC2: when a step is invalid, the validation error names its field, and only that field."""
+    data = copy.deepcopy(example_data)
+    data["test_cases"][0]["steps"] = [step_override]
+
+    with pytest.raises(ValidationError):
+        Scenario.model_validate(data)
+    with pytest.raises(ScenarioValidationError) as exc_info:
+        validate_scenario(data)
+
+    paths = [issue.path for issue in exc_info.value.errors]
+    assert paths == [expected_path]
+    assert expected_path in str(exc_info.value)
+
 
 

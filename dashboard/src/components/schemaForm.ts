@@ -1,10 +1,7 @@
 // What a SchemaField (task 5.5.2) needs from the form it's in. ScenarioFormView provides it, from the
-// scenario form store, so the fields don't depend on the store and the steps placeholder's rule stays
-// with the page.
+// scenario form store, so the fields don't depend on the store.
 
-import type { Component, InjectionKey } from 'vue'
-
-import type { SchemaNode } from '@/api/types'
+import type { InjectionKey } from 'vue'
 
 export interface SchemaForm {
   /** The problems to show under a field, by its path (see utils/scenarioFormat.ts). */
@@ -15,8 +12,6 @@ export interface SchemaForm {
   edited(field: string): void
   /** An item or a setting has been added or removed. */
   reshaped(): void
-  /** What to show after a group's fields, such as each test case's steps placeholder, or null. */
-  after(path: string, part: SchemaNode): Component | null
 }
 
 export const SCHEMA_FORM: InjectionKey<SchemaForm> = Symbol('schema form')

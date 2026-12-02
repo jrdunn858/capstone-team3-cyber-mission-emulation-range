@@ -20,9 +20,8 @@
 // waiting for approval, never through the form's Save, and its review page opens. What's typed in the
 // form stays in the store, so Back finds it as it was.
 //
-// Each test case has a greyed-out Steps and pass check area (StepsPlaceholder) until 2.6.1
-// (SCRUM-251) adds steps to the format. It shows only while the format's test case has just today's
-// three fields, so once 2.6.1 adds some, the form draws them like any other field instead.
+// Each test case's steps (2.6.1), and the profile and replicas dropdowns, are drawn from the format
+// like any other field.
 import { computed, nextTick, provide, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
@@ -31,13 +30,11 @@ import Message from 'primevue/message'
 import ProgressSpinner from 'primevue/progressspinner'
 import Select from 'primevue/select'
 
-import type { ExampleScenario, SchemaNode } from '@/api/types'
+import type { ExampleScenario } from '@/api/types'
 import ErrorMessage from '@/components/ErrorMessage.vue'
 import SchemaField from '@/components/SchemaField.vue'
-import StepsPlaceholder from '@/components/StepsPlaceholder.vue'
 import { SCHEMA_FORM, fieldId } from '@/components/schemaForm'
 import { useScenarioFormStore } from '@/stores/scenarioForm'
-import { wordingPath } from '@/utils/scenarioFieldText'
 
 const store = useScenarioFormStore()
 // storeToRefs keeps the state reactive when it is pulled out of the store.
@@ -162,21 +159,11 @@ function focusId() {
   document.getElementById(fieldId('scenario_id'))?.focus()
 }
 
-/** A test case's fields before 2.6.1. While the format's test case has only these, it shows the steps placeholder. */
-const TEST_CASE_FIELDS_TODAY = ['test_case_id', 'action', 'expected_outcome']
-
-/** Whether a test case's part of the format has just today's fields. */
-function hasTodaysFieldsOnly(part: SchemaNode): boolean {
-  const names = Object.keys(part.properties ?? {})
-  return names.length === TEST_CASE_FIELDS_TODAY.length && TEST_CASE_FIELDS_TODAY.every((name) => names.includes(name))
-}
-
 provide(SCHEMA_FORM, {
   messagesFor: (field) => store.messagesFor(field),
   visit: (field) => store.visit(field),
   edited: (field) => store.edited(field),
   reshaped: () => store.reshaped(),
-  after: (path, part) => (wordingPath(path) === 'test_cases[]' && hasTodaysFieldsOnly(part) ? StepsPlaceholder : null),
 })
 
 // Load the format when the page opens. What was typed before is kept if the format hasn't changed.

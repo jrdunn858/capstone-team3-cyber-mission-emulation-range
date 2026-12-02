@@ -5,6 +5,7 @@ these tests never touch Docker or start a thread. The last two use the real one,
 their own and a fake Docker. Needs a running PostgreSQL (see README). Skipped if it can't connect.
 """
 
+import json
 import logging
 import re
 
@@ -23,6 +24,7 @@ from ocmer.db.approvals import PlanNotFound, decide_plan
 from ocmer.db.run_queries import get_run_detail
 from ocmer.db.scenarios import save_scenario
 from ocmer.db.setup import prepare_database
+from ocmer.services import range_lifecycle
 from ocmer.services.run_pipeline import start_pipeline
 from ocmer.services.scenario_validation import ScenarioValidationError
 
@@ -141,11 +143,34 @@ def test_a_scenario_that_isnt_approved_is_a_409_and_nothing_is_created(
     assert started == []
 
 
-@pytest.mark.parametrize("replicas", ["two", "0"])
-def test_settings_that_cant_be_used_are_a_409_and_nothing_is_created(
-    api_client, conn, started, example_data, replicas
+@pytest.mark.parametrize("settings_saved", [{"replicas": "two"}, {"replicas": "0"}, {"profile": "no-such-profile"}])
+def test_settings_saved_before_they_were_checked_are_a_500_and_nothing_is_created(
+    api_client, conn, started, example_data, settings_saved
 ):
-    save(conn, example_data, environment_config={**example_data["environment_config"], "replicas": replicas})
+    """Since 2.6.1 saving refuses these settings. One saved before then no longer passes the check."""
+    save(conn, example_data)
+    conn.execute(
+        "UPDATE ocmer.environment_configurations SET settings = settings || %s::jsonb WHERE config_name = %s",
+        (json.dumps(settings_saved), f"{SCENARIO_ID} config"),
+    )
+
+    response = run(api_client)
+
+    assert response.status_code == 500
+    assert response.json() == {"detail": f"Saved scenario {SCENARIO_ID} no longer passes the scenario check"}
+    assert run_count(conn) == 0
+    assert started == []
+
+
+def test_settings_the_run_cant_use_are_a_409_and_nothing_is_created(
+    api_client, conn, started, example_data, monkeypatch
+):
+    """Should a scenario's settings get past the format and still not suit a run, it's a 409."""
+    save(conn, example_data)
+    unchecked = Scenario.model_construct(
+        **{**Scenario.model_validate(example_data).__dict__, "environment_config": {"replicas": "two"}}
+    )
+    monkeypatch.setattr(runs_module, "load_scenario", lambda conn, scenario_key: unchecked)
 
     response = run(api_client)
 
@@ -216,7 +241,7 @@ def test_the_app_starts_the_real_pipeline():
 # ---- With the real background step, on saved data.
 
 
-@pytest.mark.parametrize(("profile", "ends_as"), [("baseline", "failed"), ("no-such-profile", "error")])
+@pytest.mark.parametrize(("profile", "ends_as"), [("baseline", "failed"), ("lab", "error")])
 def test_the_run_is_saved_before_the_pipeline_starts_and_is_carried_out(
     empty_database_url, example_data, docker, lifecycle, monkeypatch, profile, ends_as
 ):
@@ -225,6 +250,10 @@ def test_the_run_is_saved_before_the_pipeline_starts_and_is_carried_out(
     The conn fixture keeps a whole test in one transaction, which hides when things are saved, so
     this runs the endpoint on a database of its own, the way it really runs.
     """
+    if ends_as == "error":
+        # An environment that can't start. The scenario format only allows the lifecycle's profiles
+        # (2.6.1), so the lifecycle loses one here.
+        monkeypatch.delitem(range_lifecycle.PROFILE_CONFIG_DIRS, profile)
     prepare_database(empty_database_url)
     monkeypatch.setattr(settings, "database_url", empty_database_url)
     with psycopg.connect(empty_database_url) as setup:

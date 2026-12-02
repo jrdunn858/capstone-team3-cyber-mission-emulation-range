@@ -81,6 +81,14 @@ EXAMPLE_SCENARIOS = [
                     "test_case_id": "tc-01",
                     "action": "Read ID and VERSION_ID from /etc/os-release inside the target container.",
                     "expected_outcome": "ID is ubuntu and VERSION_ID is 24.04.",
+                    "steps": [
+                        {
+                            "action_type": "CLI_COMMAND",
+                            "command": "cat /etc/os-release",
+                            "expected_exit_code": 0,
+                            "expected_output": "Ubuntu 24.04",
+                        }
+                    ],
                 }
             ],
         },
@@ -123,6 +131,40 @@ SCENARIO = {
             "action": "Read the SSH password-authentication setting from the target configuration.",
             "expected_outcome": "The setting is enabled.",
         }
+    ],
+}
+
+# A scenario whose test cases have steps (2.6.1): the commands that check each one, how to tell they
+# passed, and the profile and replicas a run starts with. The second step passes when the file is
+# missing, since test -e exits with 1 then.
+SCENARIO_WITH_STEPS = {
+    "scenario_format_version": "1.0",
+    "scenario_id": "scn-lab-profile-check",
+    "scenario_name": "Lab profile check",
+    "target_template": "linux-basic",
+    "vulnerability": {"name": "Target configuration audit", "version": "1.0"},
+    "environment_config": {"profile": "lab", "replicas": "1"},
+    "test_cases": [
+        {
+            "test_case_id": "tc-profile",
+            "action": "Read the profile from the target's configuration file.",
+            "expected_outcome": "The target has the lab configuration.",
+            "steps": [
+                {
+                    "action_type": "CLI_COMMAND",
+                    "command": "cat /etc/ocmer/config/target.conf",
+                    "expected_exit_code": 0,
+                    "expected_output": "profile=lab",
+                    "timeout_seconds": 10,
+                }
+            ],
+        },
+        {
+            "test_case_id": "tc-no-ssh-key",
+            "action": "Check that root has no SSH private key.",
+            "expected_outcome": "/root/.ssh/id_rsa doesn't exist.",
+            "steps": [{"action_type": "CLI_COMMAND", "command": "test -e /root/.ssh/id_rsa", "expected_exit_code": 1}],
+        },
     ],
 }
 
