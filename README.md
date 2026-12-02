@@ -238,41 +238,49 @@ Remove-Item data/lifecycle.log
 With Docker Desktop running, from the repository root:
 
 ```powershell
-./run-backend.ps1                           # build and start; API docs at http://127.0.0.1:8000/docs
-docker stop ocmer-backend ocmer-postgres    # stop it
+./run-backend.ps1                           # build and start: the dashboard at http://localhost:8080, API docs at http://127.0.0.1:8000/docs
+docker compose -f compose.app.yaml down     # stop it
 ```
 
-The script builds the images it needs, starts PostgreSQL in a container, and starts the backend
-in Docker with access to this computer's Docker, so the range lifecycle (1.2) can create and
-manage target environments ("Docker outside of Docker": they appear in `docker ps` here). The
-backend creates its database and runs the migrations when it starts.
+The script starts what `compose.app.yaml` describes: PostgreSQL, the backend and the dashboard, each
+in its own container (5.6.5). The backend runs with access to this computer's Docker, so the range
+lifecycle (1.2) can create and manage target environments ("Docker outside of Docker": they appear
+in `docker ps` here). It creates its database and runs the migrations when it starts. The dashboard
+container serves the dashboard's production build with nginx, which forwards `/api` to the backend.
+The script also builds the target image if it's missing, and waits until everything answers.
 
 Options:
-- `-ApiOnly`: no Docker access.
-- `-Port 8001`: a different port.
-- `-Foreground`: logs in this terminal.
-- `-NoBuild`: skip rebuilding the backend image.
-- `-NoDatabase`: no PostgreSQL. The API skips its database setup.
-- `-DatabaseUrl <url>`: use your own PostgreSQL instead, for example
-  `postgresql://postgres@host.docker.internal:5432/ocmer` for one installed on this computer.
+- `-Port 8001`: a different port for the API.
+- `-DashboardPort 8081`: a different port for the dashboard.
+- `-Foreground`: logs in this terminal; Ctrl+C stops it.
+- `-NoBuild`: skip rebuilding the images.
 
-The API is published on `127.0.0.1` only. With Docker access, the backend can control every
-container on this computer, and the API has no sign-in yet.
+The API and the dashboard are published on `127.0.0.1` only. With Docker access, the backend can
+control every container on this computer, and the API has no sign-in yet.
+
+To work on the dashboard with its dev server, run `npm run dev:api` in `dashboard/` (see
+[Dashboard](#dashboard)). It uses this backend, on port 8000.
+
+The first time the script runs after an older version of it, it removes the `ocmer-backend` and
+`ocmer-postgres` containers that version started, since Docker Compose can't take them over. The
+database is kept.
 
 #### The database
 
-PostgreSQL runs in the `ocmer-postgres` container. Its data is kept between runs in the
-`ocmer-pgdata` volume. It isn't published on this computer: only the backend reaches it, on the
-private `ocmer-app` network, so it needs no password. To start over with an empty database:
+PostgreSQL runs in the `ocmer-postgres` container. Its data is kept in the `ocmer-pgdata` volume,
+also when the stack is stopped. It isn't published on this computer: only the backend reaches it,
+on the stack's private network, so it needs no password. To start over with an empty database:
 
 ```powershell
-docker rm -f ocmer-postgres
+docker compose -f compose.app.yaml down
 docker volume rm ocmer-pgdata
 ```
 
+`docker compose -f compose.app.yaml down -v` deletes the database too.
+
 #### Sample runs
 
-To fill the runs list with one run in each status, so `npm run dev:api` has something to show:
+To fill the runs list with one run in each status, so the dashboard has something to show:
 
 ```powershell
 docker exec ocmer-backend docker-entrypoint.sh python /repo/backend/scripts/seed_demo_runs.py
@@ -299,8 +307,8 @@ docker exec ocmer-backend docker-entrypoint.sh python /repo/backend/scripts/star
 #### A real run
 
 To run a saved, approved scenario from start to finish, select **Run** on its page in the dashboard
-(`npm run dev:api`, then Scenarios), which opens the new run. Or from the command line, for example
-with one of the sample scenarios:
+(<http://localhost:8080>, then Scenarios), which opens the new run. Or from the command line, for
+example with one of the sample scenarios:
 
 ```powershell
 docker exec ocmer-backend docker-entrypoint.sh python /repo/backend/scripts/run_scenario.py scn-demo-a --pipeline
@@ -316,40 +324,29 @@ stops once the environment is created, and leaves it there.
 
 #### Without the script
 
-The same thing by hand, from the repository root (run `./build.ps1` once first for the target
-image):
+The same thing with Docker Compose, from the repository root (run `./build.ps1` once first for the
+target image):
 
 ```powershell
-docker network create ocmer-app
-docker run -d --name ocmer-postgres --network ocmer-app `
-  -v ocmer-pgdata:/var/lib/postgresql/data -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17
-docker build -t ocmer-backend backend
-docker run --rm --name ocmer-backend --network ocmer-app -p 127.0.0.1:8000:8000 `
-  -v /var/run/docker.sock:/var/run/docker.sock `
-  -v "${PWD}:/repo:ro" -v "${PWD}/data:/repo/data" `
-  -e OCMER_COMPOSE_FILE=/repo/compose.yaml -e OCMER_DATA_DIR=/repo/data `
-  -e OCMER_DATABASE_URL=postgresql://postgres@ocmer-postgres:5432/ocmer `
-  -e OCMER_OLLAMA_BASE_URL=http://host.docker.internal:11434 `
-  ocmer-backend
+docker compose -f compose.app.yaml up -d --build --wait
 ```
 
-The first time, wait a few seconds after starting PostgreSQL. It sets up its files before it
-accepts connections.
-
-What each part does:
-- The socket gives the container this computer's Docker.
+What `compose.app.yaml` gives the backend:
+- The Docker socket gives the container this computer's Docker.
 - The `/repo` mounts let the lifecycle find `compose.yaml` and share its registry and log with
   `backend/scripts`.
-- The database URL points at the `ocmer-postgres` container.
+- The database URL points at the `postgres` service, which the backend waits for.
 - The Ollama URL points at Ollama on this computer.
 
-For the API only, leave out the three `-v` options and the `OCMER_COMPOSE_FILE` and
-`OCMER_DATA_DIR` settings.
+For the API only, without Docker access, start the backend without the socket and the two `/repo`
+mounts: for example, with a second Compose file whose `backend` service has `volumes: !reset []`.
 
 #### Troubleshooting
 
 - **"can't be used by a non-root user" in the log:** the Docker socket's group isn't allowed to
   write to it. Use a Docker socket proxy rather than running the backend as root.
+- **"port is already allocated":** something else uses port 8000 or 8080 on this computer. Stop it,
+  or start with `-Port` or `-DashboardPort`.
 - **Running a command as the backend's user** (plain `docker exec` runs as root and would hide
   permission problems):
 
@@ -445,6 +442,12 @@ The check fails if any of them does.
 `dashboard/src/mocks/fixtures/`, so no backend is needed, and a "Mock data" tag shows in the
 menu bar. `npm run dev:api` sends API requests to the backend instead, so start the backend
 first. Production builds always use the real API and leave out the mock data.
+
+`./run-backend.ps1` also serves a production build, in its own container at <http://localhost:8080>
+([Run the backend](#run-the-backend-preferred)). It's built by `dashboard/Dockerfile` and served by
+nginx (`dashboard/nginx.conf`), which forwards `/api`, `/docs` and `/openapi.json` to the backend,
+so the dashboard needs no `VITE_API_BASE_URL`. nginx lets an API request take up to three minutes,
+since an AI draft can take two.
 
 PrimeVue stays on version 4, which is MIT-licensed. Version 5 moved to a commercial license.
 

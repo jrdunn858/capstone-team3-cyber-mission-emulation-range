@@ -1,0 +1,89 @@
+# The whole OCMER app in Docker: PostgreSQL, the backend API and the operator dashboard (5.6.5).
+#
+#   ./run-backend.ps1                                     builds what's needed and starts it all
+#   docker compose -f compose.app.yaml up -d --build      the same by hand (run ./build.ps1 once first)
+#   docker compose -f compose.app.yaml down               stops it; the database stays in ocmer-pgdata
+#
+# The dashboard is at http://localhost:8080, and the API at http://127.0.0.1:8000 (docs at /docs).
+# Both are published on this computer only. The backend uses this computer's Docker to create each
+# run's environment from compose.yaml. That's a different file: it describes one run's targets, and
+# the backend starts a copy of it for each run.
+#
+# The container and volume names are the ones run-backend.ps1 has always used, so commands such as
+# "docker exec ocmer-backend ..." and the existing database carry on working. It also means one copy
+# of this stack per computer.
+#
+# The project isn't named ocmer-<something>: the backend takes every Compose project named that way
+# for a run's environment (a range), and the System page would list this stack as one.
+name: ocmer
+
+services:
+  postgres:
+    image: postgres:17
+    container_name: ocmer-postgres
+    environment:
+      # No password: only containers in this stack can reach the database.
+      POSTGRES_HOST_AUTH_METHOD: trust
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      # Over TCP, so the temporary server the image runs while it sets up its files doesn't count.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-q"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  backend:
+    build: ./backend
+    image: ocmer-backend
+    container_name: ocmer-backend
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      # For the dashboard's dev server (npm run dev:api) and the API docs.
+      - "127.0.0.1:${OCMER_API_PORT:-8000}:8000"
+    environment:
+      OCMER_DATABASE_URL: postgresql://postgres@postgres:5432/ocmer
+      # The range lifecycle (1.2) reads compose.yaml, config/ and docker/linux from the repository.
+      OCMER_COMPOSE_FILE: /repo/compose.yaml
+      OCMER_DATA_DIR: /repo/data
+      OCMER_OLLAMA_BASE_URL: http://host.docker.internal:11434
+    extra_hosts:
+      # Ollama on this computer. host-gateway makes host.docker.internal work on Linux too.
+      - "host.docker.internal:host-gateway"
+    volumes:
+      # This computer's Docker. The container gives its non-root user the socket's group itself.
+      - /var/run/docker.sock:/var/run/docker.sock
+      # The repository, read-only, and its data folder, where the range registry and lifecycle.log
+      # are shared with the scripts in backend/scripts.
+      - .:/repo:ro
+      - ./data:/repo/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/openapi.json', timeout=2)"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+
+  dashboard:
+    build:
+      # From the repository root, since the dashboard's type check reads the scenario format and
+      # the AI catalog from data/. dashboard/Dockerfile.dockerignore leaves out everything else.
+      context: .
+      dockerfile: dashboard/Dockerfile
+    image: ocmer-dashboard
+    container_name: ocmer-dashboard
+    depends_on:
+      - backend
+    ports:
+      - "127.0.0.1:${OCMER_DASHBOARD_PORT:-8080}:80"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+
+volumes:
+  pgdata:
+    # The database run-backend.ps1 has always kept, so it carries over.
+    name: ocmer-pgdata
