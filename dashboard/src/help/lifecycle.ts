@@ -138,10 +138,11 @@ export const STEPS: LifecycleStep[] = [
     details: {
       dashboard:
         "Run on an approved scenario's page starts a run on new, isolated targets built from the scenario's " +
-        "target template, and opens the run's page. A scenario with a tool image also gets its tool container, " +
-        'on the same private network, which has no internet. The first run with a new tool image, or on a ' +
-        "target template this computer hasn't built yet, waits while Docker downloads or builds it. Everything " +
-        "is removed when the run ends. A run that can't start ends as error, and its page says why.",
+        "target template, and opens the run's page. Run with… runs it with another profile or number of targets " +
+        'than its own. A scenario with a tool image also gets its tool container, on the same private network, ' +
+        'which has no internet. The first run with a new tool image, or on a target template this computer ' +
+        "hasn't built yet, waits while Docker downloads or builds it. Everything is removed when the run ends. " +
+        "A run that can't start ends as error, and its page says why.",
       remaining: [
         {
           title: "Targets with more to test, and the scenario's other settings applied",
@@ -211,21 +212,19 @@ export const STEPS: LifecycleStep[] = [
   },
 ]
 
-/** Shown over steps 3 to 5: running the test plan again and comparing the two runs. */
+/** Shown over steps 3 to 5: running the test plan again and comparing the runs. */
 export const REPEAT: LifecycleBar = {
   text: 'Run it again and compare',
   name: 'Run it again and compare',
   link: APPROVED_SCENARIOS,
   details: {
-    dashboard: "Select Run on the scenario's page again. Each run gets its own ID, page and new targets.",
+    dashboard:
+      "Select Run on the scenario's page again. Each run gets its own ID, page and new targets. To see which " +
+      "commands work or fail with different settings, select Run with… and add settings: the scenario runs " +
+      'once with each, one after another, and their comparison opens. It puts the runs side by side, by test ' +
+      "case and by each step's command, and highlights the results that differ. Compare with… on a run's page " +
+      'opens the same comparison with other runs of its scenario. Refresh it to see runs that are still going.',
     remaining: [
-      {
-        title: 'Compare two runs',
-        task: '5.8.1, 5.8.2',
-        epic: 5,
-        jira: ['SCRUM-54', 'SCRUM-55'],
-        forNow: "To compare two runs, open each one's page.",
-      },
       {
         // 1.6.4 to 1.6.9 are built: the Janitor cleans a range made by hand from the command line. No
         // ticket covers what calls it for runs yet (SCRUM-63's notes).

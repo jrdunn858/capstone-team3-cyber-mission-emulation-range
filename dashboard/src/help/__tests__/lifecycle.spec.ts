@@ -39,7 +39,8 @@ describe('the diagram', () => {
       'Start a run': 'partly-available',
       'Watch the run': 'partly-available',
       'Review the results': 'available',
-      'Run it again': 'partly-available',
+      // Comparing runs (5.8) is in the dashboard, so nothing limits it any more.
+      'Run it again': 'available',
       'Stop a run': 'available',
     })
   })

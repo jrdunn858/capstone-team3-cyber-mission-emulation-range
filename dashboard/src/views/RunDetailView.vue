@@ -2,17 +2,20 @@
 // Run detail page (task 5.3.4): the header for one run, with its status, scenario, target
 // template, start and end time, and duration, followed by why it ended as error if it did
 // (5.14.1), its kill record if an operator killed it (5.4.3), its measurements (5.3.6), test case
-// results (5.3.5) and event log (5.3.7). The kill switch (5.4.2) is in the title row.
+// results (5.3.5) and event log (5.3.7). The kill switch (5.4.2) is in the title row, with Compare
+// with…, which opens the run side by side with other runs of its scenario (5.8.2, 5.8.1).
 //
 // The run and its events come from the run detail store (5.3.3), which loads them from the API,
 // or from the mock fixtures in mock mode. While the run loads, if loading fails, or if no run has
 // this ID, the page shows a loading, error or "not found" state instead. The events load
 // separately, so the event log has its own loading and error states. Nothing updates by itself yet,
 // so the title row has a Refresh button.
-import { computed, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
+import Button from 'primevue/button'
 import ProgressSpinner from 'primevue/progressspinner'
 
+import CompareWithDialog from '@/components/CompareWithDialog.vue'
 import ErrorMessage from '@/components/ErrorMessage.vue'
 import EventLogPanel from '@/components/EventLogPanel.vue'
 import KillRecordPanel from '@/components/KillRecordPanel.vue'
@@ -34,6 +37,9 @@ const { run, loading, error, notFound, checkedAt, events, eventsLoading, eventsE
 
 // The run's environment settings as [name, value] pairs, in the order the API sends them.
 const settings = computed(() => Object.entries(run.value?.environment_config ?? {}))
+
+/** True while Compare with…'s dialog is open (5.8.2). */
+const comparing = ref(false)
 
 /**
  * Load the run and its events at the same time. fetchRun goes first because, when the run ID
@@ -81,9 +87,17 @@ watch(() => props.runId, load, { immediate: true })
       <StatusBadge :status="run.status" />
       <div class="actions">
         <RefreshControl :checked-at="checkedAt" :loading="loading || eventsLoading" @refresh="load(runId)" />
+        <!-- Other runs of this scenario side by side with this one (5.8.2, 5.8.1). -->
+        <Button
+          label="Compare with…"
+          icon="pi pi-arrow-right-arrow-left"
+          severity="secondary"
+          @click="comparing = true"
+        />
         <KillSwitchButton :run="run" />
       </div>
     </div>
+    <CompareWithDialog v-model:visible="comparing" :run="run" />
 
     <!-- A run that hasn't started or ended yet shows "—" for those times. Times are in the
          viewer's local time, with the exact UTC time on hover. -->

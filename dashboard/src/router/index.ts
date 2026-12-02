@@ -20,6 +20,14 @@ const router = createRouter({
       component: () => import('@/views/RunsListView.vue'),
       meta: { title: 'Runs' },
     },
+    // Runs of one scenario side by side, by test case and step (5.8.1): /runs/compare?runs=<id>,<id>.
+    // A fixed path wins over /runs/:runId whatever the order.
+    {
+      path: '/runs/compare',
+      name: 'run-compare',
+      component: () => import('@/views/RunCompareView.vue'),
+      meta: { title: 'Compare runs' },
+    },
     // Run detail (5.3.4)
     {
       path: '/runs/:runId',

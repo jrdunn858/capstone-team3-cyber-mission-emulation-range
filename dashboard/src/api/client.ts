@@ -29,6 +29,8 @@ import type {
   RangeSummary,
   RejectRequest,
   RunDetail,
+  RunSettings,
+  RunsToCompare,
   RunSummary,
   SavedDraft,
   SavedScenario,
@@ -245,13 +247,29 @@ export function getScenario(scenarioId: string): Promise<SavedScenarioDetail> {
  * new run, which is pending.
  *
  * Used by the scenario detail store's startRun action when the operator selects Run on a
- * scenario's page (task 5.5.4). The backend carries the run out in the background, so open the
- * run's page (getRun) to follow it. Rejects with ApiError status 404 when no saved scenario has
- * this ID, and 409 when the scenario is waiting for approval or rejected, or its settings can't be
- * used for a run.
+ * scenario's page (task 5.5.4), or runs it with other settings (5.8.3): without settings the run
+ * has the scenario's own, and with them, the profile and number of replicas they give. The backend
+ * carries the run out in the background, so open the run's page (getRun) to follow it. Rejects with
+ * ApiError status 404 when no saved scenario has this ID, 409 when the scenario is waiting for
+ * approval or rejected, or its settings can't be used for a run, and 422 when the settings given
+ * aren't ones a run can have.
  */
-export function startRun(scenarioId: string): Promise<RunSummary> {
-  return request('POST', `/api/scenarios/${encodeURIComponent(scenarioId)}/runs`)
+export function startRun(scenarioId: string, settings?: RunSettings): Promise<RunSummary> {
+  return request('POST', `/api/scenarios/${encodeURIComponent(scenarioId)}/runs`, settings)
+}
+
+/**
+ * Run an approved saved scenario once with each of several settings, to compare the runs
+ * (POST /api/scenarios/{scenarioId}/runs/compare, 5.8.4), and get the new runs, pending, in the
+ * order of the settings. The backend carries them out one after another.
+ *
+ * Used by the scenario detail store when the operator runs a scenario with more than one settings
+ * (5.8.4); the comparison page (5.8.1) then opens with the runs. Rejects with ApiError status 404 and
+ * 409 as startRun does, and 422 for fewer than 2 or more than 4 settings, or two that give the same
+ * environment. Nothing is created when it rejects.
+ */
+export function startRunsToCompare(scenarioId: string, settings: RunSettings[]): Promise<RunsToCompare> {
+  return request('POST', `/api/scenarios/${encodeURIComponent(scenarioId)}/runs/compare`, { settings })
 }
 
 /**

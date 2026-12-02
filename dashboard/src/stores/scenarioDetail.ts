@@ -2,18 +2,25 @@
 //
 // Holds the saved scenario a scenario's page or review page is showing, with its approval decision
 // and the request state around it, as the run detail store does for a run. It sends the Run button's
-// request (5.5.4) and the review page's Approve and Reject (5.5.3). The pages call fetchScenario(),
-// startRun(), approve() and reject() and display the state below; they never call the API client
-// themselves. Both pages use this one store, so a decision made on the review page is already on the
-// scenario's page when it opens.
+// request (5.5.4), Run with…'s (5.8.3, 5.8.4) and the review page's Approve and Reject (5.5.3). The
+// pages call fetchScenario(), startRun(), startRunsToCompare(), approve() and reject() and display the
+// state below; they never call the API client themselves. Both pages use this one store, so a
+// decision made on the review page is already on the scenario's page when it opens.
 //
 //   Pages  ->  this store  ->  API client (src/api/client.ts)  ->  backend API or mock data
 
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 
-import { ApiError, approveScenario, getScenario, rejectScenario, startRun as requestRun } from '@/api/client'
-import type { PlanDecision, SavedScenarioDetail } from '@/api/types'
+import {
+  ApiError,
+  approveScenario,
+  getScenario,
+  rejectScenario,
+  startRun as requestRun,
+  startRunsToCompare as requestRunsToCompare,
+} from '@/api/client'
+import type { PlanDecision, RunSettings, SavedScenarioDetail } from '@/api/types'
 
 // Built like the run detail store (stores/runDetail.ts).
 export const useScenarioDetailStore = defineStore('scenarioDetail', () => {
@@ -99,18 +106,41 @@ export const useScenarioDetailStore = defineStore('scenarioDetail', () => {
 
   /**
    * Start a run of an approved scenario (POST /api/scenarios/{scenarioId}/runs). Called by the
-   * scenario's page when the operator selects Run (5.5.4).
+   * scenario's page when the operator selects Run (5.5.4), or Run with… and one settings (5.8.3):
+   * without settings the run has the scenario's own, with them the profile and replicas they give.
    *
-   * Returns the new run's ID, so the page can open the run. Returns null when it failed, with
-   * startError holding the API's message. A 409 (the scenario can't be run as it is) or 404 (it no
-   * longer exists) can mean the page is out of date, so the scenario is reloaded to show its real
-   * state. Never throws.
+   * Returns the new run's ID, so the page can open the run. Returns null when it failed; see start().
    */
-  async function startRun(scenarioId: string): Promise<string | null> {
+  async function startRun(scenarioId: string, settings?: RunSettings): Promise<string | null> {
+    const run = await start(scenarioId, () => requestRun(scenarioId, settings))
+    return run?.run_id ?? null
+  }
+
+  /**
+   * Run an approved scenario once with each of these settings, one after another, to compare the
+   * runs (POST /api/scenarios/{scenarioId}/runs/compare, 5.8.4). Called by the scenario's page when
+   * the operator selects Run with… with more than one settings.
+   *
+   * Returns the new runs' IDs, in the order of the settings, so the page can open the comparison
+   * (5.8.1). Returns null when it failed; see start().
+   */
+  async function startRunsToCompare(scenarioId: string, settings: RunSettings[]): Promise<string[] | null> {
+    const created = await start(scenarioId, () => requestRunsToCompare(scenarioId, settings))
+    return created ? created.runs.map((run) => run.run_id) : null
+  }
+
+  /**
+   * Send a request that starts runs, with starting true meanwhile, and answer what it created.
+   *
+   * Returns null when it failed, with startError holding the API's message. A 409 (the scenario can't
+   * be run as it is) or 404 (it no longer exists) can mean the page is out of date, so the scenario is
+   * reloaded to show its real state. Never throws.
+   */
+  async function start<T>(scenarioId: string, send: () => Promise<T>): Promise<T | null> {
     starting.value = true
     startError.value = null
     try {
-      return (await requestRun(scenarioId)).run_id
+      return await send()
     } catch (caught) {
       // Leave the state alone if the operator has opened a different scenario in the meantime.
       if (scenarioId !== currentScenarioId) return null
@@ -190,6 +220,7 @@ export const useScenarioDetailStore = defineStore('scenarioDetail', () => {
     decisionError,
     fetchScenario,
     startRun,
+    startRunsToCompare,
     approve,
     reject,
   }

@@ -2,13 +2,15 @@
 // A saved scenario's page (task 5.5.6): its approval status and decision, target template,
 // vulnerability, environment settings and test cases, with Review while it waits for approval and
 // Run once it's approved. Review opens the scenario's review page, where it's approved or rejected
-// (5.5.3). Run starts a run of the scenario and opens the new run's page (5.5.4).
+// (5.5.3). Run starts a run of the scenario and opens the new run's page (5.5.4). Run with… runs it
+// with another profile or number of targets (5.8.3), or with each of several, one after another, and
+// opens their comparison (5.8.4, 5.8.1).
 //
 // The scenario comes from the scenario detail store, which loads it from the API (5.5.5), or from
 // the mock fixtures in mock mode. While it loads, if loading fails, or if no saved scenario has this
 // ID, the page shows a loading, error or "not found" state instead. Its fields and test cases are
 // shown by ScenarioContents, as on the review page.
-import { watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import Button from 'primevue/button'
@@ -18,8 +20,10 @@ import ProgressSpinner from 'primevue/progressspinner'
 import ApprovalBadge from '@/components/ApprovalBadge.vue'
 import ErrorMessage from '@/components/ErrorMessage.vue'
 import RefreshControl from '@/components/RefreshControl.vue'
+import RunWithSettingsDialog from '@/components/RunWithSettingsDialog.vue'
 import ScenarioContents from '@/components/ScenarioContents.vue'
 import { useScenarioDetailStore } from '@/stores/scenarioDetail'
+import { settingsOf, type ChosenSettings } from '@/utils/runSettings'
 
 // The scenario ID from the URL (/scenarios/:scenarioId), passed in by the router.
 const props = defineProps<{ scenarioId: string }>()
@@ -40,11 +44,39 @@ watch(() => props.scenarioId, (scenarioId) => store.fetchScenario(scenarioId), {
 async function run() {
   const scenarioId = props.scenarioId
   const runId = await store.startRun(scenarioId)
-  // Open the new run, unless the operator has gone to another page in the meantime.
-  const here = router.currentRoute.value
-  if (runId && here.name === 'scenario-detail' && here.params.scenarioId === scenarioId) {
-    await router.push({ name: 'run-detail', params: { runId } })
+  if (runId && stillHere(scenarioId)) await router.push({ name: 'run-detail', params: { runId } })
+}
+
+/** True while Run with…'s dialog is open (5.8.3, 5.8.4). */
+const runningWith = ref(false)
+
+/** The scenario's own profile and number of targets, which Run with… starts from. */
+const ownSettings = computed(() => settingsOf(detail.value?.scenario.environment_config ?? {}))
+
+/**
+ * Run the scenario with the settings chosen in Run with…: one run, whose page opens (5.8.3), or one
+ * for each of several settings, one after another, whose comparison opens (5.8.4, 5.8.1). If it can't
+ * be started, the dialog stays open and says why.
+ */
+async function runWith(settings: ChosenSettings[]) {
+  const scenarioId = props.scenarioId
+  if (settings.length === 1) {
+    const runId = await store.startRun(scenarioId, settings[0])
+    if (!runId) return
+    runningWith.value = false
+    if (stillHere(scenarioId)) await router.push({ name: 'run-detail', params: { runId } })
+    return
   }
+  const runIds = await store.startRunsToCompare(scenarioId, settings)
+  if (!runIds) return
+  runningWith.value = false
+  if (stillHere(scenarioId)) await router.push({ name: 'run-compare', query: { runs: runIds.join(',') } })
+}
+
+/** Whether this scenario's page is still open, so a new run opens only if the operator hasn't gone elsewhere. */
+function stillHere(scenarioId: string): boolean {
+  const here = router.currentRoute.value
+  return here.name === 'scenario-detail' && here.params.scenarioId === scenarioId
 }
 </script>
 
@@ -86,24 +118,36 @@ async function run() {
         >
           <Button label="Review" icon="pi pi-check-square" @click="navigate" />
         </RouterLink>
-        <!-- An approved scenario can be run (5.5.4). The button is busy until the new run is
-             created, so a second click can't start a second run. -->
-        <Button
-          v-else-if="detail.approval.approval_status === 'approved'"
-          label="Run"
-          icon="pi pi-play"
-          :loading="starting"
-          @click="run"
-        />
+        <!-- An approved scenario can be run (5.5.4), with its own settings or with others chosen in
+             Run with… (5.8.3, 5.8.4). Run is busy until the new run is created, so a second click
+             can't start a second run. -->
+        <template v-else-if="detail.approval.approval_status === 'approved'">
+          <Button
+            label="Run with…"
+            icon="pi pi-sliders-h"
+            severity="secondary"
+            :disabled="starting"
+            @click="runningWith = true"
+          />
+          <Button label="Run" icon="pi pi-play" :loading="starting && !runningWith" @click="run" />
+        </template>
       </div>
     </div>
 
-    <!-- Why the run couldn't be started, in the API's words. -->
-    <Message v-if="startError" severity="error" icon="pi pi-exclamation-triangle" class="start-error">
+    <!-- Why the run couldn't be started, in the API's words. Run with… shows its own in its dialog. -->
+    <Message v-if="startError && !runningWith" severity="error" icon="pi pi-exclamation-triangle" class="start-error">
       The run wasn't started. {{ startError }}
     </Message>
 
     <ScenarioContents :detail="detail" />
+
+    <RunWithSettingsDialog
+      v-model:visible="runningWith"
+      :own="ownSettings"
+      :busy="starting"
+      :error="runningWith ? startError : null"
+      @run="runWith"
+    />
   </template>
 </template>
 

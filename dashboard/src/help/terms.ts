@@ -220,6 +220,18 @@ export const TERM_GROUPS: TermGroup[] = [
         definition: 'After teardown, OCMER checks that nothing was left behind (verified) or lists what was (failed).',
         example: 'Failed: "Still present after teardown: container ocmer-run-demo-0005-linux-target-1."',
       },
+      {
+        term: 'Comparison of runs',
+        definition:
+          "Runs of one scenario side by side, each headed by its target template and the settings it ran with, " +
+          "and the ones that differ are marked. Each test case's row has " +
+          "every run's result, and is highlighted when they differ; open it to see each step's command and how " +
+          "it ended in each run. Run with… on a scenario's page runs it with several settings and opens their " +
+          "comparison, and Compare with… on a run's page adds other runs of its scenario.",
+        example:
+          'scn-audit on the baseline and lab profiles: tc-profile is highlighted, and its step cat ' +
+          '/etc/ocmer/config/target.conf printed profile=baseline in one run and profile=lab in the other.',
+      },
     ],
   },
 ]

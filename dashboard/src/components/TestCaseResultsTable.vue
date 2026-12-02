@@ -8,32 +8,13 @@
 import { computed } from 'vue'
 import Column from 'primevue/column'
 import DataTable from 'primevue/datatable'
-import Tag, { type TagProps } from 'primevue/tag'
+import Tag from 'primevue/tag'
 
 import type { TestCaseOutcome, TestCaseResult } from '@/api/types'
 import { EMPTY, formatDuration } from '@/utils/format'
+import { resultLabel } from '@/utils/results'
 
 const props = defineProps<{ testCases: TestCaseResult[] }>()
-
-interface ResultLabel {
-  label: string
-  severity: TagProps['severity']
-}
-
-// One label per result, colored like the run status badges (StatusBadge.vue). Typing this as a
-// Record means the type check fails if a result is added to TestCaseOutcome without a label here.
-const RESULTS: Record<TestCaseOutcome, ResultLabel> = {
-  pass: { label: 'Pass', severity: 'success' }, // green
-  fail: { label: 'Fail', severity: 'danger' }, // red: the observed outcome didn't match
-  error: { label: 'Error', severity: 'warn' }, // orange: couldn't be evaluated
-  not_run: { label: 'Not run', severity: 'secondary' }, // gray: the run ended before it ran
-  pending: { label: 'Pending', severity: 'secondary' }, // gray: waiting to run
-}
-
-/** The label for a result. One this dashboard doesn't know is shown as-is in gray. */
-function resultLabel(result: TestCaseOutcome): ResultLabel {
-  return RESULTS[result] ?? { label: result, severity: 'secondary' }
-}
 
 // The order and wording of the counts in the summary line.
 const SUMMARY_WORDS: [TestCaseOutcome, string][] = [
