@@ -194,6 +194,11 @@ describe('POST /api/scenarios/{scenario_id}/trial', () => {
     expect(trial.test_cases[0]!.actual_outcome).toMatch(/^Step 1 of 2, in target trial-mock-linux-target-1: grep -q/)
     const saved = (await answer('GET', `/api/scenarios/${drafted.scenario_id}`)) as SavedScenarioDetail
     expect(saved.approval.approval_status).toBe('pending_approval')
+    // Each step's result, as the backend answers them (2.6.4).
+    const written = saved.scenario!.test_cases[0]!.steps ?? []
+    expect(trial.test_cases[0]!.steps?.map((step) => [step.number, step.command, step.result])).toEqual(
+      written.map((step, index) => [index + 1, step.command, 'pass']),
+    )
   })
 
   it('refuses a scenario that is not waiting for approval, and one that does not exist', async () => {

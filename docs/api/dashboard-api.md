@@ -614,9 +614,10 @@ the AI wrote.
   nothing.
 
 **Trying a draft (3.7).** `POST /api/scenarios/{scenario_id}/trial` runs a draft's test cases once
-on a scratch range (`trial-<date>-<time>-<microseconds>`) with the draft's settings, then removes the
-range. It answers **200** with `ScenarioTrial`: `scenario_id`, `range_id`, `passed`, `test_cases` (in
-the shape of a run's `TestCaseResult`s), `error` (why the range couldn't be started, when it
+on a scratch range (`trial-<date>-<time>-<microseconds>`) built as the draft's target template, with
+its settings, then removes the range. It answers **200** with `ScenarioTrial`: `scenario_id`,
+`range_id`, `passed`, `test_cases` (in the shape of a run's `TestCaseResult`s, each step's result in
+`steps` included; `null` for a test case the trial didn't get to), `error` (why the range couldn't be started, when it
 couldn't; every test case is then `not_run`), `cleanup_status` and `cleanup_error`. Nothing is
 saved: no run, no results, no change to the approval. Only a draft waiting for approval can be tried
 (**409** otherwise), and one draft at a time across every backend sharing the database (**409**

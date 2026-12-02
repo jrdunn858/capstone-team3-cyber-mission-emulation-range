@@ -8,8 +8,9 @@ commands: drafts are never tried on their own, since that would run AI-written c
 
 A trial does what a run does, with the same code:
 
-    create, start   the range lifecycle, under a trial- range ID, with the draft's profile, replicas
-                    and tool container (environment_settings, as a run's test plan)
+    create, start   the range lifecycle, under a trial- range ID, as the draft's target template
+                    (1.8.1), with its profile, replicas and tool container (environment_settings, as a
+                    run's test plan)
     execute         step_execution.execute_test_case (2.6.3), one test case after another
     tear down       run_pipeline.tear_down_environment: remove the range, and check nothing's left
 
@@ -67,6 +68,9 @@ class TrialResult:
     result: str  # pass, fail, error or not_run
     actual_outcome: str | None
     duration_seconds: float | None
+    steps: tuple[step_execution.StepReport, ...] | None = None
+    """How each of its steps turned out, as a run saves them (2.6.4): empty for a test case with no
+    steps, None for one the trial didn't get to."""
 
 
 @dataclass(frozen=True)
@@ -111,7 +115,13 @@ def try_scenario(
     logger.info("range_id=%s op=trial event=started scenario=%s", range_id, scenario.scenario_id)
     try:
         try:
-            lifecycle.create(range_id, profile=profile, replicas=replicas, tool_image=scenario.tool_image)
+            lifecycle.create(
+                range_id,
+                profile=profile,
+                replicas=replicas,
+                tool_image=scenario.tool_image,
+                target_type=scenario.target_template,
+            )
             environment = lifecycle.start(range_id)
         except RangeError as exc:
             error = describe_failure("The scratch range couldn't be started", exc)
@@ -131,6 +141,7 @@ def try_scenario(
                         result=outcome.result,
                         actual_outcome=outcome.observed,
                         duration_seconds=outcome.seconds,
+                        steps=outcome.steps,
                     )
                 )
     finally:

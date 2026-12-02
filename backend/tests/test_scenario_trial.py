@@ -34,7 +34,7 @@ from ocmer.services.scenario_trial import (
     try_trial_lock,
 )
 from ocmer.services.scenario_validation import validate_scenario
-from ocmer.services.step_execution import StepRun
+from ocmer.services.step_execution import StepReport, StepRun
 
 DRAFT = {
     "scenario_format_version": "1.0",
@@ -85,6 +85,11 @@ def test_a_trial_runs_each_test_case_on_a_scratch_range_with_the_drafts_settings
         ("tc-no-internet", "pass"),
     ]
     assert trial.results[0].actual_outcome.startswith("Step 1 of 1, in target ocmer-trial-a-linux-target-1: ")
+    # Each step's result, as a run saves them (2.6.4).
+    assert [[(step.number, step.run_in, step.result) for step in result.steps] for result in trial.results] == [
+        [(1, "target", "pass")],
+        [(1, "tool", "pass")],
+    ]
     # Where each step ran: the target, then the tool container.
     assert docker.steps_run == [
         ("ocmer-trial-a-linux-target-1", HOSTNAME),
@@ -123,8 +128,19 @@ def test_when_the_range_cant_be_started_every_test_case_is_not_run_and_nothing_i
     assert not trial.passed
     assert trial.error.startswith("The scratch range couldn't be started")
     assert [(result.result, result.actual_outcome) for result in trial.results] == [("not_run", NOT_STARTED)] * 2
+    assert [result.steps for result in trial.results] == [None, None]
     assert docker.steps_run == []
     assert trial.cleanup.status == "verified"
+
+
+def test_a_trial_builds_the_drafts_own_target_template(docker, lifecycle):
+    ssh_draft = validate_scenario({**DRAFT, "target_template": "linux-ssh"})
+
+    trial = try_scenario(ssh_draft, lifecycle, range_id="trial-ssh")
+
+    env = next(env for command, env in docker.commands if "up" in command and "compose" in command)
+    assert (env["TARGET_TYPE"], env["TARGET_IMAGE"]) == ("linux-ssh", "ocmer-linux-ssh-target:latest")
+    assert trial.passed and trial.cleanup == Cleanup("verified")
 
 
 def test_test_cases_still_to_start_when_the_trials_time_runs_out_arent_run(docker, lifecycle, monkeypatch):
@@ -254,7 +270,18 @@ class FakeTrial:
         if self.raises:
             raise self.raises
         results = [
-            TrialResult(case.test_case_id, case.action, case.expected_outcome, "pass", "Exited with 0: passed.", 0.2)
+            TrialResult(
+                case.test_case_id,
+                case.action,
+                case.expected_outcome,
+                "pass",
+                "Exited with 0: passed.",
+                0.2,
+                steps=tuple(
+                    StepReport(number, step.command, step.run_in or "target", "pass", exit_code=0, duration_seconds=0.2)
+                    for number, step in enumerate(case.steps or [], start=1)
+                ),
+            )
             for case in scenario.test_cases
         ]
         return Trial("trial-20261201-194512-123456", results, None, Cleanup("verified"))
@@ -301,6 +328,22 @@ def test_trying_a_draft_answers_how_each_test_case_turned_out_and_saves_nothing(
                 "actual_outcome": "Exited with 0: passed.",
                 "result": "pass",
                 "duration_seconds": 0.2,
+                # Each step's result, as a run's page shows them (2.6.4).
+                "steps": [
+                    {
+                        "number": number,
+                        "command": step["command"],
+                        "run_in": step.get("run_in", "target"),
+                        "result": "pass",
+                        "container": None,
+                        "exit_code": 0,
+                        "duration_seconds": 0.2,
+                        "summary": None,
+                        "output": None,
+                        "errors": None,
+                    }
+                    for number, step in enumerate(case["steps"], start=1)
+                ],
             }
             for case in DRAFT["test_cases"]
         ],

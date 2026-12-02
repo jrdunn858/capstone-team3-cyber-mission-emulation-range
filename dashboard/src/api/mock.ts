@@ -71,6 +71,7 @@ import type {
   ScenarioSchema,
   ScenarioSummary,
   ScenarioTrial,
+  StepResult,
 } from './types'
 
 /** The scenario format, as its file has it. GET /api/scenarios/schema answers it with the templates listed (servedSchema). */
@@ -764,6 +765,7 @@ async function mockTrial(scenarioId: string): Promise<ScenarioTrial> {
   }
   await new Promise((resolve) => setTimeout(resolve, TRIAL_DELAY_MS))
   const range_id = 'trial-mock'
+  const containerFor = (runIn: string | undefined) => (runIn === 'tool' ? `${range_id}-tool-1` : `${range_id}-linux-target-1`)
   const test_cases = saved.scenario.test_cases.map(({ test_case_id, action, expected_outcome, steps = [] }) => ({
     test_case_id,
     action,
@@ -774,11 +776,26 @@ async function mockTrial(scenarioId: string): Promise<ScenarioTrial> {
         ? steps
             .map(
               (step, index) =>
-                `Step ${index + 1} of ${steps.length}, in ${step.run_in === 'tool' ? `the tool container ${range_id}-tool-1` : `target ${range_id}-linux-target-1`}: ${step.command}\nExited with ${step.expected_exit_code} in 0.1 s: passed.`,
+                `Step ${index + 1} of ${steps.length}, in ${step.run_in === 'tool' ? `the tool container ${containerFor(step.run_in)}` : `target ${containerFor(step.run_in)}`}: ${step.command}\nExited with ${step.expected_exit_code} in 0.1 s: passed.`,
             )
             .join('\n\n')
         : "No steps, so it wasn't run.",
     duration_seconds: steps.length > 0 ? 0.1 * steps.length : null,
+    // Each step's result, as the backend answers them (2.6.4): an empty list for a test case with no steps.
+    steps: steps.map(
+      (step, index): StepResult => ({
+        number: index + 1,
+        command: step.command,
+        run_in: step.run_in === 'tool' ? 'tool' : 'target',
+        result: 'pass',
+        container: containerFor(step.run_in),
+        exit_code: step.expected_exit_code,
+        duration_seconds: 0.1,
+        summary: `Exited with ${step.expected_exit_code} in 0.1 s: passed.`,
+        output: null,
+        errors: null,
+      }),
+    ),
   }))
   return {
     scenario_id: scenarioId,

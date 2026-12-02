@@ -643,6 +643,8 @@ def try_scenario_endpoint(
                 actual_outcome=result.actual_outcome,
                 result=result.result,
                 duration_seconds=result.duration_seconds,
+                # Each step's result, as a run's page shows them (2.6.4).
+                steps=None if result.steps is None else [step.as_saved() for step in result.steps],
             )
             for result in trial.results
         ],
