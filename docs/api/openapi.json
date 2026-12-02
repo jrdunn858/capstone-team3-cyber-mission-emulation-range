@@ -1432,18 +1432,26 @@
           "scenarios"
         ],
         "summary": "Draft a scenario with AI and save it for review",
-        "description": "Draft a scenario for a goal with the AI planner and save it waiting for approval (5.5.2).\n\nThe New scenario form's Draft with AI box sends one of the goals the AI templates support, which\nGET /api/scenarios/examples lists. The AI planner (POST /api/ollama/scenario, Epic 3) picks a\ntemplate and drafts the scenario, and its errors are answered as they are. The draft is checked with\nthe shared validator, then saved waiting for approval: it can't be run until a person approves it on\nits review page, and the form's own save, which approves, isn't used. It never replaces a saved\nscenario: when its ID or name is taken, -2 or (2) and so on is added. The goal, template and model\ngo to the server log, since the database doesn't keep them yet.",
+        "description": "Draft a scenario for a goal with AI and save it waiting for approval (5.5.2, 3.7).\n\nThe New scenario form's Draft with AI box drafts in one of two ways:\n\n- mode \"template\", the default: the goal is one of the AI templates' supported goals, which\n  GET /api/scenarios/examples lists. The AI planner (POST /api/ollama/scenario, Epic 3) picks a\n  template and copies its test cases, and its errors are answered as they are.\n- mode \"write\": the goal is in the operator's own words, and the AI writes the test cases and\n  their steps itself, within the authoring policy (ocmer.api.routes.ollama.write_scenario). It\n  answers 422 with the AI's reason when it says the target can't check the goal, and 502 when a\n  draft breaks the policy.\n\nThe draft is checked with the shared validator, then saved waiting for approval: it can't be run\nuntil a person approves it on its review page, and the form's own save, which approves, isn't used.\nIt never replaces a saved scenario: when its ID or name is taken, -2 or (2) and so on is added.\nHow it was drafted, the goal and the model are saved with it, for the review page.",
         "operationId": "draft_scenario_endpoint_api_scenarios_drafts_post",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ScenarioGenerateRequest"
+                "$ref": "#/components/schemas/DraftRequest"
               },
               "examples": {
                 "goal": {
+                  "summary": "From a template",
                   "value": {
                     "goal": "Verify that the target runs Ubuntu 24.04"
+                  }
+                },
+                "write": {
+                  "summary": "Written by the AI",
+                  "value": {
+                    "goal": "Check that the lab profile's configuration names the lab hostname",
+                    "mode": "write"
                   }
                 }
               }
@@ -1463,6 +1471,7 @@
                   "scenario_id": "scn-linux-basic-os-check-2",
                   "scenario_name": "Linux target operating system check (2)",
                   "approval_status": "pending_approval",
+                  "mode": "template",
                   "template_id": "linux-basic-os-check",
                   "model": "llama3.2:3b"
                 }
@@ -1470,7 +1479,7 @@
             }
           },
           "422": {
-            "description": "The goal is missing, blank or over 1,000 characters, or the AI planner has no template for it. Nothing was saved.",
+            "description": "The goal is missing, blank or over 1,000 characters; the AI planner has no template for it; or, when the AI writes the draft, it says the target can't check the goal. Nothing was saved.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1482,8 +1491,21 @@
               }
             }
           },
+          "500": {
+            "description": "The AI's authoring policy (data/ai/authoring-policy.json) or an example it names can't be loaded. Nothing was saved.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "detail": "The AI's authoring policy could not be loaded."
+                }
+              }
+            }
+          },
           "502": {
-            "description": "The AI's answer couldn't be used as a scenario. Nothing was saved. Trying again often works.",
+            "description": "The AI's answer couldn't be used as a scenario, or a draft it wrote breaks the authoring policy. Nothing was saved. Trying again often works.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1745,13 +1767,111 @@
         }
       }
     },
+    "/api/scenarios/{scenario_id}/trial": {
+      "post": {
+        "tags": [
+          "scenarios"
+        ],
+        "summary": "Try a draft on a scratch range",
+        "description": "Run a draft's test cases once on a scratch range, so its reviewer sees how they turn out (3.7).\n\nOnly a scenario waiting for approval can be tried: its review page's Try it asks for this, after a\nperson has read its commands. The range has the draft's settings and is removed again afterwards,\nand nothing is saved: no run record, no results, no change to the approval. A trial can take a\ncouple of minutes; test cases still to start when its time runs out are reported as not run. One\ndraft is tried at a time, on every backend sharing this database, so another trial gets a 409. If\nthe range can't be started, the answer says why, with every test case not run.",
+        "operationId": "try_scenario_endpoint_api_scenarios__scenario_id__trial_post",
+        "parameters": [
+          {
+            "name": "scenario_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Scenario Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "How each test case turned out. The scratch range is removed again, and nothing is saved.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScenarioTrial"
+                },
+                "example": {
+                  "scenario_id": "scn-lab-hostname-check",
+                  "range_id": "trial-20261201-194512-123456",
+                  "passed": true,
+                  "test_cases": [
+                    {
+                      "test_case_id": "tc-lab-hostname",
+                      "action": "Read the target's configuration file.",
+                      "expected_outcome": "It names the lab hostname.",
+                      "actual_outcome": "Step 1 of 1, in target ocmer-trial-20261201-194512-123456-linux-target-1: cat /etc/ocmer/config/target.conf\nExited with 0 in 0.2 s: passed.\nOutput: profile=lab\nhostname=ocmer-lab-target\npurpose=lab-emulation-target",
+                      "result": "pass",
+                      "duration_seconds": 0.21
+                    }
+                  ],
+                  "cleanup_status": "verified"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No saved scenario has this ID.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Scenario scn-unknown not found"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The scenario isn't waiting for approval, or another draft is being tried.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Another draft is being tried. Try again when it's finished."
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The database can't be reached.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "The database is not reachable."
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/scenarios/{scenario_id}": {
       "get": {
         "tags": [
           "scenarios"
         ],
         "summary": "Get a saved scenario and its approval decision",
-        "description": "A saved scenario's environment settings, test cases and approval decision (5.5.5).\n\nThe scenario is looked up by its scenario_id, never by its name.",
+        "description": "A saved scenario's environment settings, test cases and approval decision (5.5.5).\n\nThe scenario is looked up by its scenario_id, never by its name. A draft Draft with AI made also\nsays how it was drafted, for what goal and by which model, and one the AI wrote what a reviewer\nshould look at in its steps (3.7).",
         "operationId": "get_scenario_api_scenarios__scenario_id__get",
         "parameters": [
           {
@@ -1766,38 +1886,93 @@
         ],
         "responses": {
           "200": {
-            "description": "The scenario as saved, and its approval decision.",
+            "description": "The scenario as saved, its approval decision, and where it came from when AI drafted it.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SavedScenarioDetail"
                 },
-                "example": {
-                  "scenario": {
-                    "scenario_format_version": "1.0",
-                    "scenario_id": "scn-ssh-password-auth-check",
-                    "scenario_name": "SSH password authentication configuration check",
-                    "target_template": "linux-basic",
-                    "vulnerability": {
-                      "id": "OCMER-SSH-001",
-                      "name": "SSH password authentication enabled",
-                      "version": "1.0"
-                    },
-                    "environment_config": {
-                      "os_version": "ubuntu-22.04",
-                      "ssh_password_auth": "yes"
-                    },
-                    "test_cases": [
-                      {
-                        "test_case_id": "tc-01",
-                        "action": "Read the SSH password-authentication setting from the target configuration.",
-                        "expected_outcome": "The setting is enabled."
+                "examples": {
+                  "written_by_a_person": {
+                    "value": {
+                      "scenario": {
+                        "scenario_format_version": "1.0",
+                        "scenario_id": "scn-ssh-password-auth-check",
+                        "scenario_name": "SSH password authentication configuration check",
+                        "target_template": "linux-basic",
+                        "vulnerability": {
+                          "id": "OCMER-SSH-001",
+                          "name": "SSH password authentication enabled",
+                          "version": "1.0"
+                        },
+                        "environment_config": {
+                          "os_version": "ubuntu-22.04",
+                          "ssh_password_auth": "yes"
+                        },
+                        "test_cases": [
+                          {
+                            "test_case_id": "tc-01",
+                            "action": "Read the SSH password-authentication setting from the target configuration.",
+                            "expected_outcome": "The setting is enabled."
+                          }
+                        ]
+                      },
+                      "approval": {
+                        "scenario_id": "scn-ssh-password-auth-check",
+                        "approval_status": "approved"
                       }
-                    ]
+                    }
                   },
-                  "approval": {
-                    "scenario_id": "scn-ssh-password-auth-check",
-                    "approval_status": "approved"
+                  "written_by_the_ai": {
+                    "summary": "A draft the AI wrote, waiting for review (3.7)",
+                    "value": {
+                      "scenario": {
+                        "scenario_format_version": "1.0",
+                        "scenario_id": "scn-lab-hostname-check",
+                        "scenario_name": "Lab hostname check",
+                        "target_template": "linux-basic",
+                        "vulnerability": {
+                          "name": "Target configuration audit",
+                          "version": "1.0"
+                        },
+                        "environment_config": {
+                          "profile": "lab",
+                          "replicas": "1"
+                        },
+                        "test_cases": [
+                          {
+                            "test_case_id": "tc-lab-hostname",
+                            "action": "Read the target's configuration file.",
+                            "expected_outcome": "It names the lab hostname.",
+                            "steps": [
+                              {
+                                "action_type": "CLI_COMMAND",
+                                "command": "cat /etc/ocmer/config/target.conf",
+                                "expected_exit_code": 0,
+                                "timeout_seconds": 10
+                              }
+                            ]
+                          }
+                        ]
+                      },
+                      "approval": {
+                        "scenario_id": "scn-lab-hostname-check",
+                        "approval_status": "pending_approval"
+                      },
+                      "ai": {
+                        "mode": "write",
+                        "goal": "Check that the lab profile's configuration names the lab hostname",
+                        "model": "llama3.2:3b",
+                        "flags": [
+                          {
+                            "test_case_id": "tc-lab-hostname",
+                            "step": 1,
+                            "kind": "reads_only",
+                            "message": "Only checks that it can read this: nothing it says is checked."
+                          }
+                        ]
+                      }
+                    }
                   }
                 }
               }
@@ -2533,6 +2708,85 @@
         ],
         "title": "CorrelatedEventPair",
         "description": "A temporal/scope association that explicitly does NOT prove causation."
+      },
+      "DraftOriginInfo": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "template",
+              "write"
+            ],
+            "title": "Mode",
+            "description": "template: copied from an approved template. write: written by the AI."
+          },
+          "goal": {
+            "type": "string",
+            "title": "Goal",
+            "description": "The goal the draft was made for, as typed."
+          },
+          "model": {
+            "type": "string",
+            "title": "Model",
+            "description": "The Ollama model that drafted it."
+          },
+          "template_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Template Id",
+            "description": "The template it was copied from; null for a draft the AI wrote."
+          },
+          "flags": {
+            "items": {
+              "$ref": "#/components/schemas/StepFlag"
+            },
+            "type": "array",
+            "title": "Flags",
+            "description": "For a draft the AI wrote: what a reviewer should look at, step by step. Empty otherwise."
+          }
+        },
+        "type": "object",
+        "required": [
+          "mode",
+          "goal",
+          "model",
+          "template_id"
+        ],
+        "title": "DraftOriginInfo",
+        "description": "Where an AI draft came from (3.7), for its review page."
+      },
+      "DraftRequest": {
+        "properties": {
+          "goal": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Goal"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "template",
+              "write"
+            ],
+            "title": "Mode",
+            "description": "template, the default: the AI planner picks one of its approved templates for the goal and copies its test cases. write: the AI writes the test cases and their steps for the goal itself, within the authoring policy (3.7).",
+            "default": "template"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "goal"
+        ],
+        "title": "DraftRequest",
+        "description": "What POST /api/scenarios/drafts takes: the goal (1 to 1,000 characters), and how to draft it."
       },
       "EnvironmentConfig": {
         "properties": {
@@ -3843,10 +4097,26 @@
             "$ref": "#/components/schemas/ApprovalStatus",
             "description": "pending_approval: it can't be run until a person approves it on its review page."
           },
-          "template_id": {
+          "mode": {
             "type": "string",
+            "enum": [
+              "template",
+              "write"
+            ],
+            "title": "Mode",
+            "description": "How it was drafted: template or write."
+          },
+          "template_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Template Id",
-            "description": "The AI catalog template the draft was made from."
+            "description": "The AI catalog template the draft was copied from; null for a draft the AI wrote."
           },
           "model": {
             "type": "string",
@@ -3859,11 +4129,12 @@
           "scenario_id",
           "scenario_name",
           "approval_status",
+          "mode",
           "template_id",
           "model"
         ],
         "title": "SavedDraft",
-        "description": "An AI draft that was just saved, waiting for a person to approve or reject it (5.5.2)."
+        "description": "An AI draft that was just saved, waiting for a person to approve or reject it (5.5.2, 3.7)."
       },
       "SavedScenario": {
         "properties": {
@@ -3898,6 +4169,17 @@
           "approval": {
             "$ref": "#/components/schemas/PlanDecision",
             "description": "Its approval status and decision, as approve and reject return them."
+          },
+          "ai": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DraftOriginInfo"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where it came from, when Draft with AI made it; null for a scenario a person wrote."
           }
         },
         "type": "object",
@@ -3906,7 +4188,7 @@
           "approval"
         ],
         "title": "SavedScenarioDetail",
-        "description": "A saved scenario's contents and its approval decision (5.5.5)."
+        "description": "A saved scenario's contents and its approval decision (5.5.5), and where an AI draft came from (3.7)."
       },
       "Scenario": {
         "properties": {
@@ -3981,22 +4263,6 @@
         "title": "Scenario",
         "description": "A scenario file. A scenario whose test cases share an ID is invalid."
       },
-      "ScenarioGenerateRequest": {
-        "properties": {
-          "goal": {
-            "type": "string",
-            "maxLength": 1000,
-            "minLength": 1,
-            "title": "Goal"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "goal"
-        ],
-        "title": "ScenarioGenerateRequest"
-      },
       "ScenarioInvalid": {
         "properties": {
           "detail": {
@@ -4056,6 +4322,113 @@
         ],
         "title": "ScenarioSummary",
         "description": "One saved scenario as shown when listing scenarios (2.3.2, and GET /api/scenarios in 5.5.5)."
+      },
+      "ScenarioTrial": {
+        "properties": {
+          "scenario_id": {
+            "type": "string",
+            "title": "Scenario Id"
+          },
+          "range_id": {
+            "type": "string",
+            "title": "Range Id",
+            "description": "The scratch range it ran on (trial-...), removed again when the trial ended."
+          },
+          "passed": {
+            "type": "boolean",
+            "title": "Passed",
+            "description": "Whether every test case passed."
+          },
+          "test_cases": {
+            "items": {
+              "$ref": "#/components/schemas/TestCaseResult"
+            },
+            "type": "array",
+            "title": "Test Cases",
+            "description": "Each test case's result, in the scenario's order, in the shape a run's test case results have."
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error",
+            "description": "Why the scratch range couldn't be started; null when it started."
+          },
+          "cleanup_status": {
+            "$ref": "#/components/schemas/CleanupStatus",
+            "description": "verified when nothing of the scratch range was left, failed otherwise."
+          },
+          "cleanup_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cleanup Error",
+            "description": "What was left behind, or why that couldn't be checked."
+          }
+        },
+        "type": "object",
+        "required": [
+          "scenario_id",
+          "range_id",
+          "passed",
+          "test_cases",
+          "error",
+          "cleanup_status",
+          "cleanup_error"
+        ],
+        "title": "ScenarioTrial",
+        "description": "How a draft did when it was tried once on a scratch range (3.7). Nothing about it is saved."
+      },
+      "StepFlag": {
+        "properties": {
+          "test_case_id": {
+            "type": "string",
+            "title": "Test Case Id"
+          },
+          "step": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Step",
+            "description": "The step's number in its test case, from 1."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "no_check",
+              "reads_only",
+              "prints_expected",
+              "grep_finds_itself",
+              "missing_command",
+              "changes_target"
+            ],
+            "title": "Kind",
+            "description": "no_check: the command can't fail and there's no expected text. reads_only: it only reads, with no expected text, so nothing it says is checked. prints_expected: the expected text is in a command that prints it. grep_finds_itself: ps piped to grep, which finds the grep itself. missing_command: it runs a command its container doesn't have, so it fails every time, or with ! passes every time. changes_target: it changes the target."
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "description": "What to look at, in words."
+          }
+        },
+        "type": "object",
+        "required": [
+          "test_case_id",
+          "step",
+          "kind",
+          "message"
+        ],
+        "title": "StepFlag",
+        "description": "Something a reviewer should look at in one step of a draft the AI wrote (3.7). A hint, not a refusal."
       },
       "StepOutcome": {
         "type": "string",

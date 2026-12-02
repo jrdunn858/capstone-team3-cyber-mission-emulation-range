@@ -234,6 +234,16 @@ def create_run_for_scenario(
     return create_run(conn, plan_id, run_key=run_key)
 
 
+def environment_settings(scenario: Scenario) -> tuple[str, int]:
+    """The profile and number of targets a scenario's environment starts with: its settings, or baseline and 1.
+
+    A run (build_test_plan) and a trial of a draft (ocmer.services.scenario_trial, 3.7) both start
+    their environment this way.
+    """
+    config = scenario.environment_config
+    return config.get("profile", "baseline"), int(config.get("replicas", 1))
+
+
 def build_test_plan(
     conn: psycopg.Connection,
     scenario_key: str,
@@ -280,13 +290,10 @@ def build_test_plan(
         if scenario is None:
             raise PlanNotFound(f"Scenario {stored_key} not found")
 
-        resolved_profile = profile or scenario.environment_config.get("profile", "baseline")
-        resolved_replicas = (
-            replicas
-            if replicas is not None
-            else int(scenario.environment_config.get("replicas", 1))
-        )
-        
+        scenario_profile, scenario_replicas = environment_settings(scenario)
+        resolved_profile = profile or scenario_profile
+        resolved_replicas = replicas if replicas is not None else scenario_replicas
+
         # Epic 4.5.1: save the resolved environment settings
         # before Docker provisioning begins.
         record_provisioning_settings(

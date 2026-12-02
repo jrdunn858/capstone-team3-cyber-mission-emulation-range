@@ -1,4 +1,5 @@
 import logging
+from dataclasses import dataclass
 
 import httpx
 from fastapi import APIRouter, HTTPException, status
@@ -14,20 +15,30 @@ from ocmer.api.schemas.ollama import (
     OllamaCandidateScenarioResponse,
     OllamaGenerateRequest,
     OllamaGenerateResponse,
+    OllamaOptions,
 )
+from ocmer.api.schemas.scenarios import Scenario
 from ocmer.config import settings
 from ocmer.services.scenario_generation import (
+    AUTHORING_OPTIONS,
     InvalidScenarioOutputError,
     UnsupportedGoalError,
+    authored_answer_schema,
+    authoring_examples,
+    build_authoring_prompt,
     build_scenario_prompt,
+    load_authoring_policy,
     load_template_catalog,
+    parse_authored_output,
     parse_scenario_output,
     with_template_fixed_fields,
+    written_scenario,
 )
 
 from ocmer.services.scenario_validation import (
     InvalidCandidateError,
     ScenarioValidationError,
+    validate_authored_candidate,
     validate_candidate,
     validate_candidate_scenario,
 )
@@ -101,6 +112,8 @@ async def generate_response(
     }
     if request.format is not None:
         payload["format"] = request.format
+    if request.options is not None:
+        payload["options"] = request.options.model_dump(exclude_none=True)
 
     try:
         async with httpx.AsyncClient(
@@ -255,6 +268,79 @@ async def generate_scenario(
         template_id=template_id,
         candidate=candidate,
     )
+
+
+# Where a written draft's rejections are logged from (log_scenario_rejection's source).
+WRITE_SOURCE = "ollama.write_scenario"
+
+
+@dataclass(frozen=True)
+class WrittenDraft:
+    """A scenario the AI wrote for a goal (3.7), checked against the authoring policy and ready to save."""
+
+    model: str
+    scenario: Scenario
+
+
+async def write_scenario(goal: str) -> WrittenDraft:
+    """Have the AI write a scenario's test cases and steps for a goal, and check them (3.7).
+
+    Not a route of its own: POST /api/scenarios/drafts calls it for a draft written by the AI. The
+    model is told the authoring policy (data/ai/authoring-policy.json): what the target has, the
+    settings and tool images it may choose, the limits and the examples. Its answer is held to the
+    policy's shape by Ollama, the server fills in the fields that aren't the model's to write, and the
+    draft must pass the scenario check and the policy's own (validate_authored_candidate).
+
+    Answers like generate_scenario: 500 when the policy or an example it names can't be loaded,
+    Ollama's own 502, 503 and 504, 422 with the AI's reason when it says the target can't check the
+    goal, and 502 when its answer can't be used. Each refusal is logged as a scenario rejection.
+    """
+    request_id = str(uuid4())
+    try:
+        policy = load_authoring_policy()
+        examples = authoring_examples(policy)
+    except (OSError, ValueError) as exc:
+        logger.error("The AI's authoring policy or one of its examples can't be loaded: %s", exc)
+        raise HTTPException(
+            status_code=500,
+            detail="The AI's authoring policy could not be loaded.",
+        ) from exc
+
+    generated = await generate_response(
+        OllamaGenerateRequest(
+            prompt=build_authoring_prompt(goal, policy, examples),
+            format=authored_answer_schema(policy),
+            options=OllamaOptions(**AUTHORING_OPTIONS),
+        )
+    )
+
+    candidate = None
+    try:
+        answer = parse_authored_output(generated.response)
+        candidate = written_scenario(answer, policy)
+        scenario = validate_authored_candidate(candidate, policy)
+    except UnsupportedGoalError as exc:
+        log_scenario_rejection(source=WRITE_SOURCE, request_id=request_id, reason=str(exc))
+        raise HTTPException(
+            status_code=422,
+            detail=str(exc),
+            headers={"X-Request-ID": request_id},
+        ) from exc
+    except (InvalidScenarioOutputError, InvalidCandidateError) as exc:
+        log_scenario_rejection(
+            source=WRITE_SOURCE,
+            request_id=request_id,
+            scenario_id=candidate.get("scenario_id") if isinstance(candidate, dict) else None,
+            reason=str(exc),
+            errors=exc.errors if isinstance(exc, InvalidCandidateError) else (),
+        )
+        raise HTTPException(
+            status_code=502,
+            detail=str(exc),
+            headers={"X-Request-ID": request_id},
+        ) from exc
+
+    return WrittenDraft(model=generated.model, scenario=scenario)
 
 
 def validate_generated_candidate_scenario(

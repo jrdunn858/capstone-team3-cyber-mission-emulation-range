@@ -47,6 +47,17 @@ def no_database_on_app_startup(monkeypatch):
     monkeypatch.setattr(settings, 'migrate_on_startup', False)
 
 
+@pytest.fixture(autouse=True)
+def no_trial_cleanup_on_app_startup(monkeypatch):
+    """Starting the app in a test doesn't look for trial ranges left behind (3.7), which asks the real Docker.
+
+    Tests that check that step call it themselves, with Docker faked.
+    """
+    from ocmer.api import app as app_module
+
+    monkeypatch.setattr(app_module, '_start_removing_trials_left_behind', lambda: None)
+
+
 @pytest.fixture
 def empty_database_url(postgres_available, request):
     """The URL of a database that doesn't exist yet. It's dropped again after the test."""

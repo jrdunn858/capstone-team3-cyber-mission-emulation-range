@@ -13,6 +13,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from ocmer.api.schemas.ai_scenarios import ScenarioGenerateRequest
+from ocmer.api.schemas.runs import CleanupStatus, TestCaseResult
 from ocmer.api.schemas.scenarios import Scenario
 
 
@@ -32,8 +34,25 @@ class SavedScenario(BaseModel):
     approval_status: ApprovalStatus = Field(description="approved, since a person wrote the scenario.")
 
 
+# How Draft with AI makes a draft: copied from one of the approved templates (3.2), or written by the AI (3.7).
+DraftMode = Literal["template", "write"]
+
+
+class DraftRequest(ScenarioGenerateRequest):
+    """What POST /api/scenarios/drafts takes: the goal (1 to 1,000 characters), and how to draft it."""
+
+    mode: DraftMode = Field(
+        default="template",
+        description=(
+            "template, the default: the AI planner picks one of its approved templates for the goal and "
+            "copies its test cases. write: the AI writes the test cases and their steps for the goal "
+            "itself, within the authoring policy (3.7)."
+        ),
+    )
+
+
 class SavedDraft(SavedScenario):
-    """An AI draft that was just saved, waiting for a person to approve or reject it (5.5.2)."""
+    """An AI draft that was just saved, waiting for a person to approve or reject it (5.5.2, 3.7)."""
 
     scenario_id: str = Field(
         description="The draft's ID: the AI's, or with -2, -3... added when a saved scenario already has it."
@@ -44,8 +63,43 @@ class SavedDraft(SavedScenario):
     approval_status: ApprovalStatus = Field(
         description="pending_approval: it can't be run until a person approves it on its review page."
     )
-    template_id: str = Field(description="The AI catalog template the draft was made from.")
+    mode: DraftMode = Field(description="How it was drafted: template or write.")
+    template_id: str | None = Field(
+        description="The AI catalog template the draft was copied from; null for a draft the AI wrote."
+    )
     model: str = Field(description="The Ollama model that drafted it.")
+
+
+class StepFlag(BaseModel):
+    """Something a reviewer should look at in one step of a draft the AI wrote (3.7). A hint, not a refusal."""
+
+    test_case_id: str
+    step: int = Field(ge=1, description="The step's number in its test case, from 1.")
+    kind: Literal[
+        "no_check", "reads_only", "prints_expected", "grep_finds_itself", "missing_command", "changes_target"
+    ] = Field(
+        description=(
+            "no_check: the command can't fail and there's no expected text. reads_only: it only reads, with no "
+            "expected text, so nothing it says is checked. prints_expected: the expected text is in a command "
+            "that prints it. grep_finds_itself: ps piped to grep, which finds the grep itself. missing_command: "
+            "it runs a command its container doesn't have, so it fails every time, or with ! passes every "
+            "time. changes_target: it changes the target."
+        )
+    )
+    message: str = Field(description="What to look at, in words.")
+
+
+class DraftOriginInfo(BaseModel):
+    """Where an AI draft came from (3.7), for its review page."""
+
+    mode: DraftMode = Field(description="template: copied from an approved template. write: written by the AI.")
+    goal: str = Field(description="The goal the draft was made for, as typed.")
+    model: str = Field(description="The Ollama model that drafted it.")
+    template_id: str | None = Field(description="The template it was copied from; null for a draft the AI wrote.")
+    flags: list[StepFlag] = Field(
+        default_factory=list,
+        description="For a draft the AI wrote: what a reviewer should look at, step by step. Empty otherwise.",
+    )
 
 
 class ApprovalCounts(BaseModel):
@@ -112,11 +166,31 @@ class PlanDecision(BaseModel):
     reason: str | None = Field(description="Why it was rejected, or the note left with an approval.")
 
 
+class ScenarioTrial(BaseModel):
+    """How a draft did when it was tried once on a scratch range (3.7). Nothing about it is saved."""
+
+    scenario_id: str
+    range_id: str = Field(description="The scratch range it ran on (trial-...), removed again when the trial ended.")
+    passed: bool = Field(description="Whether every test case passed.")
+    test_cases: list[TestCaseResult] = Field(
+        description="Each test case's result, in the scenario's order, in the shape a run's test case results have."
+    )
+    error: str | None = Field(description="Why the scratch range couldn't be started; null when it started.")
+    cleanup_status: CleanupStatus = Field(
+        description="verified when nothing of the scratch range was left, failed otherwise."
+    )
+    cleanup_error: str | None = Field(description="What was left behind, or why that couldn't be checked.")
+
+
 class SavedScenarioDetail(BaseModel):
-    """A saved scenario's contents and its approval decision (5.5.5)."""
+    """A saved scenario's contents and its approval decision (5.5.5), and where an AI draft came from (3.7)."""
 
     scenario: Scenario = Field(description="The scenario as saved, in the shape POST /api/scenarios takes.")
     approval: PlanDecision = Field(description="Its approval status and decision, as approve and reject return them.")
+    ai: DraftOriginInfo | None = Field(
+        default=None,
+        description="Where it came from, when Draft with AI made it; null for a scenario a person wrote.",
+    )
 
 
 class ExampleScenario(BaseModel):

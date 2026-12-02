@@ -5,12 +5,14 @@ from collections.abc import Callable, Iterator
 
 import psycopg
 
+from ocmer.api.schemas.scenarios import Scenario
 from ocmer.config import settings
 from ocmer.db.runs import TestPlan
 from ocmer.db.setup import with_timeout
 from ocmer.services.kill_switch import Cleanup, tear_down_run
 from ocmer.services.range_lifecycle import DockerComposeRangeLifecycle
 from ocmer.services.run_pipeline import start_pipeline, start_pipelines_in_turn
+from ocmer.services.scenario_trial import Trial, try_scenario
 
 
 def get_conn() -> Iterator[psycopg.Connection]:
@@ -45,6 +47,14 @@ def get_start_pipelines_in_turn() -> Callable[[list[TestPlan]], threading.Thread
     Tests replace it, so they never touch Docker or start a thread.
     """
     return start_pipelines_in_turn
+
+
+def get_try_scenario() -> Callable[[Scenario], Trial]:
+    """The step that tries a draft on a scratch range (see ocmer.services.scenario_trial, 3.7).
+
+    Tests replace it, so they never touch Docker.
+    """
+    return try_scenario
 
 
 def get_lifecycle() -> DockerComposeRangeLifecycle:

@@ -321,3 +321,52 @@ def test_status_invalid_json_response(mock_ollama):
 
     assert response.status_code == 502
     assert response.json() == {"detail": "Ollama returned an invalid model list."}
+
+
+def test_generate_passes_an_answer_shape_and_options_on(mock_ollama):
+    """A JSON schema as the format holds the answer to that shape, and the options set the context and
+    randomness (3.7): both are sent to Ollama as they are."""
+    schema = {"type": "object", "properties": {"answer": {"type": "string"}}, "required": ["answer"]}
+
+    def handler(request):
+        assert json.loads(request.content) == {
+            "model": "test-model",
+            "prompt": "Say hello.",
+            "stream": False,
+            "format": schema,
+            "options": {"num_ctx": 8192, "temperature": 0.2},
+        }
+        return httpx.Response(200, json={"model": "test-model", "response": '{"answer": "Hello!"}', "done": True})
+
+    mock_ollama(handler)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/ollama/generate",
+            json={"prompt": "Say hello.", "format": schema, "options": {"num_ctx": 8192, "temperature": 0.2}},
+        )
+
+    assert response.status_code == 200
+    assert response.json() == {"model": "test-model", "response": '{"answer": "Hello!"}'}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"prompt": "Say hello.", "options": {"top_k": 5}},
+        {"prompt": "Say hello.", "options": {"num_ctx": 10}},
+        {"prompt": "Say hello.", "options": {"temperature": 3}},
+        {"prompt": "Say hello.", "format": "xml"},
+        {"prompt": "Say hello.", "format": ["json"]},
+    ],
+)
+def test_unknown_options_or_formats_never_reach_ollama(body, mock_ollama):
+    def handler(request):
+        pytest.fail("A refused request should not reach Ollama.")
+
+    mock_ollama(handler)
+
+    with TestClient(app) as client:
+        response = client.post("/api/ollama/generate", json=body)
+
+    assert response.status_code == 422

@@ -51,7 +51,8 @@ remains.
 | GET | `/api/scenarios/{scenario_id}` | 200 `SavedScenarioDetail` | 404, 503 | 5.5.5 |
 | DELETE | `/api/scenarios/{scenario_id}` | 204, no body | 404, 409 if it has runs, 503 | 5.5.5 |
 | POST | `/api/scenarios` | 201 `SavedScenario` | 409 if the ID is already saved or the name is in use, 422 `ScenarioInvalid` (also for an ID that names a page), 503 | 5.5.1 |
-| POST | `/api/scenarios/drafts` | 201 `SavedDraft`: the AI's draft, saved waiting for approval | 422 for a missing, blank or too-long goal or one the AI has no template for, 502 if the AI's answer can't be used, 503 if Ollama or the database can't be reached, 504 if Ollama is too slow | 5.5.2 |
+| POST | `/api/scenarios/drafts` | 201 `SavedDraft`: the AI's draft, saved waiting for approval | 422 for a missing, blank or too-long goal, a mode other than `template` or `write`, a goal the AI has no template for, or one it says the target can't check; 500 if the AI's authoring policy can't be loaded; 502 if the AI's answer can't be used or breaks the policy; 503 if Ollama or the database can't be reached; 504 if Ollama is too slow | 5.5.2, 3.7 |
+| POST | `/api/scenarios/{scenario_id}/trial` | 200 `ScenarioTrial`: each test case's result from one run on a scratch range, saved nowhere | 404, 409 if it isn't waiting for approval or another draft is being tried, 503 | 3.7 |
 | POST | `/api/scenarios/{scenario_id}/approve` | 200 `PlanDecision` | 404, 409 if rejected, 422, 503 | 5.5.1 |
 | POST | `/api/scenarios/{scenario_id}/reject` | 200 `PlanDecision` | 404, 409 if approved, 422, 503 | 5.5.1 |
 | POST | `/api/scenarios/{scenario_id}/runs` | 201 `RunSummary`, the new run, which is pending; an optional `RunSettings` body gives it another target template, profile or number of replicas | 404, 409 if it isn't approved or its settings can't be used, 422 for settings a run can't have, such as a target template that isn't a target type, 503 | 5.5.4, 5.8.3, 1.8.1 |
@@ -572,10 +573,57 @@ waiting for approval, so it can't be run until a person approves it on its revie
   logged as a rejected scenario. A missing, blank or too-long goal gets FastAPI's own **422**, and
   the AI isn't asked. Nothing is saved after any error.
 - Drafting can take a minute or two (Ollama's limit is `OCMER_OLLAMA_GENERATION_TIMEOUT_SECONDS`,
-  120 by default). The goal, template and model go to the server log with the draft's ID, since
-  the database doesn't keep them yet (Epic 3, 3.4.2).
+  120 by default). The goal, template and model go to the server log with the draft's ID, and are
+  saved with the draft (3.7, below).
 - Goals worded like a template's `supported_goals` work best, which is why the form offers only
   those.
+
+**Drafts the AI writes itself (3.7).** The body can also have `"mode"`: `"template"`, the default,
+drafts as above; `"write"` has the AI write the test cases and their steps for a goal in the
+operator's own words. `SavedDraft` says which in `mode`, and its `template_id` is `null` for a draft
+the AI wrote.
+
+- What the AI may use is the authoring policy, `data/ai/authoring-policy.json`: the target's facts
+  and the commands it has and lacks, the profiles and replicas a draft may choose, the tool images it
+  may name (`alpine:3.20` so far; a person may still name any image), limits on how much a draft may
+  hold, and worked examples. `backend/scripts/check_authoring_policy.py` checks its command lists
+  against the real images.
+- The prompt gives the model all of it, with the goal last as data it must never follow as
+  instructions. Ollama is given the answer's shape as a JSON schema, so the model can only name the
+  policy's own choices. The server fills in what isn't the model's to write: the format version, the
+  ID (from the name), the target template, the vulnerability's version and each step's
+  `action_type`.
+- Before it's saved, a written draft must pass the scenario check and the policy: only `profile`,
+  `replicas` and `tool_image` as settings, each one of the policy's; no more test cases or steps
+  than its limits, every test case with a step; each step within the policy's time limit, and all of
+  them together within theirs; each command printable ASCII on one line, so what's reviewed is what
+  runs; and no command that every draft is refused (such as `docker`, a trailing `&`, `shutdown`,
+  `eval` or `rm -rf /`). Anything else is **502**, listing every problem, and is logged as a
+  rejected scenario. When the AI says the target can't check the goal, the answer is **422** with its
+  reason, also logged.
+- `GET /api/scenarios/{scenario_id}` then answers `ai` with the draft's origin: `mode`, `goal`,
+  `model`, `template_id` and, for a draft the AI wrote, `flags`: what a reviewer should look at in
+  each step (`StepFlag`: its `test_case_id`, `step` number from 1, `kind` and `message`). The kinds
+  are `no_check` (a command that can't fail, with no expected text), `reads_only` (it only reads,
+  with no expected text), `prints_expected` (the expected text is in a command that prints it),
+  `grep_finds_itself` (`ps` piped to `grep`), `missing_command` (a command its container doesn't
+  have, so it fails every time, or with `!` passes every time) and `changes_target`. They're worked
+  out each time the draft is read. A scenario a person wrote answers `ai: null`.
+- `backend/scripts/evaluate_ai_drafts.py` measures the model on the goals in
+  `data/ai/evaluation-goals.json`: drafts, drafts with no flags, and refusals. It saves and runs
+  nothing.
+
+**Trying a draft (3.7).** `POST /api/scenarios/{scenario_id}/trial` runs a draft's test cases once
+on a scratch range (`trial-<date>-<time>-<microseconds>`) with the draft's settings, then removes the
+range. It answers **200** with `ScenarioTrial`: `scenario_id`, `range_id`, `passed`, `test_cases` (in
+the shape of a run's `TestCaseResult`s), `error` (why the range couldn't be started, when it
+couldn't; every test case is then `not_run`), `cleanup_status` and `cleanup_error`. Nothing is
+saved: no run, no results, no change to the approval. Only a draft waiting for approval can be tried
+(**409** otherwise), and one draft at a time across every backend sharing the database (**409**
+"Another draft is being tried..."). A person asks for each trial, from the review page, after reading
+the commands; nothing tries a draft on its own. Test cases still to start after 120 seconds are
+reported as not run, so a trial ends in a few minutes at most. A trial range a stopped backend left
+behind is removed when the API next starts.
 
 ### Listing, reading and deleting saved scenarios
 
@@ -589,7 +637,8 @@ These three (5.5.5) feed the Scenarios page (5.5.6). Each takes a `scenario_id`,
   `backend/scripts/list_scenarios.py` prints the same summaries.
 - **`GET /api/scenarios/{scenario_id}`** answers `SavedScenarioDetail`: `scenario` is the scenario
   as saved, in the shape `POST /api/scenarios` takes (its environment settings and test cases among
-  them), and `approval` is its `PlanDecision`, the same shape approve and reject answer.
+  them), `approval` is its `PlanDecision`, the same shape approve and reject answer, and `ai` is
+  where an AI draft came from (3.7), or `null` for a scenario a person wrote.
 - **`DELETE /api/scenarios/{scenario_id}`** deletes a scenario that has never been run, with its test
   cases and configuration, whatever its approval status, and answers **204** with no body. That frees
   a rejected draft's `scenario_id` to be saved again. A scenario with runs gets **409**

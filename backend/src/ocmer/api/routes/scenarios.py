@@ -12,7 +12,9 @@ GET /api/scenarios/schema serves with the allowed target templates listed, and
 GET /api/scenarios/examples lists the example scenarios the form can start
 from, with the goals the AI templates support. POST /api/scenarios/drafts has
 the AI planner (Epic 3) draft a scenario for one of those goals and saves it
-waiting for approval, for the form's Draft with AI box. Saved scenarios can be listed,
+waiting for approval, for the form's Draft with AI box, or has the AI write the
+test cases and steps for a goal in the operator's own words (3.7); either way the
+draft's origin is saved with it, for its review page. Saved scenarios can be listed,
 read and, until they're run, deleted (5.5.5). An approved one can be run (5.5.4):
 its run is created here and carried out in the background by the run pipeline
 (ocmer.services.run_pipeline). A run can be given another profile or number of
@@ -31,16 +33,18 @@ import psycopg
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response, status
 from fastapi.concurrency import run_in_threadpool
 
-from ocmer.api.deps import get_conn, get_start_pipeline, get_start_pipelines_in_turn
-from ocmer.api.routes.ollama import generate_scenario
+from ocmer.api.deps import get_conn, get_start_pipeline, get_start_pipelines_in_turn, get_try_scenario
+from ocmer.api.routes.ollama import generate_scenario, write_scenario
 from ocmer.api.schemas import run_examples, scenario_examples
 from ocmer.api.schemas.ai_scenarios import ScenarioGenerateRequest
 from ocmer.api.schemas.common import ErrorResponse, example_response
-from ocmer.api.schemas.runs import RunSettings, RunsToCompare, RunsToCompareRequest, RunSummary
+from ocmer.api.schemas.runs import RunSettings, RunsToCompare, RunsToCompareRequest, RunSummary, TestCaseResult
 from ocmer.api.schemas.saved_scenarios import (
     ApprovalCounts,
     ApprovalStatus,
     ApproveRequest,
+    DraftOriginInfo,
+    DraftRequest,
     ExampleScenario,
     PlanDecision,
     RejectRequest,
@@ -49,9 +53,12 @@ from ocmer.api.schemas.saved_scenarios import (
     SavedScenarioDetail,
     ScenarioInvalid,
     ScenarioSummary,
+    ScenarioTrial,
+    StepFlag,
 )
 from ocmer.api.schemas.scenarios import Scenario
 from ocmer.db import approvals
+from ocmer.db.ai_drafts import DraftOrigin, get_draft_origin, record_draft_origin
 from ocmer.db.approvals import PlanAlreadyDecided, PlanNotFound, count_plans_by_approval, decide_plan, get_plan_decision
 from ocmer.db.run_queries import get_run_detail
 from ocmer.db.runs import (
@@ -73,12 +80,15 @@ from ocmer.db.scenarios import (
 )
 from ocmer.services import target_types
 from ocmer.services.example_scenarios import list_example_scenarios
+from ocmer.services.scenario_generation import load_authoring_policy
 from ocmer.services.scenario_rejection import log_scenario_rejection
+from ocmer.services.scenario_trial import Trial, release_trial_lock, try_trial_lock
 from ocmer.services.scenario_validation import (
     EPIC1_TEMPLATE_CATALOG,
     ScenarioValidationError,
     ValidationIssue,
     load_scenario_schema,
+    review_flags,
     validate_candidate_scenario,
     validate_scenario,
 )
@@ -359,13 +369,14 @@ def _first_free(value: str, taken: Callable[[str], bool], suffix: Callable[[int]
         number += 1
 
 
-def _save_draft(conn: psycopg.Connection, draft: Scenario) -> Scenario:
+def _save_draft(conn: psycopg.Connection, draft: Scenario, origin: DraftOrigin) -> Scenario:
     """Save an AI draft waiting for approval, under an ID and a name no saved scenario has (5.5.2).
 
     The AI often keeps its template's ID and name, which an earlier draft, or the template saved from
     the examples, may already have. A draft never replaces a saved scenario (save_scenario's
     update_existing stays False), so it gets the first free ID with -2, -3... added and a name with
-    (2), (3)... added instead. If another save takes them first, the next free ones are tried.
+    (2), (3)... added instead. If another save takes them first, the next free ones are tried. Where
+    it came from is recorded with it, in the same transaction, so a draft is never saved without it (3.7).
     """
     for _ in range(DRAFT_SAVE_TRIES):
         saved = list_saved_scenarios(conn)
@@ -385,7 +396,9 @@ def _save_draft(conn: psycopg.Connection, draft: Scenario) -> Scenario:
             }
         )
         try:
-            save_scenario(conn, free, approval_status=ApprovalStatus.PENDING_APPROVAL.value)
+            with conn.transaction():
+                save_scenario(conn, free, approval_status=ApprovalStatus.PENDING_APPROVAL.value)
+                record_draft_origin(conn, free.scenario_id, origin)
         except ScenarioAlreadyExists:
             continue
         return free
@@ -406,13 +419,20 @@ def _save_draft(conn: psycopg.Connection, draft: Scenario) -> Scenario:
             scenario_examples.SAVED_DRAFT,
         ),
         422: example_response(
-            "The goal is missing, blank or over 1,000 characters, or the AI planner has no template for it. "
-            "Nothing was saved.",
+            "The goal is missing, blank or over 1,000 characters; the AI planner has no template for it; or, "
+            "when the AI writes the draft, it says the target can't check the goal. Nothing was saved.",
             scenario_examples.DRAFT_UNSUPPORTED_GOAL,
             ErrorResponse,
         ),
+        500: example_response(
+            "The AI's authoring policy (data/ai/authoring-policy.json) or an example it names can't be loaded. "
+            "Nothing was saved.",
+            scenario_examples.DRAFT_POLICY_UNAVAILABLE,
+            ErrorResponse,
+        ),
         502: example_response(
-            "The AI's answer couldn't be used as a scenario. Nothing was saved. Trying again often works.",
+            "The AI's answer couldn't be used as a scenario, or a draft it wrote breaks the authoring policy. "
+            "Nothing was saved. Trying again often works.",
             scenario_examples.DRAFT_UNUSABLE,
             ErrorResponse,
         ),
@@ -428,55 +448,77 @@ def _save_draft(conn: psycopg.Connection, draft: Scenario) -> Scenario:
 )
 async def draft_scenario_endpoint(
     request: Annotated[
-        ScenarioGenerateRequest, Body(openapi_examples={"goal": {"value": scenario_examples.DRAFT_REQUEST}})
+        DraftRequest,
+        Body(
+            openapi_examples={
+                "goal": {"summary": "From a template", "value": scenario_examples.DRAFT_REQUEST},
+                "write": {"summary": "Written by the AI", "value": scenario_examples.DRAFT_WRITE_REQUEST},
+            }
+        ),
     ],
     conn: Annotated[psycopg.Connection, Depends(get_conn)],
 ) -> SavedDraft:
-    """Draft a scenario for a goal with the AI planner and save it waiting for approval (5.5.2).
+    """Draft a scenario for a goal with AI and save it waiting for approval (5.5.2, 3.7).
 
-    The New scenario form's Draft with AI box sends one of the goals the AI templates support, which
-    GET /api/scenarios/examples lists. The AI planner (POST /api/ollama/scenario, Epic 3) picks a
-    template and drafts the scenario, and its errors are answered as they are. The draft is checked with
-    the shared validator, then saved waiting for approval: it can't be run until a person approves it on
-    its review page, and the form's own save, which approves, isn't used. It never replaces a saved
-    scenario: when its ID or name is taken, -2 or (2) and so on is added. The goal, template and model
-    go to the server log, since the database doesn't keep them yet.
+    The New scenario form's Draft with AI box drafts in one of two ways:
+
+    - mode "template", the default: the goal is one of the AI templates' supported goals, which
+      GET /api/scenarios/examples lists. The AI planner (POST /api/ollama/scenario, Epic 3) picks a
+      template and copies its test cases, and its errors are answered as they are.
+    - mode "write": the goal is in the operator's own words, and the AI writes the test cases and
+      their steps itself, within the authoring policy (ocmer.api.routes.ollama.write_scenario). It
+      answers 422 with the AI's reason when it says the target can't check the goal, and 502 when a
+      draft breaks the policy.
+
+    The draft is checked with the shared validator, then saved waiting for approval: it can't be run
+    until a person approves it on its review page, and the form's own save, which approves, isn't used.
+    It never replaces a saved scenario: when its ID or name is taken, -2 or (2) and so on is added.
+    How it was drafted, the goal and the model are saved with it, for the review page.
     """
-    drafted = await generate_scenario(request)
+    if request.mode == "write":
+        written = await write_scenario(request.goal)
+        draft, model, template_id = written.scenario, written.model, None
+    else:
+        drafted = await generate_scenario(ScenarioGenerateRequest(goal=request.goal))
+        try:
+            draft = validate_candidate_scenario(drafted.candidate)
+        except ScenarioValidationError as error:
+            candidate_id = drafted.candidate.get("scenario_id")
+            log_scenario_rejection(
+                source="POST /api/scenarios/drafts",
+                scenario_id=candidate_id if isinstance(candidate_id, str) else None,
+                template_id=drafted.template_id,
+                reason=str(error),
+                errors=error.errors,
+            )
+            raise HTTPException(
+                status.HTTP_502_BAD_GATEWAY,
+                detail=f"The AI's draft isn't a valid scenario, so nothing was saved. {error}",
+            ) from None
+        model, template_id = drafted.model, drafted.template_id
+    origin = DraftOrigin(mode=request.mode, goal=request.goal, model=model, template_id=template_id)
     try:
-        draft = validate_candidate_scenario(drafted.candidate)
-    except ScenarioValidationError as error:
-        candidate_id = drafted.candidate.get("scenario_id")
-        log_scenario_rejection(
-            source="POST /api/scenarios/drafts",
-            scenario_id=candidate_id if isinstance(candidate_id, str) else None,
-            template_id=drafted.template_id,
-            reason=str(error),
-            errors=error.errors,
-        )
-        raise HTTPException(
-            status.HTTP_502_BAD_GATEWAY, detail=f"The AI's draft isn't a valid scenario, so nothing was saved. {error}"
-        ) from None
-    try:
-        saved = await run_in_threadpool(_save_draft, conn, draft)
+        saved = await run_in_threadpool(_save_draft, conn, draft, origin)
     except UnknownTargetTemplate as error:
         raise HTTPException(
             status.HTTP_502_BAD_GATEWAY,
             detail=f"The AI's draft uses a target template this server doesn't have, so nothing was saved. {error}",
         ) from None
     logger.info(
-        "AI draft %s saved waiting for approval (goal %r, template %s, model %s)",
+        "AI draft %s saved waiting for approval (mode %s, goal %r, template %s, model %s)",
         saved.scenario_id,
+        request.mode,
         request.goal,
-        drafted.template_id,
-        drafted.model,
+        template_id,
+        model,
     )
     return SavedDraft(
         scenario_id=saved.scenario_id,
         scenario_name=saved.scenario_name,
         approval_status=ApprovalStatus.PENDING_APPROVAL,
-        template_id=drafted.template_id,
-        model=drafted.model,
+        mode=request.mode,
+        template_id=template_id,
+        model=model,
     )
 
 
@@ -542,12 +584,93 @@ def reject_scenario(
     return _decide(conn, scenario_id, "rejected", request)
 
 
+@router.post(
+    "/{scenario_id}/trial",
+    response_model=ScenarioTrial,
+    summary="Try a draft on a scratch range",
+    responses={
+        200: example_response(
+            "How each test case turned out. The scratch range is removed again, and nothing is saved.",
+            scenario_examples.SCENARIO_TRIAL,
+        ),
+        404: SCENARIO_NOT_FOUND,
+        409: example_response(
+            "The scenario isn't waiting for approval, or another draft is being tried.",
+            scenario_examples.TRIAL_BUSY,
+            ErrorResponse,
+        ),
+        503: DATABASE_UNAVAILABLE,
+    },
+)
+def try_scenario_endpoint(
+    scenario_id: str,
+    conn: Annotated[psycopg.Connection, Depends(get_conn)],
+    try_draft: Annotated[Callable[[Scenario], Trial], Depends(get_try_scenario)],
+) -> ScenarioTrial:
+    """Run a draft's test cases once on a scratch range, so its reviewer sees how they turn out (3.7).
+
+    Only a scenario waiting for approval can be tried: its review page's Try it asks for this, after a
+    person has read its commands. The range has the draft's settings and is removed again afterwards,
+    and nothing is saved: no run record, no results, no change to the approval. A trial can take a
+    couple of minutes; test cases still to start when its time runs out are reported as not run. One
+    draft is tried at a time, on every backend sharing this database, so another trial gets a 409. If
+    the range can't be started, the answer says why, with every test case not run.
+    """
+    decision, scenario = _saved_scenario(conn, scenario_id)
+    if decision.approval_status != ApprovalStatus.PENDING_APPROVAL.value:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            detail=f"Scenario {scenario_id} is {decision.approval_status}; only a draft waiting for approval can be tried",
+        )
+    if not try_trial_lock(conn):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, detail="Another draft is being tried. Try again when it's finished."
+        )
+    try:
+        trial = try_draft(scenario)
+    finally:
+        release_trial_lock(conn)
+    logger.info("Draft %s tried on %s: passed=%s, cleanup %s", scenario_id, trial.range_id, trial.passed, trial.cleanup.status)
+    return ScenarioTrial(
+        scenario_id=scenario_id,
+        range_id=trial.range_id,
+        passed=trial.passed,
+        test_cases=[
+            TestCaseResult(
+                test_case_id=result.test_case_id,
+                action=result.action,
+                expected_outcome=result.expected_outcome,
+                actual_outcome=result.actual_outcome,
+                result=result.result,
+                duration_seconds=result.duration_seconds,
+            )
+            for result in trial.results
+        ],
+        error=trial.error,
+        cleanup_status=trial.cleanup.status,
+        cleanup_error=trial.cleanup.error,
+    )
+
+
 @router.get(
     "/{scenario_id}",
     response_model=SavedScenarioDetail,
     summary="Get a saved scenario and its approval decision",
     responses={
-        200: example_response("The scenario as saved, and its approval decision.", scenario_examples.SCENARIO_DETAIL),
+        200: {
+            "description": "The scenario as saved, its approval decision, and where it came from when AI drafted it.",
+            "content": {
+                "application/json": {
+                    "examples": {
+                        "written_by_a_person": {"value": scenario_examples.SCENARIO_DETAIL},
+                        "written_by_the_ai": {
+                            "summary": "A draft the AI wrote, waiting for review (3.7)",
+                            "value": scenario_examples.WRITTEN_DRAFT_DETAIL,
+                        },
+                    }
+                }
+            },
+        },
         404: SCENARIO_NOT_FOUND,
         503: DATABASE_UNAVAILABLE,
     },
@@ -555,7 +678,20 @@ def reject_scenario(
 def get_scenario(scenario_id: str, conn: Annotated[psycopg.Connection, Depends(get_conn)]) -> SavedScenarioDetail:
     """A saved scenario's environment settings, test cases and approval decision (5.5.5).
 
-    The scenario is looked up by its scenario_id, never by its name.
+    The scenario is looked up by its scenario_id, never by its name. A draft Draft with AI made also
+    says how it was drafted, for what goal and by which model, and one the AI wrote what a reviewer
+    should look at in its steps (3.7).
+    """
+    decision, scenario = _saved_scenario(conn, scenario_id)
+    return SavedScenarioDetail(
+        scenario=scenario, approval=_as_plan_decision(decision), ai=_draft_info(get_draft_origin(conn, scenario_id), scenario)
+    )
+
+
+def _saved_scenario(conn: psycopg.Connection, scenario_id: str) -> tuple[approvals.PlanDecision, Scenario]:
+    """A saved scenario and its approval decision, by its scenario_id, or a 404 when no scenario has that ID.
+
+    A saved scenario that no longer passes the scenario check is a 500.
     """
     decision = get_plan_decision(conn, scenario_id)
     try:
@@ -569,9 +705,34 @@ def get_scenario(scenario_id: str, conn: Annotated[psycopg.Connection, Depends(g
         raise HTTPException(
             status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Saved scenario {scenario_id} no longer passes the scenario check"
         ) from None
-    if scenario is None or scenario.scenario_id != scenario_id:
+    if decision is None or scenario is None or scenario.scenario_id != scenario_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=f"Scenario {scenario_id} not found")
-    return SavedScenarioDetail(scenario=scenario, approval=_as_plan_decision(decision))
+    return decision, scenario
+
+
+def _draft_info(origin: DraftOrigin | None, scenario: Scenario) -> DraftOriginInfo | None:
+    """Where a draft came from, as its page shows it: for one the AI wrote, with what to look at in each step (3.7).
+
+    The flags are worked out each time the draft is read, so a change to their rules, or to the
+    authoring policy they're checked against, applies to drafts already saved. If the policy can't be
+    loaded, the flags that need it are left out, and the server log says why.
+    """
+    if origin is None:
+        return None
+    flags = []
+    if origin.mode == "write":
+        try:
+            policy = load_authoring_policy()
+        except (OSError, ValueError) as error:
+            logger.warning("Review flags for %s worked out without the authoring policy: %s", scenario.scenario_id, error)
+            policy = None
+        flags = [
+            StepFlag(test_case_id=flag.test_case_id, step=flag.step, kind=flag.kind, message=flag.message)
+            for flag in review_flags(scenario, policy)
+        ]
+    return DraftOriginInfo(
+        mode=origin.mode, goal=origin.goal, model=origin.model, template_id=origin.template_id, flags=flags
+    )
 
 
 @router.delete(
