@@ -534,7 +534,14 @@ def test_cli_run_scenario_creates_run_record_and_hands_test_plan_to_lifecycle(
             self.calls = []
             self.fail_on_create = fail_on_create
 
-        def create(self, range_id: str, profile: str = "baseline", replicas: int = 1, tool_image: str | None = None):
+        def create(
+            self,
+            range_id: str,
+            profile: str = "baseline",
+            replicas: int = 1,
+            tool_image: str | None = None,
+            target_type: str = "linux-basic",
+        ):
             self.calls.append(("create", range_id, profile, replicas))
             if self.fail_on_create:
                 raise RangeError("docker daemon unavailable")

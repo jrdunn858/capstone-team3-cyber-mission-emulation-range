@@ -62,8 +62,18 @@ def test_the_format_is_the_file_scenarios_are_checked_against(client):
 def test_target_template_lists_the_templates_saving_accepts(client):
     field = client.get("/api/scenarios/schema").json()["properties"]["target_template"]
 
-    assert field["enum"] == sorted(EPIC1_TEMPLATE_CATALOG) == ["linux-basic"]
-    # The only template is the default, so the New scenario form starts with it chosen.
+    # The target types (1.8.1): the Linux target, and the one with an SSH server (1.8.5).
+    assert field["enum"] == sorted(EPIC1_TEMPLATE_CATALOG) == ["linux-basic", "linux-ssh"]
+    # More than one, so the New scenario form makes the user choose.
+    assert "default" not in field
+
+
+def test_with_only_one_template_it_is_chosen_beforehand(client, monkeypatch):
+    monkeypatch.setattr(scenario_routes, "EPIC1_TEMPLATE_CATALOG", frozenset({"linux-basic"}))
+
+    field = client.get("/api/scenarios/schema").json()["properties"]["target_template"]
+
+    assert field["enum"] == ["linux-basic"]
     assert field["default"] == "linux-basic"
 
 

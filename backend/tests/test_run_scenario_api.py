@@ -5,6 +5,7 @@ these tests never touch Docker or start a thread. The last two use the real one,
 their own and a fake Docker. Needs a running PostgreSQL (see README). Skipped if it can't connect.
 """
 
+import dataclasses
 import json
 import logging
 import re
@@ -24,7 +25,7 @@ from ocmer.db.approvals import PlanNotFound, decide_plan
 from ocmer.db.run_queries import get_run_detail
 from ocmer.db.scenarios import save_scenario
 from ocmer.db.setup import prepare_database
-from ocmer.services import range_lifecycle
+from ocmer.services import target_types
 from ocmer.services.run_pipeline import start_pipeline
 from ocmer.services.scenario_validation import ScenarioValidationError
 
@@ -243,7 +244,7 @@ def test_the_app_starts_the_real_pipeline():
 
 @pytest.mark.parametrize(("profile", "ends_as"), [("baseline", "failed"), ("lab", "error")])
 def test_the_run_is_saved_before_the_pipeline_starts_and_is_carried_out(
-    empty_database_url, example_data, docker, lifecycle, monkeypatch, profile, ends_as
+    empty_database_url, example_data, docker, lifecycle, monkeypatch, target_type_catalog, profile, ends_as
 ):
     """The endpoint's own connection saves the run, and the pipeline reads it on another.
 
@@ -252,8 +253,10 @@ def test_the_run_is_saved_before_the_pipeline_starts_and_is_carried_out(
     """
     if ends_as == "error":
         # An environment that can't start. The scenario format only allows the lifecycle's profiles
-        # (2.6.1), so the lifecycle loses one here.
-        monkeypatch.delitem(range_lifecycle.PROFILE_CONFIG_DIRS, profile)
+        # (2.6.1), so the scenario's target type (1.8.1) loses one here.
+        linux = target_types.get_target_type("linux-basic")
+        others = {name: folder for name, folder in linux.profiles.items() if name != profile}
+        target_type_catalog(dataclasses.replace(linux, profiles=others))
     prepare_database(empty_database_url)
     monkeypatch.setattr(settings, "database_url", empty_database_url)
     with psycopg.connect(empty_database_url) as setup:

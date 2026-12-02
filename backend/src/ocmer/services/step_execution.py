@@ -52,7 +52,9 @@ from ocmer.db.runs import TestPlan, record_test_result
 from ocmer.services.attacker_event_log import AttackerEventLog
 from ocmer.services.attacker_event_recorder import AttackerEventRecorder
 from ocmer.services.attacker_events import AttackerAction
+from ocmer.services import target_types
 from ocmer.services.range_lifecycle import TARGET_ROLE, TOOL_ROLE
+from ocmer.services.target_types import TargetType, TargetTypeError
 
 # The run pipeline's logger, so the run's records stay together in lifecycle.log.
 logger = logging.getLogger("ocmer.lifecycle")
@@ -180,6 +182,8 @@ def execute_test_case(
     steps = test_case.steps or []
     if not steps:
         return CaseOutcome("not_run", NO_STEPS, None)
+    # What the targets are, as the lifecycle's start reports it (1.8.1): it says how a command runs in them.
+    target = target_types.TARGET_TYPES.get(environment.get("target_type", target_types.DEFAULT_TARGET_TYPE))
 
     blocks: list[str] = []
     seconds = 0.0
@@ -204,7 +208,7 @@ def execute_test_case(
             test_case_id=test_case.test_case_id,
             detail=f"In {place}: {step.command}",
         )
-        step_run = run_step(container, step)
+        step_run = run_step(container, step, target=None if step.runs_in_tool else target)
         seconds += step_run.seconds
         verdict, step_result = _judge(step, step_run)
         blocks.append(_describe(f"{heading}, in {place}: {step.command}", verdict, step_run))
@@ -220,10 +224,19 @@ def execute_test_case(
     return CaseOutcome(result, _bounded("\n\n".join(blocks), OUTCOME_MAX_CHARS), round(seconds, 3))
 
 
-def run_step(container: str, step: TestStep) -> StepRun:
-    """Run a step's command once with docker exec, under the step's time limit, and report how it went."""
+def run_step(container: str, step: TestStep, target: TargetType | None = None) -> StepRun:
+    """Run a step's command once with docker exec, under the step's time limit, and report how it went.
+
+    target is the container's target type (1.8.1), which says how a command runs in it; None for the
+    tool container, or a target whose type isn't known, where it runs with sh and timeout. A target
+    type that can't run a command gives the step a problem saying so, and Docker isn't asked.
+    """
     limit = step.time_limit_seconds
-    argv = [*DOCKER_COMMAND, "exec", container, "timeout", "-s", "KILL", str(limit), "sh", "-c", step.command]
+    try:
+        command = target_types.command_argv(target, step.command, limit)
+    except TargetTypeError as error:
+        return StepRun(problem=str(error))
+    argv = [*DOCKER_COMMAND, "exec", container, *command]
     started = time.monotonic()
     try:
         process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)

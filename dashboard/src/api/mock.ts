@@ -145,11 +145,12 @@ const DATABASE_UNAVAILABLE = 'The database is not reachable.'
 
 /**
  * The target templates a scenario can name, as the backend checks them (EPIC1_TEMPLATE_CATALOG in
- * backend/src/ocmer/services/scenario_validation.py). The format is served with them as
+ * backend/src/ocmer/services/scenario_validation.py): the target types in
+ * backend/src/ocmer/services/target_types.py (1.8.1). The format is served with them as
  * target_template's allowed values (servedSchema), so the New scenario form offers only these.
  * scn-c's linux-hardened isn't one, so a request that names it is refused, as the backend refuses it.
  */
-const TARGET_TEMPLATES = ['linux-basic']
+const TARGET_TEMPLATES = ['linux-basic', 'linux-ssh']
 
 /**
  * Scenario IDs that name a page, which saving refuses in any mix of capitals (RESERVED_SCENARIO_IDS in
@@ -184,7 +185,7 @@ const AI_TEMPLATES = aiCatalogFile.templates as AiTemplate[]
 
 /**
  * The scenario format as GET /api/scenarios/schema answers it: the file, with TARGET_TEMPLATES as
- * target_template's allowed values, and the only one as its default, as the backend lists them
+ * target_template's allowed values, and the default when there's only one, as the backend lists them
  * (_with_target_templates in backend/src/ocmer/api/routes/scenarios.py). A new copy each time.
  */
 function servedSchema(): ScenarioSchema {

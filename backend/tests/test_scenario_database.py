@@ -422,7 +422,14 @@ def test_cli_run_scenario_builds_test_plan_for_approved_and_refuses_unapproved(c
         def __init__(self):
             self.calls = []
 
-        def create(self, range_id: str, profile: str = "baseline", replicas: int = 1, tool_image: str | None = None):
+        def create(
+            self,
+            range_id: str,
+            profile: str = "baseline",
+            replicas: int = 1,
+            tool_image: str | None = None,
+            target_type: str = "linux-basic",
+        ):
             self.calls.append(("create", range_id, profile, replicas))
             return {"range_id": range_id, "status": "created", "profile": profile, "replicas": replicas}
 
@@ -554,7 +561,14 @@ def test_cli_run_scenario_saves_the_run_before_provisioning(empty_database_url, 
         def __init__(self, fail=False):
             self.fail = fail
 
-        def create(self, range_id: str, profile: str = "baseline", replicas: int = 1, tool_image: str | None = None):
+        def create(
+            self,
+            range_id: str,
+            profile: str = "baseline",
+            replicas: int = 1,
+            tool_image: str | None = None,
+            target_type: str = "linux-basic",
+        ):
             with psycopg.connect(empty_database_url, autocommit=True) as other:
                 seen_during_create.append(
                     other.execute(

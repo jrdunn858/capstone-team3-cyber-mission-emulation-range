@@ -10,6 +10,10 @@ Start Docker Desktop application
 
 $ ./build.ps1
 
+This builds the image of each target type: `ocmer-linux-target` (linux-basic) and
+`ocmer-linux-ssh-target` (linux-ssh, built on the first). The range lifecycle also builds a
+type's image when it's missing, the first time a range of that type is created.
+
 ### How to start any number of containers
 
 $ ./scale.ps1
@@ -39,8 +43,8 @@ You cannot stop the network through any other commands listed in this document o
 
 ## Range Environments (from code)
 
-Target environments (ranges) can be created programmatically from the Linux
-target template, without running Docker commands by hand. Each range gets its
+Target environments (ranges) can be created programmatically from a target
+template, without running Docker commands by hand. Each range gets its
 own Compose project (`ocmer-<range_id>`) and its own internal network, so
 ranges are isolated from each other and from the manual `scale.ps1` workflow.
 
@@ -50,7 +54,52 @@ From the `backend/` directory (requires [uv](https://docs.astral.sh/uv/)):
 uv run python scripts/create_range.py range-001 --replicas 3
 uv run python scripts/create_range.py range-002 --profile lab --replicas 2
 uv run python scripts/create_range.py range-003 --tool-image alpine:3.20
+uv run python scripts/create_range.py range-004 --target linux-ssh --profile lab
 ```
+
+### Target types (1.8)
+
+A scenario's `target_template` is its target type, which says what kind of
+machine its targets are. Each type is an entry in
+`backend/src/ocmer/services/target_types.py`: its image and the folder under
+`docker/` it's built from, its config folder (one folder for each profile),
+the Compose service its targets are, and what they can do. The range
+lifecycle, the step runner and the Scenario Janitor read the type, so none of
+them is written for one kind of target. Something a type can't do, such as a
+tool container next to it, is refused before anything is created, saying which
+types can.
+
+| Type | Targets | baseline | lab |
+|---|---|---|---|
+| `linux-basic` | Ubuntu 24.04 with everyday Linux commands and ping (`docker/linux`) | `config/default` | `config/lab`: the lab target.conf |
+| `linux-ssh` | The same with an OpenSSH server on port 22 (`docker/linux-ssh`) | `config/linux-ssh/default`: password login off | `config/linux-ssh/lab`: password login on |
+
+Every type has the same profiles, so the scenario format doesn't change with
+the type; what a profile changes is the type's. The same scenario can be run
+as another type, or with another profile, and the run records what it ran
+with:
+
+```bash
+uv run python scripts/run_scenario.py scn-ssh-password-auth-check --pipeline
+uv run python scripts/run_scenario.py scn-ssh-password-auth-check --profile lab --pipeline
+uv run python scripts/run_scenario.py scn-ssh-password-auth-check --target linux-basic --pipeline
+```
+
+The SSH example (`data/examples/valid/ssh-password-auth.json`) passes with
+baseline. With lab its first two test cases fail, and on linux-basic, which
+has no SSH server, all three do.
+
+To add a type:
+
+- a folder under `docker/` with its Dockerfile;
+- a config folder with a folder for each profile, each with its
+  `baseline/manifest.json` for the Scenario Janitor;
+- its entry in `TARGET_TYPES`;
+- a migration that adds its `target_templates` row. A test checks that the
+  table and the catalog match.
+
+The SSH server's targets reach only their own range: nothing is published to
+this computer, and the network has no internet.
 
 `--tool-image` (2.6.2) adds a tool container from any Docker image, on the
 range's internal network next to its targets. Docker downloads the image if

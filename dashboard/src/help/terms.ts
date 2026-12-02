@@ -136,19 +136,25 @@ export const TERM_GROUPS: TermGroup[] = [
       },
       {
         term: 'Target template',
-        definition: 'A reusable recipe for a target. Every range is built from one.',
-        example: 'linux-basic (an Ubuntu 24.04 container), the only template so far.',
+        definition:
+          'A reusable recipe for a target: what kind of machine it is, and what each profile changes on it. ' +
+          'Every range is built from one, the scenario\'s own.',
+        example:
+          'linux-basic (an Ubuntu 24.04 container), and linux-ssh (the same with an SSH server on port 22, ' +
+          'where the baseline profile turns password login off and lab turns it on).',
       },
       {
         term: 'Environment settings',
         definition:
           "A scenario's settings for its run. Three change what's built: profile (which configuration the " +
-          'targets get: baseline, the default, or lab; default means the same as baseline), replicas (how many ' +
-          "targets, 1 to 5) and tool image. You can add other settings as names and values; they're saved with " +
-          "the run, but don't change anything yet. The run page shows the values a run used.",
+          'targets get: baseline, the default, or lab; default means the same as baseline; what each changes ' +
+          'depends on the target template), replicas (how many targets, 1 to 5) and tool image. You can add other ' +
+          "settings as names and values; they're saved with the run, but don't change anything yet. The run page " +
+          'shows the values a run used.',
         example:
-          'profile=lab gives each target the lab configuration file, /etc/ocmer/config/target.conf, with ' +
-          'profile=lab and hostname=ocmer-lab-target.',
+          'On linux-basic, profile=lab gives each target the lab configuration file, ' +
+          '/etc/ocmer/config/target.conf, with profile=lab and hostname=ocmer-lab-target. On linux-ssh it also ' +
+          'turns SSH password login on.',
       },
       {
         term: 'Tool container',

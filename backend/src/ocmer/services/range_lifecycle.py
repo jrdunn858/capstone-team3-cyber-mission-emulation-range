@@ -10,8 +10,9 @@ creation by driving Docker Compose from code (no manual docker commands):
 - Each range gets its own internal bridge network named
   ``ocmer-<range_id>-network``.
 - Creation uses ``docker compose up --no-start`` so target containers are
-  created but not started, matching the contract. The image is built from
-  the Linux target template (docker/linux) only when it is missing.
+  created but not started, matching the contract. The targets' image is
+  their target type's (1.8.1), built with ``docker build`` from its folder
+  under docker/ only when this computer doesn't have it.
 - The profile's config is copied into each target with ``docker cp``
   before it starts, rather than mounted. ``compose.lifecycle.yaml`` removes
   ``compose.yaml``'s config mount for lifecycle commands, because a mount
@@ -79,6 +80,17 @@ scenario steps to run in it. The profile's config goes to the targets
 only, and ``status``/``start`` give each container a ``role``: ``target``
 or ``tool``.
 
+Task 1.8.1 adds target types (``ocmer.services.target_types``): ``create``
+takes a ``target_type``, the key a scenario names as its ``target_template``,
+linux-basic by default. The type says which image the targets are created
+from and the folder it's built from, where each profile's config is, which
+Compose service the targets are and what they can do, so this module isn't
+written for one kind of target. An unknown type, or an operation the type
+can't do (a tool container, several replicas), is refused with
+``InvalidRangeError`` before anything is created. The registry records a
+range's type when it isn't linux-basic, so ``reset`` recreates it as it was,
+and ``create``, ``start`` and ``status`` report it.
+
 Every Docker call has a time limit (task 5.4.5), so a Docker that stops
 responding can't hang an operation: a call that times out counts as any
 other failed Docker call.
@@ -102,6 +114,8 @@ from typing import Protocol
 
 from ocmer.api.schemas.scenarios import TOOL_IMAGE_MAX, TOOL_IMAGE_PATTERN
 from ocmer.config import settings
+from ocmer.services import target_types
+from ocmer.services.target_types import DEFAULT_TARGET_TYPE, TargetType, TargetTypeError
 
 logger = logging.getLogger("ocmer.lifecycle")
 
@@ -165,7 +179,7 @@ def setup_lifecycle_logging(
     return setup_ocmer_logging(logger, level, log_file)
 
 COMPOSE_SERVICE = "linux-target"
-"""Service name of the Linux target in compose.yaml."""
+"""Service name of the Linux target in compose.yaml, which the Linux target types use (TargetType.service)."""
 
 TOOL_SERVICE = "tool"
 """Service name of the tool container in compose.yaml (2.6.2).
@@ -186,12 +200,13 @@ It removes compose.yaml's config mount; ``create`` copies the config in instead.
 PROJECT_PREFIX = "ocmer"
 """Compose project names are ``<PROJECT_PREFIX>-<range_id>``."""
 
-PROFILE_CONFIG_DIRS = {
-    # profile -> config directory, relative to the repository root
-    "baseline": "default",
-    "default": "default",
-    "lab": "lab",
-}
+PROFILE_CONFIG_DIRS = dict(target_types.LINUX_PROFILES)
+"""The profiles a range can have: profile -> its folder under the target type's config folder.
+
+Every target type has these same profiles (1.8.1; a test keeps them so), so the scenario format's
+Profile list is the same whatever the target. For linux-basic the folders are config/default and
+config/lab.
+"""
 
 _RANGE_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 
@@ -318,8 +333,9 @@ class RangeLifecycle(Protocol):
         profile: str = "baseline",
         replicas: int = 1,
         tool_image: str | None = None,
+        target_type: str = DEFAULT_TARGET_TYPE,
     ) -> dict:
-        """Create an environment without starting its targets, and its tool container when there's a tool image."""
+        """Create an environment of this target type without starting its targets, and its tool container when there's a tool image."""
         ...
 
     def start(self, range_id: str) -> dict:
@@ -381,25 +397,32 @@ class DockerComposeRangeLifecycle:
         profile: str = "baseline",
         replicas: int = 1,
         tool_image: str | None = None,
+        target_type: str = DEFAULT_TARGET_TYPE,
     ) -> dict:
         """Create an environment without starting its targets.
 
-        Builds the target image from the Linux target template if it is
-        missing, then creates ``replicas`` target containers on a dedicated
-        internal network and copies the profile's config into each of them.
-        With a ``tool_image`` (2.6.2), any Docker image, it also creates the
+        The targets are of ``target_type`` (1.8.1), the key a scenario
+        names as its target_template. Builds that type's image from its
+        folder under docker/ if it is missing, then creates ``replicas``
+        target containers on a dedicated internal network and copies the
+        type's config for the profile into each of them. With a
+        ``tool_image`` (2.6.2), any Docker image, it also creates the
         range's tool container from it, on the same network, first
         downloading the image if this computer doesn't have it.
-        Raises ``InvalidRangeError`` for a bad range_id, unknown profile,
-        replica count below 1 or a tool image that isn't a Docker image
-        name, ``DuplicateRangeError`` if the range already exists, and
-        ``RangeOperationError`` when a Docker operation fails, including a
-        tool image that can't be downloaded.
+        Raises ``InvalidRangeError`` for a bad range_id, unknown target
+        type or profile, replica count below 1, a tool image that isn't a
+        Docker image name, or a tool container or several replicas the
+        target type can't have, ``DuplicateRangeError`` if the range
+        already exists, and ``RangeOperationError`` when a Docker operation
+        fails, including an image that can't be built or downloaded.
         """
         return self._run_logged(
             "create",
             range_id,
-            lambda: self._create(range_id, profile=profile, replicas=replicas, tool_image=tool_image),
+            lambda: self._create(
+                range_id, profile=profile, replicas=replicas, tool_image=tool_image, target_type=target_type
+            ),
+            target_type=target_type,
             profile=profile,
             replicas=replicas,
             tool_image=tool_image,
@@ -411,19 +434,17 @@ class DockerComposeRangeLifecycle:
         profile: str = "baseline",
         replicas: int = 1,
         tool_image: str | None = None,
+        target_type: str = DEFAULT_TARGET_TYPE,
     ) -> dict:
         """Implementation of create(); logging is handled by the public method."""
-        project = self._validate_new_range(range_id, profile, replicas, tool_image)
+        target = self._target_type(target_type)
+        project = self._validate_new_range(range_id, profile, replicas, tool_image, target)
         network = f"{project}-network"
-        env = self._compose_env(project, profile, network, tool_image)
+        env = self._compose_env(project, profile, network, tool_image, target)
 
-        if not self._image_exists(settings.target_image):
-            self._log(
-                logging.INFO, range_id, "create", "building_image", image=settings.target_image
-            )
-            self._compose(project, env, "build", timeout=DOCKER_BUILD_TIMEOUT_SECONDS)
+        # Before anything of the range exists, so a failed build or download has nothing to roll back.
+        self._ensure_image(range_id, target)
         if tool_image is not None:
-            # Before anything of the range exists, so a failed download has nothing to roll back.
             self._pull_tool_image(range_id, tool_image)
 
         try:
@@ -433,12 +454,14 @@ class DockerComposeRangeLifecycle:
                 "up",
                 "--no-start",
                 "--scale",
-                f"{COMPOSE_SERVICE}={replicas}",
+                f"{target.service}={replicas}",
             )
             # Inside the try, so a failed copy is rolled back like a failed creation. The config is the
             # targets'; the tool container is the tool's image as it is.
             roles = self._list_container_roles(project)
-            self._copy_profile_config(profile, sorted(name for name, role in roles.items() if role == TARGET_ROLE))
+            self._copy_profile_config(
+                target, profile, sorted(name for name, role in roles.items() if role == TARGET_ROLE)
+            )
         except RangeOperationError as exc:
             leftovers = self._rollback_failed_create(project, network)
             self._log(
@@ -464,12 +487,18 @@ class DockerComposeRangeLifecycle:
 
         containers = self._list_containers(project)
         tool_container = next((name for name, role in sorted(roles.items()) if role == TOOL_ROLE), None)
-        # Only a range with a tool records one, so the registry entries of other ranges stay as they were.
+        # Only a range with a tool records one, and only a range whose type isn't the default records
+        # its type, so the registry entries of other ranges stay as they were. An entry without a type
+        # is the default's, as every range before 1.8.1 was.
         tool_entry = {"tool_image": tool_image} if tool_image is not None else {}
-        self._record_range(range_id, project=project, profile=profile, replicas=replicas, **tool_entry)
+        type_entry = {"target_type": target.key} if target.key != DEFAULT_TARGET_TYPE else {}
+        self._record_range(
+            range_id, project=project, profile=profile, replicas=replicas, **type_entry, **tool_entry
+        )
         return {
             "range_id": range_id,
             "status": "created",
+            "target_type": target.key,
             "profile": profile,
             "replicas": replicas,
             "tool_image": tool_image,
@@ -481,6 +510,39 @@ class DockerComposeRangeLifecycle:
                 + (", and so is the tool container." if tool_container else ".")
             ),
         }
+
+    def _ensure_image(self, range_id: str, target: TargetType) -> None:
+        """Build the target type's image if this computer doesn't have it (1.8.1).
+
+        It's built with docker build from the type's folder under docker/, after the image of the type
+        it's built on (TargetType.base), which goes to the build as BASE_IMAGE. Building can download
+        packages, so it needs this computer to reach the internet; the targets never do. Raises
+        RangeOperationError, before anything of the range exists, when the image can't be built.
+        """
+        if self._image_exists(target.image):
+            return
+        build_args: list[str] = []
+        if target.base is not None:
+            base = self._target_type(target.base)
+            self._ensure_image(range_id, base)
+            build_args = ["--build-arg", f"BASE_IMAGE={base.image}"]
+        context = self._repo_root / target.build_context
+        self._log(
+            logging.INFO, range_id, "create", "building_image", image=target.image, target_type=target.key
+        )
+        try:
+            self._run(
+                ["docker", "build", *build_args, "-t", target.image, str(context)],
+                timeout=DOCKER_BUILD_TIMEOUT_SECONDS,
+            )
+        except RangeOperationError as exc:
+            raise RangeOperationError(
+                f"creation of range {range_id!r} failed before anything was created: the {target.key} "
+                f"target image {target.image!r} isn't on this computer and couldn't be built from "
+                f"{target.build_context}. Check that Docker is running and that this computer can reach "
+                "the internet to download the image's packages, or build it with ./build.ps1. "
+                f"Original failure:\n{exc}"
+            ) from exc
 
     def _pull_tool_image(self, range_id: str, image: str) -> None:
         """Download the tool image if this computer doesn't have it yet (2.6.2).
@@ -571,9 +633,12 @@ class DockerComposeRangeLifecycle:
         if not already_running:
             self._stamp_range(range_id, "last_started_at")
 
+        entry = self._load_registry().get("ranges", {}).get(range_id)
         return {
             "range_id": range_id,
             "status": "running",
+            # What the step runner reads to run a command in the targets (1.8.1).
+            "target_type": self._recorded_target_type(entry),
             "containers": [
                 {"name": name, "status": "running", "role": roles.get(name, TARGET_ROLE)}
                 for name in sorted(statuses)
@@ -716,8 +781,8 @@ class DockerComposeRangeLifecycle:
         """Reset an environment to its starting state (tasks 1.3.1, 1.3.5).
 
         Coordinates a full reset of the range, reusing the configuration
-        recorded in the registry — the same ``profile`` and ``replica``
-        count as before. Running containers are first **stopped
+        recorded in the registry — the same target type, ``profile`` and
+        ``replica`` count as before. Running containers are first **stopped
         gracefully** (task 1.3.2) before being removed, so targets get
         a chance to shut down cleanly instead of being force-killed.
         The old resources are then torn down (task 1.3.3) and a new
@@ -770,6 +835,8 @@ class DockerComposeRangeLifecycle:
         # inferring defaults when the entry is missing (drift). The tool
         # container (2.6.2) isn't a target, so it isn't counted as one, and
         # without an entry its image is read from the container itself.
+        # The target type (1.8.1) is the default's when the entry has none.
+        target_type = entry.get("target_type", DEFAULT_TARGET_TYPE) if entry else DEFAULT_TARGET_TYPE
         profile = entry.get("profile", "baseline") if entry else "baseline"
         replicas = entry.get("replicas") if entry else None
         tool_image = entry.get("tool_image") if entry else self._tool_image_of(project)
@@ -785,13 +852,17 @@ class DockerComposeRangeLifecycle:
                 f"cannot reset range {range_id!r}: its recorded tool image "
                 f"{tool_image!r} is not a Docker image name"
             )
-        if profile not in PROFILE_CONFIG_DIRS:
+        try:
+            target = target_types.get_target_type(target_type)
+        except TargetTypeError as exc:
+            raise InvalidRangeError(f"cannot reset range {range_id!r}: its recorded {exc}") from exc
+        config_dir = target_types.config_dir(target, profile, self._repo_root)
+        if config_dir is None:
             raise InvalidRangeError(
                 f"cannot reset range {range_id!r}: its recorded profile "
                 f"{profile!r} is not a known profile (expected one of: "
-                f"{', '.join(sorted(PROFILE_CONFIG_DIRS))})"
+                f"{', '.join(sorted(target.profiles))})"
             )
-        config_dir = self._repo_root / "config" / PROFILE_CONFIG_DIRS[profile]
         if not config_dir.is_dir():
             raise InvalidRangeError(
                 f"cannot reset range {range_id!r}: config directory for its "
@@ -828,11 +899,14 @@ class DockerComposeRangeLifecycle:
             range_id,
             "reset",
             "recreating",
+            target_type=target_type,
             profile=profile,
             replicas=replicas,
             tool_image=tool_image,
         )
-        created = self._create(range_id, profile=profile, replicas=replicas, tool_image=tool_image)
+        created = self._create(
+            range_id, profile=profile, replicas=replicas, tool_image=tool_image, target_type=target_type
+        )
 
         # Start phase (task 1.3.5): optionally start the recreated
         # containers, leaving the range running instead of created.
@@ -851,6 +925,7 @@ class DockerComposeRangeLifecycle:
         return {
             "range_id": range_id,
             "status": "running" if start else "created",
+            "target_type": target_type,
             "profile": profile,
             "replicas": replicas,
             "tool_image": tool_image,
@@ -889,7 +964,9 @@ class DockerComposeRangeLifecycle:
         ranges. Each container's ``role`` says whether it's a ``target`` or
         the range's ``tool`` container (2.6.2), and ``tool_image`` names the
         tool container's image, or is None for a range without one; the
-        tool container counts toward the status like any other. Raises
+        tool container counts toward the status like any other.
+        ``target_type`` is the range's target type (1.8.1), or ``unknown``
+        for a range that isn't in the registry, like ``profile``. Raises
         ``InvalidRangeError`` for a bad range_id and ``RangeNotFoundError``
         when neither a registry entry nor Docker resources exist for the
         range_id.
@@ -926,6 +1003,7 @@ class DockerComposeRangeLifecycle:
             "range_id": range_id,
             "status": status,
             "active": status == "running",
+            "target_type": self._recorded_target_type(entry),
             "profile": entry.get("profile", "unknown") if entry else "unknown",
             "replicas": entry.get("replicas", targets) if entry else targets,
             "tool_image": tool_image,
@@ -969,6 +1047,7 @@ class DockerComposeRangeLifecycle:
                     "status": report["status"],
                     "active": report["active"],
                     "containers": len(report["containers"]),
+                    "target_type": report["target_type"],
                     "profile": report["profile"],
                 }
             )
@@ -1196,6 +1275,21 @@ class DockerComposeRangeLifecycle:
                     "container-to-container path to test."
                 ),
             }
+        # Only targets that can ping are asked to (1.8.1). A range not in the registry is pinged from as
+        # before, since every range was a Linux target that could.
+        entry = self._load_registry().get("ranges", {}).get(range_id)
+        target = target_types.TARGET_TYPES.get(self._recorded_target_type(entry))
+        if target is not None and target_types.PING not in target.capabilities:
+            return {
+                "range_id": range_id,
+                "status": "skipped",
+                "pairs_tested": 0,
+                "failed_pairs": [],
+                "message": (
+                    f"Network health check skipped: target type {target.key!r} can't "
+                    f"{target_types.CAPABILITIES[target_types.PING]}."
+                ),
+            }
         # Every unordered pair of targets: with the small replica counts ranges
         # use, this stays a short check while covering each target pair once.
         # Then the tool container from each target, since only the targets'
@@ -1325,9 +1419,19 @@ class DockerComposeRangeLifecycle:
         return {p for p in projects if p.startswith(f"{PROJECT_PREFIX}-")}
 
     def _validate_new_range(
-        self, range_id: str, profile: str, replicas: int, tool_image: str | None = None
+        self,
+        range_id: str,
+        profile: str,
+        replicas: int,
+        tool_image: str | None = None,
+        target: TargetType | None = None,
     ) -> str:
-        """Validate the request and return the Compose project name."""
+        """Validate the request and return the Compose project name.
+
+        target is the range's target type (1.8.1), linux-basic when not given. Several replicas
+        and a tool container are refused for a type that can't have them.
+        """
+        target = target or self._target_type(DEFAULT_TARGET_TYPE)
         if not isinstance(range_id, str) or not _RANGE_ID_PATTERN.fullmatch(range_id):
             raise InvalidRangeError(
                 "range_id must start with a lowercase letter or digit and contain "
@@ -1339,11 +1443,18 @@ class DockerComposeRangeLifecycle:
             raise InvalidRangeError(
                 f"tool_image must be a Docker image name such as alpine:3.20 (got {tool_image!r})"
             )
-        if profile not in PROFILE_CONFIG_DIRS:
-            known = ", ".join(sorted(PROFILE_CONFIG_DIRS))
-            raise InvalidRangeError(f"unknown profile {profile!r}; expected one of: {known}")
+        try:
+            if replicas > 1:
+                target_types.require(target, target_types.REPLICAS)
+            if tool_image is not None:
+                target_types.require(target, target_types.TOOL)
+        except TargetTypeError as exc:
+            raise InvalidRangeError(str(exc)) from exc
 
-        config_dir = self._repo_root / "config" / PROFILE_CONFIG_DIRS[profile]
+        config_dir = target_types.config_dir(target, profile, self._repo_root)
+        if config_dir is None:
+            known = ", ".join(sorted(target.profiles))
+            raise InvalidRangeError(f"unknown profile {profile!r}; expected one of: {known}")
         if not config_dir.is_dir():
             raise InvalidRangeError(
                 f"config directory for profile {profile!r} not found: {config_dir}"
@@ -1354,24 +1465,48 @@ class DockerComposeRangeLifecycle:
             raise DuplicateRangeError(f"a range with range_id {range_id!r} already exists")
         return project
 
+    @staticmethod
+    def _target_type(key: object) -> TargetType:
+        """The target type with this key (1.8.1). Raises InvalidRangeError for an unknown one."""
+        try:
+            return target_types.get_target_type(key)
+        except TargetTypeError as exc:
+            raise InvalidRangeError(str(exc)) from exc
+
+    @staticmethod
+    def _recorded_target_type(entry: dict | None) -> str:
+        """A range's target type from its registry entry: the default's when the entry has none, as every
+        range before 1.8.1 had, and ``unknown`` for a range that isn't in the registry."""
+        if not entry:
+            return "unknown"
+        return entry.get("target_type", DEFAULT_TARGET_TYPE)
+
     def _compose_env(
-        self, project: str, profile: str, network: str, tool_image: str | None = None
+        self,
+        project: str,
+        profile: str,
+        network: str,
+        tool_image: str | None = None,
+        target: TargetType | None = None,
     ) -> dict[str, str]:
         """Environment overrides for compose, keyed to this one range.
 
-        The tool service's profile is on only for a range with a tool image, whatever this
-        process's own COMPOSE_PROFILES says, so no other range gets a tool container.
+        The targets get the target type's image (1.8.1), and TARGET_TYPE and TARGET_PROFILE say
+        what they are. The tool service's profile is on only for a range with a tool image,
+        whatever this process's own COMPOSE_PROFILES says, so no other range gets a tool container.
         """
+        target = target or self._target_type(DEFAULT_TARGET_TYPE)
         env = os.environ.copy()
         env.update(
             {
                 "COMPOSE_PROJECT_NAME": project,
-                "TARGET_IMAGE": settings.target_image,
+                "TARGET_IMAGE": target.image,
                 "TARGET_NETWORK": network,
+                "TARGET_TYPE": target.key,
                 "TARGET_PROFILE": profile,
                 # compose.yaml still reads this, although compose.lifecycle.yaml removes the
                 # mount that uses it; the config is copied in by _copy_profile_config instead.
-                "TARGET_CONFIG_DIR": f"./config/{PROFILE_CONFIG_DIRS[profile]}",
+                "TARGET_CONFIG_DIR": f"./{target.config_root}/{target.profiles[profile]}",
                 "COMPOSE_PROFILES": TOOL_SERVICE if tool_image is not None else "",
             }
         )
@@ -1381,15 +1516,17 @@ class DockerComposeRangeLifecycle:
             env.pop("TOOL_IMAGE", None)
         return env
 
-    def _copy_profile_config(self, profile: str, containers: list[str]) -> None:
-        """Copy the profile's config files into each target's /etc/ocmer/config.
+    def _copy_profile_config(self, target: TargetType, profile: str, containers: list[str]) -> None:
+        """Copy the target type's config files for the profile into each target's /etc/ocmer/config.
 
-        Runs after ``up --no-start`` and before the targets start. ``docker cp``
-        reads the files where this code runs and sends them to Docker, so it
-        works from the host and from inside the backend container alike, unlike
-        a file mount.
+        Runs after ``up --no-start`` and before the targets start, so a target type whose image
+        applies its config when it starts (linux-ssh's SSH server) finds it there. ``docker cp``
+        reads the files where this code runs and sends them to Docker, so it works from the host
+        and from inside the backend container alike, unlike a file mount.
         """
-        config_dir = self._repo_root / "config" / PROFILE_CONFIG_DIRS[profile]
+        config_dir = target_types.config_dir(target, profile, self._repo_root)
+        if config_dir is None:  # _validate_new_range has refused it already
+            raise RangeOperationError(f"target type {target.key!r} has no profile {profile!r}")
         try:
             with tempfile.TemporaryDirectory() as staging:
                 # docker cp needs the destination's parent folder to exist, and the target
