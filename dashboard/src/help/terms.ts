@@ -1,6 +1,7 @@
 // Terms explained on the Help page (task 5.10.1), grouped in the order a test uses them, with a
-// small diagram of how a scenario, a test plan, a run and a range relate. The examples come from the
-// repository's example scenario (data/scenario.example.json), the AI's approved templates
+// small diagram of how a scenario, a test plan, a run and a range relate. Each term uses the words the
+// rest of the dashboard uses. The examples come from the repository's example scenarios
+// (data/examples/valid/multi-step-audit.json and tool-network-check.json), the AI's approved templates
 // (data/ai/approved-templates.json), the demo runs (backend/scripts/seed_demo_runs.py), the lab
 // profile's configuration (config/lab/target.conf) and the Janitor's baseline manifest
 // (config/default/baseline/manifest.json).
@@ -50,45 +51,57 @@ export const TERM_GROUPS: TermGroup[] = [
       {
         term: 'Scenario',
         definition:
-          'The test you write: the target template, the vulnerability or capability under test, the ' +
-          'environment settings and the test cases. Saving it creates a test plan. Each scenario needs its ' +
-          'own ID and its own name. The ID is a permanent code for the system, used in the scenario\'s web ' +
-          'address, by its runs and by commands, and it can\'t have spaces. The name is the title people ' +
-          'see in lists and at the top of its page.',
+          'The test you write: what it runs against (its target template), the vulnerability or capability ' +
+          'under test, its environment settings and its test cases. Each scenario needs its own ID and its own ' +
+          "name. The ID is a permanent code without spaces, used in the scenario's web address and by its runs. " +
+          'The name is the title people see in lists and at the top of its page.',
         example:
-          '"SSH password authentication configuration check" (scn-ssh-password-auth-check): on linux-basic ' +
-          'with ssh_password_auth set to yes, it reads that setting (tc-01) and connects on port 22 (tc-02).',
+          '"Multi-step Linux target configuration audit" (scn-multi-step-audit): on linux-basic with the lab ' +
+          'profile, four test cases check the operating system, the /target-data folder and its permissions, ' +
+          'and the lab configuration.',
       },
       {
         term: 'Test case',
         definition:
-          'One thing to try against the target (the action) and the result that counts as a pass (the ' +
-          "expected outcome). A scenario's test cases run in order.",
+          'One thing to check: what it does (the action), what a pass looks like in words (the expected ' +
+          "outcome), and its steps, the commands that decide whether it passed. A scenario's test cases run in " +
+          'order.',
         example:
-          'tc-01: "Read the SSH password-authentication setting from the target configuration" (the action), ' +
-          'which passes if "The setting is enabled" (the expected outcome).',
+          'tc-profile: "Read the profile from the target\'s configuration file" (the action), expecting "The ' +
+          'target has the lab configuration" (the expected outcome).',
+      },
+      {
+        term: 'Step',
+        definition:
+          'A command a test case runs, and how to tell it passed: the exit code it should end with, and text ' +
+          'its output must contain if you want. It runs in a target, or in the tool container if you choose. ' +
+          'Each step has a time limit, 30 seconds unless it says otherwise. Steps run in order, and the first ' +
+          "one that doesn't pass ends its test case.",
+        example:
+          'tc-profile\'s step, cat /etc/ocmer/config/target.conf, passes if it exits with 0 and its output ' +
+          'contains "profile=lab", within 10 seconds.',
       },
       {
         term: 'Test plan',
         definition:
-          'A scenario once OCMER has checked it for errors and saved it, with its approval status. Only an ' +
-          'approved plan can run: one you save is approved straight away, and an AI draft waits for a person. ' +
-          'Changing a saved plan clears that decision, so an AI draft needs approving again, and a rejected ' +
-          "plan can't be changed.",
+          'What a scenario becomes once OCMER has checked it for mistakes and saved it: the scenario with its ' +
+          'approval. Only an approved plan can run. One you write is approved straight away, and an AI draft ' +
+          'waits for a person to review it. When you change a saved plan it stays approved; a change from the ' +
+          "AI waits for approval again. A rejected plan can't be changed.",
         example:
-          'Saving scn-ssh-password-auth-check creates its plan, approved and ready to run. The AI draft ' +
-          'scn-linux-basic-os-check is saved as a plan waiting for approval; if it\'s rejected ("Out of ' +
-          'scope"), it never runs.',
+          'Saving scn-multi-step-audit creates its plan, approved and ready to run. The AI draft ' +
+          'scn-linux-basic-os-check waits for approval; if it\'s rejected ("Out of scope"), it never runs.',
       },
       {
-        term: 'AI Test Architect',
+        term: 'Draft with AI (the AI planner)',
         definition:
-          "OCMER's AI, which runs locally and drafts a scenario from a short goal by picking one of its approved " +
-          'templates (an operating system check or a data folder check). It refuses a goal no template covers, ' +
-          'and the backend logs each refusal.',
+          "OCMER's AI, on the New scenario page. It runs on this computer (it needs Ollama) and drafts a " +
+          'scenario from a goal by picking one of its approved templates: an operating system check or a data ' +
+          "folder check. The draft waits for a person's approval. It refuses a goal no template covers, and " +
+          'the backend logs each refusal.',
         example:
-          'The goal "Verify that the target runs Ubuntu 24.04" becomes the draft scenario ' +
-          'scn-linux-basic-os-check, whose test case reads /etc/os-release.',
+          'The goal "Verify that the target runs Ubuntu 24.04" becomes the draft scn-linux-basic-os-check, ' +
+          'whose step reads /etc/os-release.',
       },
     ],
   },
@@ -101,47 +114,67 @@ export const TERM_GROUPS: TermGroup[] = [
           'One time a test plan runs, in its own range, with its own run ID. It goes from pending to ' +
           'running, then ends as passed, failed, killed or error. A run that ends as error says why on its page.',
         example:
-          'run-20261105-140211-482913 is one run of scn-ssh-password-auth-check. Running it again creates ' +
-          'a new run with a new ID.',
+          'run-20261105-140211-482913 is one run of scn-multi-step-audit. Running it again creates a new run ' +
+          'with a new ID.',
       },
       {
         term: 'Range',
         definition:
-          'The isolated targets and private network built for one run, and torn down when it ends. Nothing ' +
-          'is shared between runs. The System page lists every range and points out any left behind. ' +
-          'Starting a range from the command line (start_range.py) also checks that its targets can reach ' +
-          'each other.',
+          'Everything one run gets: its targets, its tool container if the scenario names a tool image, and ' +
+          "the private network between them. It's built for the run and removed when the run ends, and nothing " +
+          'is shared between runs. The System page lists every range and points out any left behind.',
         example:
-          "run-demo-0005's range: the containers ocmer-run-demo-0005-linux-target-1 (and so on) on the " +
-          'private network ocmer-run-demo-0005-network.',
+          "run-demo-0005's range: the target ocmer-run-demo-0005-linux-target-1 on the private network " +
+          'ocmer-run-demo-0005-network.',
+      },
+      {
+        term: 'Target',
+        definition:
+          "One machine a run tests: a container built from the scenario's target template, with its profile's " +
+          'configuration. A run has one target, or more with replicas, and target steps run in the first.',
+        example: 'ocmer-run-demo-0005-linux-target-1, an Ubuntu 24.04 container with everyday Linux commands and ping.',
       },
       {
         term: 'Target template',
-        definition: 'A reusable recipe for a target machine. Every range is built from one.',
+        definition: 'A reusable recipe for a target. Every range is built from one.',
         example: 'linux-basic (an Ubuntu 24.04 container), the only template so far.',
       },
       {
-        term: 'Profile',
+        term: 'Environment settings',
         definition:
-          'Which configuration a target starts with: baseline (the default) or lab. A scenario sets it in its ' +
-          'environment settings, next to replicas (how many targets), and the run page shows the values used.',
+          "A scenario's settings for its run. Three change what's built: profile (which configuration the " +
+          'targets get: baseline, the default, or lab; default means the same as baseline), replicas (how many ' +
+          "targets, 1 to 5) and tool image. You can add other settings as names and values; they're saved with " +
+          "the run, but don't change anything yet. The run page shows the values a run used.",
         example:
           'profile=lab gives each target the lab configuration file, /etc/ocmer/config/target.conf, with ' +
           'profile=lab and hostname=ocmer-lab-target.',
       },
       {
-        term: 'Attacker event',
+        term: 'Tool container',
         definition:
-          'One timed action the attacker took during a run, such as connecting to the target or reading a ' +
-          "file. The run's event log lists them in order.",
-        example: '14:02:17, test case tc-01, file_read: "Read /etc/ssh/sshd_config."',
+          'The tool under test, from any Docker image a scenario names as its tool image. A run starts it next ' +
+          'to its targets, on their private network with no internet, and removes it with them. Steps set to ' +
+          'run in the tool run there. Docker downloads the image the first time, which can take a while.',
+        example:
+          "scn-tool-network-check's alpine:3.20 container pings the targets, and finds it can't reach the " +
+          'internet, the backend or the database.',
+      },
+      {
+        term: 'Event log',
+        definition:
+          'What a run did, in order: each step\'s command, as it started, with its test case. Each line is an ' +
+          'attacker event. The sample runs also show other kinds of action, such as reading a file.',
+        example:
+          '14:02:17, tc-profile, command_execution: "In target ocmer-run-…-linux-target-1: cat ' +
+          '/etc/ocmer/config/target.conf"',
       },
       {
         term: 'Scenario Janitor',
         definition:
           'Restores a target to its clean starting state in place, without rebuilding it. For now it works from ' +
           'the command line on ranges made by hand: verify_baseline.py compares a target with that clean state, ' +
-          "and cleanup_range.py restores it. Runs don't use it yet, since each run gets a new target.",
+          "and cleanup_range.py restores it. Runs don't use it yet, since each run gets new targets.",
         example:
           "A file left in /target-data or /tmp isn't part of the clean state, so the baseline check reports the " +
           'target as not clean, and the cleanup deletes the file.',
@@ -149,8 +182,9 @@ export const TERM_GROUPS: TermGroup[] = [
       {
         term: 'Kill switch',
         definition:
-          'Stops a pending or running run at once. Its range is removed straight away, and anything left goes ' +
-          'through the normal cleanup. The results so far are kept, with who stopped the run, when and why.',
+          "Kill run, on a run's page, stops a pending or running run at once. Its range is removed straight " +
+          'away, and anything left goes through the normal cleanup. The results so far are kept, with who ' +
+          'stopped the run, when and why.',
         example:
           'Killed by operator because "Target CPU pinned at 100%": the range is removed, tc-01\'s pass is ' +
           'kept and tc-02 becomes not run.',
@@ -163,9 +197,12 @@ export const TERM_GROUPS: TermGroup[] = [
       {
         term: 'Test case result',
         definition:
-          'Pass, fail, not run (it never ran, for example because the run was killed first) or error, with what ' +
-          'was actually observed.',
-        example: 'tc-01 passed (observed "The setting is enabled"); tc-02 was not run, because the run was killed.',
+          "Pass when every step passed, fail when one didn't, error when a step ran out of time, printed too " +
+          'much or couldn\'t run, and not run when the test case has no steps or the run was killed first. ' +
+          'Each comes with what was observed, step by step.',
+        example:
+          'On the baseline profile, tc-profile fails: its output says profile=baseline, not profile=lab. On ' +
+          'the lab profile it passes.',
       },
       {
         term: 'Measurements',
