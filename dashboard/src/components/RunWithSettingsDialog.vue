@@ -1,15 +1,18 @@
 <script setup lang="ts">
-// Run with… on a scenario's page (5.8.3, 5.8.4): run the scenario with another profile or number of
-// targets than its own, or with each of several settings, one after another, to compare the runs.
+// Run with… on a scenario's page (5.8.3, 5.8.4): run the scenario on another target template (1.8.1),
+// or with another profile or number of targets, than its own, or with each of several settings, one
+// after another, to compare the runs.
 //
-// Each row is one run's settings, starting from the scenario's own. Add settings adds a row with the
-// next profile or number of targets not taken yet, up to MAX_SETTINGS. Two rows that give the same
-// environment can't be run, so Run is off until they differ. The page sends the request and opens the
-// run, or the comparison (5.8.1) for more than one; while it's being sent the dialog is busy, and if
-// it fails the dialog stays open with the API's message.
+// Each row is one run's settings, starting from the scenario's own. The target templates to choose
+// from are the ones the scenario format lists (templates), which the page loads when the dialog opens;
+// until they come, or if they can't be loaded, only the scenario's own is offered. Add settings adds a
+// row with the next profile, target template or number of targets not taken yet, up to MAX_SETTINGS.
+// Two rows that give the same environment can't be run, so Run is off until they differ. The page
+// sends the request and opens the run, or the comparison (5.8.1) for more than one; while it's being
+// sent the dialog is busy, and if it fails the dialog stays open with the API's message.
 //
-// Usage: <RunWithSettingsDialog v-model:visible="shown" :own="ownSettings" :busy="starting"
-//          :error="startError" @run="runWith" />
+// Usage: <RunWithSettingsDialog v-model:visible="shown" :own="ownSettings" :templates="targetTemplates"
+//          :templates-error="targetTemplatesError" :busy="starting" :error="startError" @run="runWith" />
 import { computed, ref, watch } from 'vue'
 import Button from 'primevue/button'
 import Dialog from 'primevue/dialog'
@@ -32,6 +35,10 @@ const visible = defineModel<boolean>('visible', { required: true })
 const props = defineProps<{
   /** The scenario's own settings, which the first row starts from. */
   own: ChosenSettings
+  /** The target templates a run can be given (1.8.1), or null until they've loaded. */
+  templates: readonly string[] | null
+  /** Why the target templates couldn't be loaded, or null. */
+  templatesError: string | null
   /** True while the page is starting the run or runs. */
   busy: boolean
   /** Why the last start failed, in the API's words, or null. */
@@ -55,8 +62,14 @@ watch(
   { immediate: true },
 )
 
+/** The target templates to choose from: the ones loaded, and the scenario's own even if it isn't one of them. */
+const templateChoices = computed(() => [...new Set([...(props.templates ?? []), props.own.target_template])])
+
+/** Why only the scenario's own target template is offered, or null when the others are. */
+const templatesMissing = computed(() => (props.templates === null ? props.templatesError : null))
+
 /** The settings Add settings would add, or null when there's no room or no choice left. */
-const next = computed(() => (rows.value.length < MAX_SETTINGS ? nextSettings(rows.value) : null))
+const next = computed(() => (rows.value.length < MAX_SETTINGS ? nextSettings(rows.value, templateChoices.value) : null))
 
 /** The numbers of two rows that give the same environment, or null. */
 const repeated = computed(() => repeatedSettings(rows.value))
@@ -87,20 +100,35 @@ function run() {
     header="Run with other settings"
     :closable="!busy"
     :close-on-escape="!busy"
-    :style="{ width: '36rem', maxWidth: 'calc(100vw - 2rem)' }"
+    :style="{ width: '40rem', maxWidth: 'calc(100vw - 2rem)' }"
   >
     <p class="intro">
-      Choose the profile and the number of targets for the run. With more than one, each is run in turn, and the
-      comparison opens to show which test cases and commands passed or failed with each. The tool image is always the
-      scenario's own.
+      Choose the target template, the profile and the number of targets for the run. With more than one, each is run
+      in turn, and the comparison opens to show which test cases and commands passed or failed with each. The tool
+      image is always the scenario's own.
     </p>
+
+    <Message v-if="templatesMissing" severity="warn" icon="pi pi-exclamation-triangle" class="message templates-missing">
+      Only the scenario's own target template can be chosen: the others couldn't be loaded. {{ templatesMissing }}
+    </Message>
 
     <ol class="rows">
       <li v-for="(row, index) in rows" :key="index" class="row">
         <span class="row-name">Settings {{ index + 1 }}</span>
         <div class="field">
+          <label :id="`run-with-template-label-${index}`" :for="`run-with-template-${index}`">Target template</label>
+          <!-- Named by its label, so a screen reader says "Target template" rather than only the choice. -->
+          <Select
+            v-model="row.target_template"
+            :input-id="`run-with-template-${index}`"
+            :aria-labelledby="`run-with-template-label-${index}`"
+            :options="templateChoices"
+            :disabled="busy"
+            class="template"
+          />
+        </div>
+        <div class="field">
           <label :id="`run-with-profile-label-${index}`" :for="`run-with-profile-${index}`">Profile</label>
-          <!-- Named by its label, so a screen reader says "Profile" rather than only the choice. -->
           <Select
             v-model="row.profile"
             :input-id="`run-with-profile-${index}`"
@@ -171,8 +199,8 @@ function run() {
   list-style: none;
 }
 
-/* One run's settings on a line: its name, the profile, the number of targets and Remove. In a narrow
-   window the fields go under the name. */
+/* One run's settings on a line: its name, the target template, the profile, the number of targets and
+   Remove. In a narrow window the fields go under the name, and wrap. */
 .row {
   display: flex;
   flex-wrap: wrap;
@@ -198,6 +226,10 @@ function run() {
   color: var(--p-text-muted-color);
 }
 
+.template {
+  min-width: 10rem;
+}
+
 .profile {
   min-width: 9rem;
 }
@@ -213,5 +245,9 @@ function run() {
 
 .message {
   margin-top: 0.75rem;
+}
+
+.templates-missing {
+  margin: 0 0 0.75rem;
 }
 </style>

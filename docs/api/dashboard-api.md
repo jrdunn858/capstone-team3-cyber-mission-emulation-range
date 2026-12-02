@@ -54,7 +54,7 @@ remains.
 | POST | `/api/scenarios/drafts` | 201 `SavedDraft`: the AI's draft, saved waiting for approval | 422 for a missing, blank or too-long goal or one the AI has no template for, 502 if the AI's answer can't be used, 503 if Ollama or the database can't be reached, 504 if Ollama is too slow | 5.5.2 |
 | POST | `/api/scenarios/{scenario_id}/approve` | 200 `PlanDecision` | 404, 409 if rejected, 422, 503 | 5.5.1 |
 | POST | `/api/scenarios/{scenario_id}/reject` | 200 `PlanDecision` | 404, 409 if approved, 422, 503 | 5.5.1 |
-| POST | `/api/scenarios/{scenario_id}/runs` | 201 `RunSummary`, the new run, which is pending; an optional `RunSettings` body gives it another profile or number of replicas | 404, 409 if it isn't approved or its settings can't be used, 422 for settings a run can't have, 503 | 5.5.4, 5.8.3 |
+| POST | `/api/scenarios/{scenario_id}/runs` | 201 `RunSummary`, the new run, which is pending; an optional `RunSettings` body gives it another target template, profile or number of replicas | 404, 409 if it isn't approved or its settings can't be used, 422 for settings a run can't have, such as a target template that isn't a target type, 503 | 5.5.4, 5.8.3, 1.8.1 |
 | POST | `/api/scenarios/{scenario_id}/runs/compare` | 201 `RunsToCompare`: a pending run for each of 2 to 4 `RunSettings`, carried out one after another | 404, 409 as above, 422 for too few or too many settings, or two that give the same environment, 503 | 5.8.4 |
 | POST | `/api/scenarios/validate` | 200 `Scenario` | 422 `ScenarioInvalid` | 2.2.1 |
 | GET | `/api/scenarios/approval-counts` | 200 `ApprovalCounts` | 503 | 5.11.3 |
@@ -602,13 +602,17 @@ These three (5.5.5) feed the Scenarios page (5.5.6). Each takes a `scenario_id`,
 Run button on a scenario's page. It takes a `scenario_id`, never a `scenario_name`. With no body,
 the run has the scenario's own settings.
 
-A `RunSettings` body (5.8.3), for Run with… on a scenario's page, gives this run another profile or
-number of replicas: `{"profile": "lab", "replicas": 2}`. `profile` is `baseline`, `default` (the
-same as baseline) or `lab`, and `replicas` a whole number from 1 to 5. Leave either out, or send
-null, to keep the scenario's own. Anything else, including a `tool_image`, gets **422** and creates
-nothing: the tool image is part of what was approved, so a run always has the scenario's. The run's
-`environment_config` shows the profile and replicas it ran with (4.5.1), and the scenario's other
-settings.
+A `RunSettings` body (5.8.3), for Run with… on a scenario's page, gives this run another target
+template, profile or number of replicas: `{"target_template": "linux-ssh", "profile": "lab", "replicas": 2}`.
+`target_template` is one of the target types (1.8.1), which `GET /api/scenarios/schema` lists under
+`target_template`; any other gets **422** naming them
+(`Unknown target template 'linux-hardened'; expected one of: linux-basic, linux-ssh`). `profile` is
+`baseline`, `default` (the same as baseline) or `lab`, and `replicas` a whole number from 1 to 5.
+Leave any of them out, or send null, to keep the scenario's own. Anything else, including a
+`tool_image`, gets **422** and creates nothing: the tool image is part of what was approved, so a run
+always has the scenario's. The run's `target_template` is the one it's built as, as
+`scripts/run_scenario.py --target` gives it, and its `environment_config` shows the profile and
+replicas it ran with (4.5.1), and the scenario's other settings. The scenario keeps its own template.
 
 It creates the run with `build_test_plan`, as `scripts/run_scenario.py` does, and answers **201**
 with the new run as a `RunSummary`: `pending`, with no times yet. It doesn't wait for the run's
@@ -629,9 +633,13 @@ Each is a `RunSettings`, as above, in the order to run them. It answers **201** 
 `{"runs": [...]}`, every new run as a `RunSummary`, all `pending`, in the same order.
 
 - It takes 2 to 4 settings. Fewer or more get **422**, and so do two that give the same environment
-  once the scenario's own settings fill in what's left out: `default` and `baseline` are the same
-  profile (`{"detail": "Settings 1 and 2 give the same environment (the default profile with 1 target), so nothing was run. Choose settings that differ."}`).
-  The scenario is checked as for one run (404, 409), and either every run is created or none is.
+  once the scenario's own settings fill in what's left out: the same target template, the same
+  profile configuration for that target type (`default` and `baseline` are the same profile) and the
+  same replicas (`{"detail": "Settings 1 and 2 give the same environment (linux-basic, the default profile with 1 target), so nothing was run. Choose settings that differ."}`).
+  One profile on two target types is two environments, so
+  `{"settings": [{"target_template": "linux-basic"}, {"target_template": "linux-ssh"}]}` compares the
+  scenario on both. The scenario is checked as for one run (404, 409), and either every run is
+  created or none is.
 - The runs are carried out one after another (`start_pipelines_in_turn`), so only one of them has an
   environment at a time: targets have no resource limits yet (1.7). Each is carried out as one run is,
   once the one before it has ended and its environment is removed.
@@ -709,8 +717,8 @@ answered both, without changing this contract.
   backlog, rather than the ERD's separate Scenario and Environment joined in a Test Plan. To test
   a capability on several environments, write one scenario per template, or vary
   `environment_config`. A run uses the scenario's template unless it's given another (1.8.1:
-  `build_test_plan`'s `target_template`, `run_scenario.py --target`), and its `target_template`
-  shows what it was built as.
+  `build_test_plan`'s `target_template`, `run_scenario.py --target`, or a `RunSettings` body's from
+  Run with…, 5.8.3), and its `target_template` shows what it was built as.
 - **Where is the capability under test recorded?** In the scenario's `vulnerability` (`id`,
   `name`, `version`). A run links to its scenario through `scenario_id`, so runs don't repeat
   these fields. The schema describes `version` as the version of the vulnerability definition or

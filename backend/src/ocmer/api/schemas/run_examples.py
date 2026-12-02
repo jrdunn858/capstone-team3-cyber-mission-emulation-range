@@ -35,10 +35,15 @@ RUN_SUMMARY_PENDING = {
 
 RUN_LIST = [RUN_SUMMARY_RUNNING, RUN_SUMMARY_FAILED]
 
-# Running a scenario with other settings (5.8.3), and with several to compare them (5.8.4).
+# Running a scenario with other settings (5.8.3), and with several to compare them (5.8.4). The
+# settings can include another target type from the catalog (1.8.1).
 RUN_SETTINGS = {"profile": "lab", "replicas": 2}
 
+RUN_SETTINGS_TARGET_TYPE = {"target_template": "linux-ssh", "profile": "lab"}
+
 RUNS_TO_COMPARE_REQUEST = {"settings": [{"profile": "baseline"}, {"profile": "lab"}]}
+
+RUNS_TO_COMPARE_TARGET_TYPES = {"settings": [{"target_template": "linux-basic"}, {"target_template": "linux-ssh"}]}
 
 RUNS_TO_COMPARE = {
     "runs": [
@@ -49,8 +54,8 @@ RUNS_TO_COMPARE = {
 
 SAME_ENVIRONMENT_TWICE = {
     "detail": (
-        "Settings 1 and 2 give the same environment (the default profile with 1 target), so nothing was run. "
-        "Choose settings that differ."
+        "Settings 1 and 2 give the same environment (linux-basic, the default profile with 1 target), so nothing "
+        "was run. Choose settings that differ."
     )
 }
 

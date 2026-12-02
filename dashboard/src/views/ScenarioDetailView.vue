@@ -3,8 +3,8 @@
 // vulnerability, environment settings and test cases, with Review while it waits for approval and
 // Run once it's approved. Review opens the scenario's review page, where it's approved or rejected
 // (5.5.3). Run starts a run of the scenario and opens the new run's page (5.5.4). Run with… runs it
-// with another profile or number of targets (5.8.3), or with each of several, one after another, and
-// opens their comparison (5.8.4, 5.8.1).
+// on another target template (1.8.1), or with another profile or number of targets (5.8.3), or with
+// each of several such settings, one after another, and opens their comparison (5.8.4, 5.8.1).
 //
 // The scenario comes from the scenario detail store, which loads it from the API (5.5.5), or from
 // the mock fixtures in mock mode. While it loads, if loading fails, or if no saved scenario has this
@@ -30,7 +30,8 @@ const props = defineProps<{ scenarioId: string }>()
 
 const store = useScenarioDetailStore()
 // storeToRefs keeps the state reactive when it is pulled out of the store.
-const { detail, loading, error, notFound, checkedAt, starting, startError } = storeToRefs(store)
+const { detail, loading, error, notFound, checkedAt, starting, startError, targetTemplates, targetTemplatesError } =
+  storeToRefs(store)
 const router = useRouter()
 
 // Load when the page opens and whenever the scenario ID in the URL changes, since Vue reuses this
@@ -50,8 +51,13 @@ async function run() {
 /** True while Run with…'s dialog is open (5.8.3, 5.8.4). */
 const runningWith = ref(false)
 
-/** The scenario's own profile and number of targets, which Run with… starts from. */
-const ownSettings = computed(() => settingsOf(detail.value?.scenario.environment_config ?? {}))
+// Each time Run with… opens, the target templates it offers are loaded again (1.8.1).
+watch(runningWith, (open) => {
+  if (open) store.fetchTargetTemplates()
+})
+
+/** The scenario's own target template, profile and number of targets, which Run with… starts from. */
+const ownSettings = computed(() => (detail.value ? settingsOf(detail.value.scenario) : null))
 
 /**
  * Run the scenario with the settings chosen in Run with…: one run, whose page opens (5.8.3), or one
@@ -142,8 +148,11 @@ function stillHere(scenarioId: string): boolean {
     <ScenarioContents :detail="detail" />
 
     <RunWithSettingsDialog
+      v-if="ownSettings"
       v-model:visible="runningWith"
       :own="ownSettings"
+      :templates="targetTemplates"
+      :templates-error="targetTemplatesError"
       :busy="starting"
       :error="runningWith ? startError : null"
       @run="runWith"

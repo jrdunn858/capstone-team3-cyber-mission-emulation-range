@@ -73,4 +73,13 @@ describe('the terms', () => {
     // The dashboard calls OCMER's AI Draft with AI and the AI planner, so the terms do too.
     expect(names.some((name) => name.startsWith('Draft with AI'))).toBe(true)
   })
+
+  it('say Run with… can give a run another target template, and compare a scenario on each (5.8.3, 1.8.1)', () => {
+    const start = STEPS.find((step) => step.title === 'Start a run')!
+    expect(start.details.dashboard).toContain('Run with… runs it on another target template')
+    const template = terms.find((term) => term.term === 'Target template')!
+    expect(template.definition).toContain('the one Run with… gives the run')
+    const comparison = terms.find((term) => term.term === 'Comparison of runs')!
+    expect(comparison.definition).toContain('on linux-basic and on linux-ssh')
+  })
 })

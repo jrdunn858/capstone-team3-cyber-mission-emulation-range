@@ -71,8 +71,8 @@ from ocmer.db.scenarios import (
     load_scenario,
     save_scenario,
 )
+from ocmer.services import target_types
 from ocmer.services.example_scenarios import list_example_scenarios
-from ocmer.services.range_lifecycle import PROFILE_CONFIG_DIRS
 from ocmer.services.scenario_rejection import log_scenario_rejection
 from ocmer.services.scenario_validation import (
     EPIC1_TEMPLATE_CATALOG,
@@ -606,8 +606,9 @@ def delete_scenario_endpoint(scenario_id: str, conn: Annotated[psycopg.Connectio
 def _new_run(conn: psycopg.Connection, scenario_id: str, settings: RunSettings | None = None) -> TestPlan:
     """Create a pending run for an approved scenario, or answer why it can't be run.
 
-    The run starts with the scenario's own profile and replicas, or with the ones settings gives
-    (5.8.3), which build_test_plan (2.3.3) puts in their place and saves on the run (4.5.1).
+    The run starts with the scenario's own target template, profile and replicas, or with the ones
+    settings gives (5.8.3), which build_test_plan (2.3.3) puts in their place and saves on the run:
+    the profile and replicas in its environment_config (4.5.1), the template as its own (1.8.1).
     """
     # build_test_plan also matches a scenario's name, so the ID is checked first.
     if get_plan_decision(conn, scenario_id) is None:
@@ -618,6 +619,7 @@ def _new_run(conn: psycopg.Connection, scenario_id: str, settings: RunSettings |
             scenario_id,
             profile=settings.profile if settings else None,
             replicas=settings.replicas if settings else None,
+            target_template=settings.target_template if settings else None,
         )
     except PlanNotFound as error:  # deleted since the check above
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(error)) from None
@@ -659,7 +661,15 @@ def run_scenario_endpoint(
     start: Annotated[Callable[[TestPlan], threading.Thread], Depends(get_start_pipeline)],
     settings: Annotated[
         RunSettings | None,
-        Body(openapi_examples={"lab": {"summary": "On the lab profile, with two targets", "value": run_examples.RUN_SETTINGS}}),
+        Body(
+            openapi_examples={
+                "lab": {"summary": "On the lab profile, with two targets", "value": run_examples.RUN_SETTINGS},
+                "target_type": {
+                    "summary": "On another target type, with an SSH server",
+                    "value": run_examples.RUN_SETTINGS_TARGET_TYPE,
+                },
+            }
+        ),
     ] = None,
 ) -> RunSummary:
     """Start a run of an approved scenario and answer with the new run, which is pending (5.5.4).
@@ -669,8 +679,10 @@ def run_scenario_endpoint(
     that, so read the run (GET /api/runs/{run_id}) to follow it. If the environment can't be created
     or started, the run ends as error and says why.
 
-    With no body, the run uses the scenario's own settings. A body can give another profile or number
-    of replicas for this run (5.8.3); the run's environment_config shows what it ran with.
+    With no body, the run uses the scenario's own settings. A body can give another target template
+    (1.8.1), profile or number of replicas for this run (5.8.3); the run's target_template and
+    environment_config show what it ran with. A target template that isn't in the target type catalog
+    gets 422, naming the ones that are.
 
     The scenario is looked up by its scenario_id, never by its name. One that is waiting for approval
     or rejected can't be run (409), and nothing is created.
@@ -728,7 +740,15 @@ def run_to_compare_endpoint(
     scenario_id: str,
     request: Annotated[
         RunsToCompareRequest,
-        Body(openapi_examples={"profiles": {"summary": "Baseline and lab", "value": run_examples.RUNS_TO_COMPARE_REQUEST}}),
+        Body(
+            openapi_examples={
+                "profiles": {"summary": "Baseline and lab", "value": run_examples.RUNS_TO_COMPARE_REQUEST},
+                "target_types": {
+                    "summary": "On linux-basic and on linux-ssh",
+                    "value": run_examples.RUNS_TO_COMPARE_TARGET_TYPES,
+                },
+            }
+        ),
     ],
     conn: Annotated[psycopg.Connection, Depends(get_conn)],
     start_in_turn: Annotated[Callable[[list[TestPlan]], threading.Thread], Depends(get_start_pipelines_in_turn)],
@@ -743,7 +763,9 @@ def run_to_compare_endpoint(
 
     Every run has the run time limit from when it's created, so the last of them waits for the others
     within it. Either every run is created or none is: an unknown scenario (404), one that can't be run
-    (409), or settings that repeat an environment (422) create nothing.
+    (409), or settings that repeat an environment (422) create nothing. Two settings give the same
+    environment when, once the scenario's own fill in what they leave out, they have the same target
+    template, profile configuration (default is baseline) and replicas.
     """
     with conn.transaction():
         test_plans = [_new_run(conn, scenario_id, settings) for settings in request.settings]
@@ -778,21 +800,25 @@ def run_to_compare_endpoint(
 
 
 def _refuse_the_same_environment_twice(test_plans: list[TestPlan]) -> None:
-    """Answer 422 when two runs would start the same environment: the same profile configuration and replicas.
+    """Answer 422 when two runs would start the same environment: the same target template, profile
+    configuration and replicas.
 
-    baseline and default share one configuration (PROFILE_CONFIG_DIRS), so they're the same here.
+    A profile's configuration is its folder for the run's target type (1.8.1). baseline and default
+    share one folder for each type, so they're the same here, and one profile on two types isn't.
     """
-    seen: dict[tuple[str, int], int] = {}
+    seen: dict[tuple[str, str, int], int] = {}
     for number, test_plan in enumerate(test_plans, start=1):
-        environment = (PROFILE_CONFIG_DIRS.get(test_plan.profile, test_plan.profile), test_plan.replicas)
+        target = target_types.TARGET_TYPES.get(test_plan.target_template)
+        folder = target.profiles.get(test_plan.profile, test_plan.profile) if target else test_plan.profile
+        environment = (test_plan.target_template, folder, test_plan.replicas)
         if environment in seen:
             targets = "target" if test_plan.replicas == 1 else "targets"
             raise HTTPException(
                 status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=(
-                    f"Settings {seen[environment]} and {number} give the same environment (the "
-                    f"{test_plan.profile} profile with {test_plan.replicas} {targets}), so nothing was run. "
-                    "Choose settings that differ."
+                    f"Settings {seen[environment]} and {number} give the same environment "
+                    f"({test_plan.target_template}, the {test_plan.profile} profile with {test_plan.replicas} "
+                    f"{targets}), so nothing was run. Choose settings that differ."
                 ),
             )
         seen[environment] = number

@@ -76,7 +76,7 @@ const SETTINGS: readonly [name: string, label: string][] = [
  */
 function settingValue(run: RunDetail, name: string): string {
   if (name === 'target_template') return run.target_template
-  const own = settingsOf(run.environment_config)
+  const own = settingsOf(run)
   if (name === 'profile') return run.environment_config.profile ?? own.profile
   if (name === 'replicas') return run.environment_config.replicas ?? String(own.replicas)
   return run.environment_config[name] ?? 'none'

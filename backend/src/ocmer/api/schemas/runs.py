@@ -35,9 +35,12 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic_core import PydanticCustomError
 
 from ocmer.api.schemas.scenarios import Profile
+from ocmer.services import target_types
+from ocmer.services.target_types import UnknownTargetType, get_target_type
 
 
 class RunStatus(StrEnum):
@@ -81,7 +84,12 @@ class RunSummary(BaseModel):
     run_id: str = Field(description="Unique run ID assigned when the run record is created (2.4.4).")
     scenario_id: str
     scenario_name: str
-    target_template: str = Field(description="Target template from the Epic 1 catalog, e.g. linux-basic.")
+    target_template: str = Field(
+        description=(
+            "Target template from the Epic 1 catalog that the run's targets are built from, e.g. linux-basic: its "
+            "scenario's, or the one the run was started with (1.8.1, 5.8.3)."
+        )
+    )
     status: RunStatus
     started_at: datetime | None = Field(description="UTC start time; null while the run is pending.")
     ended_at: datetime | None = Field(description="UTC end time; null while the run is pending or running.")
@@ -219,13 +227,21 @@ each has the run time limit from when it's created, so a few keep the last one w
 class RunSettings(BaseModel):
     """Settings for one run of a scenario in place of its own (5.8.3).
 
-    Leave one out, or send null, to keep the scenario's own: its environment_config's profile and
-    replicas, or baseline and 1 when it has none. The tool image is always the scenario's own, since
-    it's part of what was approved.
+    Leave one out, or send null, to keep the scenario's own: its target template, and its
+    environment_config's profile and replicas, or baseline and 1 when it has none. The tool image is
+    always the scenario's own, since it's part of what was approved.
     """
 
     model_config = ConfigDict(extra="forbid")
 
+    target_template: str | None = Field(
+        default=None,
+        description=(
+            "Which target type the run's targets are (1.8.1), for example linux-ssh: one of the target type "
+            "catalog's, which GET /api/scenarios/schema lists under target_template. Null or left out: the "
+            "scenario's own."
+        ),
+    )
     profile: Profile | None = Field(
         default=None,
         description=(
@@ -236,6 +252,22 @@ class RunSettings(BaseModel):
     replicas: int | None = Field(
         default=None, ge=1, le=5, description="How many targets the run starts, 1 to 5. Null or left out: the scenario's own."
     )
+
+    @field_validator("target_template")
+    @classmethod
+    def _a_target_type(cls, target_template: str | None) -> str | None:
+        """Only a target type from the catalog (TARGET_TYPES), as it is when the request comes."""
+        if target_template is not None:
+            try:
+                get_target_type(target_template)
+            except UnknownTargetType:
+                known = ", ".join(sorted(target_types.TARGET_TYPES))
+                raise PydanticCustomError(
+                    "unknown_target_template",
+                    "Unknown target template {given}; expected one of: {known}",
+                    {"given": repr(target_template), "known": known},
+                ) from None
+        return target_template
 
 
 class RunsToCompareRequest(BaseModel):
@@ -248,8 +280,9 @@ class RunsToCompareRequest(BaseModel):
         max_length=MAX_RUNS_TO_COMPARE,
         description=(
             f"2 to {MAX_RUNS_TO_COMPARE} settings, each as for one run (see RunSettings), in the order to run "
-            "them. No two may give the same environment once the scenario's own settings fill in what's left "
-            "out (default and baseline are the same profile)."
+            "them. No two may give the same environment, the same target template, profile configuration and "
+            "replicas, once the scenario's own settings fill in what's left out (default and baseline are the "
+            "same profile)."
         ),
     )
 

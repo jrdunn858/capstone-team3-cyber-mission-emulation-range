@@ -138,9 +138,10 @@ export const STEPS: LifecycleStep[] = [
     details: {
       dashboard:
         "Run on an approved scenario's page starts a run on new, isolated targets built from the scenario's " +
-        "target template, and opens the run's page. Run with… runs it with another profile or number of targets " +
-        'than its own. A scenario with a tool image also gets its tool container, on the same private network, ' +
-        'which has no internet. The first run with a new tool image, or on a target template this computer ' +
+        "target template, and opens the run's page. Run with… runs it on another target template, such as " +
+        'linux-ssh for a scenario written for linux-basic, or with another profile or number of targets, without ' +
+        'changing the scenario. A scenario with a tool image also gets its tool container, on the same private ' +
+        'network, which has no internet. The first run with a new tool image, or on a target template this computer ' +
         "hasn't built yet, waits while Docker downloads or builds it. Everything is removed when the run ends. " +
         "A run that can't start ends as error, and its page says why.",
       remaining: [

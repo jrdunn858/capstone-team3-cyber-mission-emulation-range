@@ -337,9 +337,9 @@ function mockScenarioList(approvalStatus: string | null): ScenarioSummary[] {
  *    its database. Nothing is created.
  * 4. 422 when the body gives settings a run can't have (see checkRunSettings, 5.8.3).
  * 5. Otherwise the new run's summary. Like the backend, the mock creates the run as pending
- *    (addRun), with the profile and replicas the body gives in place of the scenario's, so its page
- *    opens and it shows in the runs list. Nothing carries a mock run out, so it stays pending until
- *    it is killed or the page is reloaded.
+ *    (addRun), with the target template, profile and replicas the body gives in place of the
+ *    scenario's, so its page opens and it shows in the runs list. Nothing carries a mock run out, so
+ *    it stays pending until it is killed or the page is reloaded.
  */
 function mockStartRun(scenarioId: string, body: unknown): RunSummary {
   const scenario = runnableScenario(scenarioId)
@@ -351,7 +351,8 @@ function mockStartRun(scenarioId: string, body: unknown): RunSummary {
  * Answer a request to run a scenario with each of several settings, to compare the runs
  * (POST /api/scenarios/{scenario_id}/runs/compare, 5.8.4), checking as mockStartRun does, and then,
  * as the backend does, 422 for fewer than 2 or more than 4 settings, or two that give the same
- * environment. Nothing is created unless every run can be: then each is added, pending, in order.
+ * environment: the same target template, profile (default is baseline) and replicas. Nothing is
+ * created unless every run can be: then each is added, pending, in order.
  */
 function mockRunsToCompare(scenarioId: string, body: unknown): RunsToCompare {
   const scenario = runnableScenario(scenarioId)
@@ -368,8 +369,8 @@ function mockRunsToCompare(scenarioId: string, body: unknown): RunsToCompare {
       const targets = entry.replicas === 1 ? 'target' : 'targets'
       throw new ApiError(
         422,
-        `Settings ${first + 1} and ${index + 1} give the same environment (the ${entry.profile} profile with ` +
-          `${entry.replicas} ${targets}), so nothing was run. Choose settings that differ.`,
+        `Settings ${first + 1} and ${index + 1} give the same environment (${entry.target_template}, the ` +
+          `${entry.profile} profile with ${entry.replicas} ${targets}), so nothing was run. Choose settings that differ.`,
       )
     }
     seen.set(key, index)
@@ -403,17 +404,29 @@ function runnableScenario(scenarioId: string): Scenario {
 const PROFILES: readonly Profile[] = ['baseline', 'default', 'lab']
 
 /**
- * A run's settings as the backend's RunSettings checks them (5.8.3): an object with only profile
- * (baseline, default or lab) and replicas (a whole number, 1 to 5), either of which can be null or
- * left out. Anything else is the backend's 422.
+ * A run's settings as the backend's RunSettings checks them (5.8.3): an object with only
+ * target_template (one of TARGET_TEMPLATES, 1.8.1), profile (baseline, default or lab) and replicas (a
+ * whole number, 1 to 5), any of which can be null or left out. Anything else is the backend's 422.
  */
 function checkRunSettings(body: unknown): RunSettings {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) {
     throw new ApiError(422, 'body: Input should be a valid dictionary or object to extract fields from')
   }
-  const { profile, replicas, ...others } = body as Record<string, unknown>
+  const { target_template, profile, replicas, ...others } = body as Record<string, unknown>
   const extra = Object.keys(others)[0]
   if (extra !== undefined) throw new ApiError(422, `body.${extra}: Extra inputs are not permitted`)
+  if (target_template !== undefined && target_template !== null) {
+    if (typeof target_template !== 'string') {
+      throw new ApiError(422, 'body.target_template: Input should be a valid string')
+    }
+    if (!TARGET_TEMPLATES.includes(target_template)) {
+      throw new ApiError(
+        422,
+        `body.target_template: Unknown target template '${target_template}'; expected one of: ` +
+          [...TARGET_TEMPLATES].sort().join(', '),
+      )
+    }
+  }
   if (profile !== undefined && profile !== null && !PROFILES.includes(profile as Profile)) {
     throw new ApiError(422, "body.profile: Input should be 'baseline', 'default' or 'lab'")
   }
@@ -421,13 +434,21 @@ function checkRunSettings(body: unknown): RunSettings {
   if (replicas !== undefined && replicas !== null && !(wholeReplicas && replicas >= 1 && replicas <= 5)) {
     throw new ApiError(422, 'body.replicas: Input should be a whole number from 1 to 5')
   }
-  return { profile: (profile as Profile | null | undefined) ?? null, replicas: (replicas as number | null | undefined) ?? null }
+  return {
+    target_template: (target_template as string | null | undefined) ?? null,
+    profile: (profile as Profile | null | undefined) ?? null,
+    replicas: (replicas as number | null | undefined) ?? null,
+  }
 }
 
-/** The profile and replicas a run of the scenario starts with: these settings, or else the scenario's own. */
+/**
+ * The target template, profile and replicas a run of the scenario starts with: these settings, or else
+ * the scenario's own.
+ */
 function resolveSettings(scenario: Scenario, settings: RunSettings): ChosenSettings {
-  const own = settingsOf(scenario.environment_config)
+  const own = settingsOf(scenario)
   return {
+    target_template: settings.target_template ?? own.target_template,
     profile: settings.profile ?? (scenario.environment_config.profile as Profile | undefined) ?? own.profile,
     replicas: settings.replicas ?? own.replicas,
   }
@@ -435,12 +456,13 @@ function resolveSettings(scenario: Scenario, settings: RunSettings): ChosenSetti
 
 /**
  * Add a pending run of a scenario to the fixtures, in memory, as the backend creates one: the next
- * run ID, the scenario's settings with the profile and replicas it runs with (as the backend records
- * them, 4.5.1), and every test case waiting. It goes first in the runs list, which is newest first,
- * and the scenario's run count goes up. Reloading the page undoes this.
+ * run ID, the target template its targets are built from (the scenario's, unless the settings give
+ * another, 1.8.1), the scenario's settings with the profile and replicas it runs with (as the backend
+ * records them, 4.5.1), and every test case waiting. It goes first in the runs list, which is newest
+ * first, and the scenario's run count goes up. Reloading the page undoes this.
  */
 function addRun(scenario: Scenario, settings: RunSettings = {}): RunSummary {
-  const { profile, replicas } = resolveSettings(scenario, settings)
+  const { target_template, profile, replicas } = resolveSettings(scenario, settings)
   const runs = fixtures['../mocks/fixtures/runs.json'] as RunSummary[]
   // The fixtures' run IDs are numbered, so the new run takes the next number.
   const lastNumber = Math.max(0, ...runs.map((entry) => Number(entry.run_id.replace(/^run-/, '')) || 0))
@@ -448,7 +470,7 @@ function addRun(scenario: Scenario, settings: RunSettings = {}): RunSummary {
     run_id: `run-${String(lastNumber + 1).padStart(4, '0')}`,
     scenario_id: scenario.scenario_id,
     scenario_name: scenario.scenario_name,
-    target_template: scenario.target_template,
+    target_template,
     status: 'pending',
     started_at: null,
     ended_at: null,

@@ -157,13 +157,31 @@ describe('Running a scenario with other settings (5.8.3) and several to compare 
     const created = (await answer('POST', '/api/scenarios/scn-a/runs')) as RunSummary
     const run = (await answer('GET', `/api/runs/${created.run_id}`)) as RunDetail
 
+    expect(run.target_template).toBe('linux-basic')
     expect([run.environment_config.profile, run.environment_config.replicas]).toEqual(['baseline', '1'])
+  })
+
+  it('builds a run given another target template as that one (1.8.1), as the backend records it', async () => {
+    const created = (await answer('POST', '/api/scenarios/scn-a/runs', { target_template: 'linux-ssh' })) as RunSummary
+    const run = (await answer('GET', `/api/runs/${created.run_id}`)) as RunDetail
+    const runs = (await answer('GET', '/api/runs')) as RunSummary[]
+    const scenario = (await answer('GET', '/api/scenarios/scn-a')) as SavedScenarioDetail
+
+    expect([created.target_template, run.target_template]).toEqual(['linux-ssh', 'linux-ssh'])
+    expect(runs.find((entry) => entry.run_id === created.run_id)?.target_template).toBe('linux-ssh')
+    // The scenario keeps its own.
+    expect(scenario.scenario.target_template).toBe('linux-basic')
   })
 
   it.each([
     [{ profile: 'staging' }, "body.profile: Input should be 'baseline', 'default' or 'lab'"],
     [{ replicas: 6 }, 'body.replicas: Input should be a whole number from 1 to 5'],
     [{ replicas: 1.5 }, 'body.replicas: Input should be a whole number from 1 to 5'],
+    [
+      { target_template: 'linux-hardened' },
+      "body.target_template: Unknown target template 'linux-hardened'; expected one of: linux-basic, linux-ssh",
+    ],
+    [{ target_template: 3 }, 'body.target_template: Input should be a valid string'],
     [{ tool_image: 'alpine:3.20' }, 'body.tool_image: Extra inputs are not permitted'],
   ])("refuses %j as the backend's RunSettings does, and adds no run", async (body, detail) => {
     const before = await runCount()
@@ -187,9 +205,30 @@ describe('Running a scenario with other settings (5.8.3) and several to compare 
     ])
   })
 
+  it('compares a scenario on each target template: one profile on two templates is two environments', async () => {
+    const created = (await answer('POST', '/api/scenarios/scn-b/runs/compare', {
+      settings: [{ target_template: 'linux-basic' }, { target_template: 'linux-ssh' }],
+    })) as RunsToCompare
+
+    const runs = await Promise.all(created.runs.map((run) => answer('GET', `/api/runs/${run.run_id}`) as Promise<RunDetail>))
+    expect(runs.map((run) => [run.target_template, run.environment_config.profile])).toEqual([
+      ['linux-basic', 'baseline'],
+      ['linux-ssh', 'baseline'],
+    ])
+  })
+
   it.each([
-    [[{ profile: 'baseline' }, { profile: 'default' }], 'Settings 1 and 2 give the same environment (the default profile'],
-    [[{}, { profile: 'baseline', replicas: 1 }], 'Settings 1 and 2 give the same environment (the baseline profile'],
+    [
+      [{ profile: 'baseline' }, { profile: 'default' }],
+      'Settings 1 and 2 give the same environment (linux-basic, the default profile with 1 target), so nothing was run.',
+    ],
+    [[{}, { profile: 'baseline', replicas: 1 }], 'Settings 1 and 2 give the same environment (linux-basic, the baseline profile'],
+    [[{ target_template: 'linux-basic' }, {}], 'Settings 1 and 2 give the same environment (linux-basic, the baseline profile'],
+    [
+      [{ target_template: 'linux-ssh', profile: 'lab' }, {}, { target_template: 'linux-ssh', profile: 'lab' }],
+      'Settings 1 and 3 give the same environment (linux-ssh, the lab profile',
+    ],
+    [[{}, { target_template: 'windows' }], "body.target_template: Unknown target template 'windows'"],
     [[{ profile: 'lab' }], 'settings: Give 2 to 4 settings to compare'],
   ])('refuses %j, and adds no run', async (settings, detail) => {
     const before = await runCount()

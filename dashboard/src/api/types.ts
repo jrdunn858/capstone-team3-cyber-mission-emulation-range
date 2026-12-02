@@ -145,6 +145,12 @@ export type Profile = 'baseline' | 'default' | 'lab'
  * null, to keep the scenario's own. The tool image is always the scenario's.
  */
 export interface RunSettings {
+  /**
+   * The target template the run's targets are built from (1.8.1), e.g. "linux-ssh": one of those the
+   * scenario format lists under target_template (getScenarioSchema). Any other is refused with a 422
+   * that names them. The run's own target_template then says what it was built as.
+   */
+  target_template?: string | null
   profile?: Profile | null
   /** How many targets the run starts, 1 to 5. */
   replicas?: number | null

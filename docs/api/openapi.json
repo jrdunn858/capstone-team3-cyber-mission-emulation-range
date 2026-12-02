@@ -1921,7 +1921,7 @@
           "scenarios"
         ],
         "summary": "Run an approved scenario",
-        "description": "Start a run of an approved scenario and answer with the new run, which is pending (5.5.4).\n\nThe run pipeline (5.14.1) carries the run out in the background: it creates and starts the run's\nenvironment, finishes the run and removes the environment. The answer doesn't wait for any of\nthat, so read the run (GET /api/runs/{run_id}) to follow it. If the environment can't be created\nor started, the run ends as error and says why.\n\nWith no body, the run uses the scenario's own settings. A body can give another profile or number\nof replicas for this run (5.8.3); the run's environment_config shows what it ran with.\n\nThe scenario is looked up by its scenario_id, never by its name. One that is waiting for approval\nor rejected can't be run (409), and nothing is created.",
+        "description": "Start a run of an approved scenario and answer with the new run, which is pending (5.5.4).\n\nThe run pipeline (5.14.1) carries the run out in the background: it creates and starts the run's\nenvironment, finishes the run and removes the environment. The answer doesn't wait for any of\nthat, so read the run (GET /api/runs/{run_id}) to follow it. If the environment can't be created\nor started, the run ends as error and says why.\n\nWith no body, the run uses the scenario's own settings. A body can give another target template\n(1.8.1), profile or number of replicas for this run (5.8.3); the run's target_template and\nenvironment_config show what it ran with. A target template that isn't in the target type catalog\ngets 422, naming the ones that are.\n\nThe scenario is looked up by its scenario_id, never by its name. One that is waiting for approval\nor rejected can't be run (409), and nothing is created.",
         "operationId": "run_scenario_endpoint_api_scenarios__scenario_id__runs_post",
         "parameters": [
           {
@@ -1954,6 +1954,13 @@
                   "value": {
                     "profile": "lab",
                     "replicas": 2
+                  }
+                },
+                "target_type": {
+                  "summary": "On another target type, with an SSH server",
+                  "value": {
+                    "target_template": "linux-ssh",
+                    "profile": "lab"
                   }
                 }
               }
@@ -2036,7 +2043,7 @@
           "scenarios"
         ],
         "summary": "Run an approved scenario with each of several settings, to compare them",
-        "description": "Run an approved scenario once with each of these settings, one after another (5.8.4).\n\nEach settings is as for one run (POST /api/scenarios/{scenario_id}/runs, 5.8.3). Every run is\ncreated now, pending, in the order given, and the run pipeline carries them out one at a time in\nthe background, so only one of them has an environment at a time. A run that's killed or stopped\nbefore its turn is skipped, and the rest still run. Compare them on the dashboard's comparison\npage (5.8.1), or read each one (GET /api/runs/{run_id}).\n\nEvery run has the run time limit from when it's created, so the last of them waits for the others\nwithin it. Either every run is created or none is: an unknown scenario (404), one that can't be run\n(409), or settings that repeat an environment (422) create nothing.",
+        "description": "Run an approved scenario once with each of these settings, one after another (5.8.4).\n\nEach settings is as for one run (POST /api/scenarios/{scenario_id}/runs, 5.8.3). Every run is\ncreated now, pending, in the order given, and the run pipeline carries them out one at a time in\nthe background, so only one of them has an environment at a time. A run that's killed or stopped\nbefore its turn is skipped, and the rest still run. Compare them on the dashboard's comparison\npage (5.8.1), or read each one (GET /api/runs/{run_id}).\n\nEvery run has the run time limit from when it's created, so the last of them waits for the others\nwithin it. Either every run is created or none is: an unknown scenario (404), one that can't be run\n(409), or settings that repeat an environment (422) create nothing. Two settings give the same\nenvironment when, once the scenario's own fill in what they leave out, they have the same target\ntemplate, profile configuration (default is baseline) and replicas.",
         "operationId": "run_to_compare_endpoint_api_scenarios__scenario_id__runs_compare_post",
         "parameters": [
           {
@@ -2066,6 +2073,19 @@
                       },
                       {
                         "profile": "lab"
+                      }
+                    ]
+                  }
+                },
+                "target_types": {
+                  "summary": "On linux-basic and on linux-ssh",
+                  "value": {
+                    "settings": [
+                      {
+                        "target_template": "linux-basic"
+                      },
+                      {
+                        "target_template": "linux-ssh"
                       }
                     ]
                   }
@@ -2134,7 +2154,7 @@
             "content": {
               "application/json": {
                 "example": {
-                  "detail": "Settings 1 and 2 give the same environment (the default profile with 1 target), so nothing was run. Choose settings that differ."
+                  "detail": "Settings 1 and 2 give the same environment (linux-basic, the default profile with 1 target), so nothing was run. Choose settings that differ."
                 },
                 "schema": {
                   "$ref": "#/components/schemas/ErrorResponse"
@@ -3448,7 +3468,7 @@
           "target_template": {
             "type": "string",
             "title": "Target Template",
-            "description": "Target template from the Epic 1 catalog, e.g. linux-basic."
+            "description": "Target template from the Epic 1 catalog that the run's targets are built from, e.g. linux-basic: its scenario's, or the one the run was started with (1.8.1, 5.8.3)."
           },
           "status": {
             "$ref": "#/components/schemas/RunStatus"
@@ -3630,6 +3650,18 @@
       },
       "RunSettings": {
         "properties": {
+          "target_template": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Template",
+            "description": "Which target type the run's targets are (1.8.1), for example linux-ssh: one of the target type catalog's, which GET /api/scenarios/schema lists under target_template. Null or left out: the scenario's own."
+          },
           "profile": {
             "anyOf": [
               {
@@ -3665,7 +3697,7 @@
         "additionalProperties": false,
         "type": "object",
         "title": "RunSettings",
-        "description": "Settings for one run of a scenario in place of its own (5.8.3).\n\nLeave one out, or send null, to keep the scenario's own: its environment_config's profile and\nreplicas, or baseline and 1 when it has none. The tool image is always the scenario's own, since\nit's part of what was approved."
+        "description": "Settings for one run of a scenario in place of its own (5.8.3).\n\nLeave one out, or send null, to keep the scenario's own: its target template, and its\nenvironment_config's profile and replicas, or baseline and 1 when it has none. The tool image is\nalways the scenario's own, since it's part of what was approved."
       },
       "RunStatus": {
         "type": "string",
@@ -3698,7 +3730,7 @@
           "target_template": {
             "type": "string",
             "title": "Target Template",
-            "description": "Target template from the Epic 1 catalog, e.g. linux-basic."
+            "description": "Target template from the Epic 1 catalog that the run's targets are built from, e.g. linux-basic: its scenario's, or the one the run was started with (1.8.1, 5.8.3)."
           },
           "status": {
             "$ref": "#/components/schemas/RunStatus"
@@ -3784,7 +3816,7 @@
             "maxItems": 4,
             "minItems": 2,
             "title": "Settings",
-            "description": "2 to 4 settings, each as for one run (see RunSettings), in the order to run them. No two may give the same environment once the scenario's own settings fill in what's left out (default and baseline are the same profile)."
+            "description": "2 to 4 settings, each as for one run (see RunSettings), in the order to run them. No two may give the same environment, the same target template, profile configuration and replicas, once the scenario's own settings fill in what's left out (default and baseline are the same profile)."
           }
         },
         "additionalProperties": false,

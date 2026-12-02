@@ -2,10 +2,11 @@
 //
 // Holds the saved scenario a scenario's page or review page is showing, with its approval decision
 // and the request state around it, as the run detail store does for a run. It sends the Run button's
-// request (5.5.4), Run with…'s (5.8.3, 5.8.4) and the review page's Approve and Reject (5.5.3). The
-// pages call fetchScenario(), startRun(), startRunsToCompare(), approve() and reject() and display the
-// state below; they never call the API client themselves. Both pages use this one store, so a
-// decision made on the review page is already on the scenario's page when it opens.
+// request (5.5.4), Run with…'s (5.8.3, 5.8.4) and the review page's Approve and Reject (5.5.3), and
+// loads the target templates Run with… offers (1.8.1). The pages call fetchScenario(), startRun(),
+// startRunsToCompare(), fetchTargetTemplates(), approve() and reject() and display the state below;
+// they never call the API client themselves. Both pages use this one store, so a decision made on the
+// review page is already on the scenario's page when it opens.
 //
 //   Pages  ->  this store  ->  API client (src/api/client.ts)  ->  backend API or mock data
 
@@ -16,11 +17,13 @@ import {
   ApiError,
   approveScenario,
   getScenario,
+  getScenarioSchema,
   rejectScenario,
   startRun as requestRun,
   startRunsToCompare as requestRunsToCompare,
 } from '@/api/client'
 import type { PlanDecision, RunSettings, SavedScenarioDetail } from '@/api/types'
+import { targetTemplatesOf } from '@/utils/runSettings'
 
 // Built like the run detail store (stores/runDetail.ts).
 export const useScenarioDetailStore = defineStore('scenarioDetail', () => {
@@ -47,6 +50,18 @@ export const useScenarioDetailStore = defineStore('scenarioDetail', () => {
 
   /** Message for the page to show when the last startRun failed (5.5.4), or null. */
   const startError = ref<string | null>(null)
+
+  /**
+   * The target templates Run with… offers a run (1.8.1), as the scenario format lists them; null until
+   * they've loaded (fetchTargetTemplates).
+   */
+  const targetTemplates = ref<string[] | null>(null)
+
+  /** Why the target templates couldn't be loaded, or null. Run with… then offers only the scenario's own. */
+  const targetTemplatesError = ref<string | null>(null)
+
+  /** True while a fetchTargetTemplates request is in progress. */
+  let loadingTargetTemplates = false
 
   /** True while an approve or reject request is in progress (5.5.3). */
   const deciding = ref(false)
@@ -105,9 +120,31 @@ export const useScenarioDetailStore = defineStore('scenarioDetail', () => {
   }
 
   /**
+   * Load the target templates a run can be given (5.8.3 with 1.8.1): the ones the scenario format
+   * (GET /api/scenarios/schema) lists under target_template, which is how the New scenario form gets
+   * them. Called by the scenario's page each time Run with… opens, so the list is the backend's current
+   * one. Until it answers, the last list loaded stays. If it fails, targetTemplatesError says why.
+   * Never throws.
+   */
+  async function fetchTargetTemplates(): Promise<void> {
+    if (loadingTargetTemplates) return
+    loadingTargetTemplates = true
+    try {
+      targetTemplates.value = targetTemplatesOf(await getScenarioSchema())
+      targetTemplatesError.value = null
+    } catch (caught) {
+      targetTemplatesError.value =
+        caught instanceof ApiError ? caught.detail : 'Something went wrong loading the target templates.'
+    } finally {
+      loadingTargetTemplates = false
+    }
+  }
+
+  /**
    * Start a run of an approved scenario (POST /api/scenarios/{scenarioId}/runs). Called by the
    * scenario's page when the operator selects Run (5.5.4), or Run with… and one settings (5.8.3):
-   * without settings the run has the scenario's own, with them the profile and replicas they give.
+   * without settings the run has the scenario's own, with them the target template, profile and
+   * replicas they give.
    *
    * Returns the new run's ID, so the page can open the run. Returns null when it failed; see start().
    */
@@ -216,9 +253,12 @@ export const useScenarioDetailStore = defineStore('scenarioDetail', () => {
     checkedAt,
     starting,
     startError,
+    targetTemplates,
+    targetTemplatesError,
     deciding,
     decisionError,
     fetchScenario,
+    fetchTargetTemplates,
     startRun,
     startRunsToCompare,
     approve,
