@@ -102,7 +102,9 @@ def test_every_type_has_its_image_folder_profiles_and_baselines():
 
 
 def test_the_scenario_check_accepts_exactly_the_target_types():
-    assert EPIC1_TEMPLATE_CATALOG == frozenset(TARGET_TYPES) == {"linux-basic", "linux-ssh"}
+    assert EPIC1_TEMPLATE_CATALOG == frozenset(TARGET_TYPES)
+    # The shipped types are there; a new type needs only its catalog entry, not an edit here.
+    assert {"linux-basic", "linux-ssh"} <= EPIC1_TEMPLATE_CATALOG
 
 
 def test_the_target_templates_table_has_a_row_for_each_target_type_and_no_other(conn):
