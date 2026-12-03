@@ -116,6 +116,9 @@ async function pick(wrapper: VueWrapper, key: string) {
 
 const button = (wrapper: VueWrapper, label: string) => wrapper.findAll('button').find((found) => found.text() === label)
 
+/** A field's choices when each is shown as its own value. */
+const shownAsIs = (values: string[]) => values.map((value) => ({ value, label: value }))
+
 describe('Draft with AI', () => {
   const GOAL = aiCatalog.templates[0]!.supported_goals[1]!
 
@@ -220,6 +223,7 @@ describe('Draft with AI', () => {
       await flushPromises()
 
       expect(wrapper.find('.draft-error').text()).toBe(`No draft was saved. ${reason}`)
+      expect(wrapper.find('.draft-error details').exists()).toBe(false)
       expect((wrapper.find('textarea#draft-own-goal').element as HTMLTextAreaElement).value).toBe(
         'Check that SSH password authentication is off',
       )
@@ -260,10 +264,15 @@ describe('Draft with AI', () => {
     await button(wrapper, 'Draft with AI')!.trigger('click')
     await flushPromises()
 
-    expect(wrapper.text()).toContain(
-      "No draft was saved: the AI's answer couldn't be used. Drafting again often works. " +
-        '(Ollama returned an invalid scenario response structure.)',
+    // In plain words, with the API's own kept closed under Technical details.
+    const error = wrapper.find('.draft-error')
+    expect(error.text()).toContain(
+      "No draft was saved: the AI's answer couldn't be used. Select Draft with AI again; a second try usually works.",
     )
+    const details = error.find('details')
+    expect(details.attributes('open')).toBeUndefined()
+    expect(details.find('summary').text()).toBe('Technical details')
+    expect(details.text()).toContain('Ollama returned an invalid scenario response structure.')
     expect(router.currentRoute.value.name).toBe('scenario-new')
     expect(button(wrapper, 'Draft with AI')!.attributes('disabled')).toBeUndefined()
   })
@@ -281,7 +290,7 @@ describe('the target template', () => {
     const { wrapper } = await page()
 
     const template = dropdown(wrapper, 'field-target_template')
-    expect(template.props('options')).toEqual(['linux-basic'])
+    expect(template.props('options')).toEqual(shownAsIs(['linux-basic']))
     expect(template.props('modelValue')).toBe('linux-basic')
   })
 })
@@ -290,17 +299,38 @@ describe('Start from an example', () => {
   it('lists the examples by name, the example files apart from the AI planner templates', async () => {
     const { wrapper } = await page()
 
+    // The API lists minimal-baseline first. It has no steps, so a run of it as it is ends as Failed:
+    // the list puts it after the example that can be run, and says why.
     expect(dropdown(wrapper, 'start-from').props('options')).toEqual([
       {
         label: 'Examples',
         items: [
-          { key: 'example_file:minimal-baseline', label: minimalBaseline.scenario_name },
           { key: 'example_file:multi-step-audit', label: multiStepAudit.scenario_name },
+          { key: 'example_file:minimal-baseline', label: `${minimalBaseline.scenario_name} (no steps)` },
         ],
       },
       {
         label: 'AI planner templates',
         items: [{ key: 'ai_template:linux-basic-os-check', label: aiCatalog.templates[0]!.scenario.scenario_name }],
+      },
+    ])
+  })
+
+  it('lists an example with steps on only some test cases after the complete ones, and says so', async () => {
+    const partly = structuredClone(multiStepAudit) as Scenario
+    delete partly.test_cases[1]!.steps
+    const { wrapper } = await page([
+      { example_id: 'partly', source: 'example_file', scenario: { ...partly, scenario_name: 'Partly checked' } },
+      EXAMPLES[1]!,
+    ])
+
+    expect(dropdown(wrapper, 'start-from').props('options')).toEqual([
+      {
+        label: 'Examples',
+        items: [
+          { key: 'example_file:multi-step-audit', label: multiStepAudit.scenario_name },
+          { key: 'example_file:partly', label: 'Partly checked (some test cases have no steps)' },
+        ],
       },
     ])
   })
@@ -377,11 +407,35 @@ describe('steps and run settings (2.6.1)', () => {
     const command = wrapper.find<HTMLTextAreaElement>('#field-test_cases-0-steps-0-command')
     expect(command.element.value).toBe(multiStepAudit.test_cases[0]!.steps![0]!.command)
     expect(wrapper.find<HTMLInputElement>('#field-test_cases-3-steps-0-expected_output').element.value).toBe('profile=lab')
-    expect(dropdown(wrapper, 'field-test_cases-0-steps-0-action_type').props('modelValue')).toBe('CLI_COMMAND')
     expect(dropdown(wrapper, 'field-environment_config-profile').props('modelValue')).toBe('lab')
-    expect(dropdown(wrapper, 'field-environment_config-profile').props('options')).toEqual(['baseline', 'default', 'lab'])
-    expect(dropdown(wrapper, 'field-environment_config-replicas').props('options')).toEqual(['1', '2', '3', '4', '5'])
+    expect(dropdown(wrapper, 'field-environment_config-profile').props('options')).toEqual(
+      shownAsIs(['baseline', 'default', 'lab']),
+    )
+    expect(dropdown(wrapper, 'field-environment_config-replicas').props('options')).toEqual(
+      shownAsIs(['1', '2', '3', '4', '5']),
+    )
     expect(wrapper.text()).not.toContain('Coming with 2.6.1')
+  })
+
+  it("shows a step's kind in plain words, and still saves the format's own value", async () => {
+    const { wrapper, store } = await page()
+
+    await pick(wrapper, 'example_file:multi-step-audit')
+
+    const kind = dropdown(wrapper, 'field-test_cases-0-steps-0-action_type')
+    expect(kind.props('options')).toEqual([{ value: 'CLI_COMMAND', label: 'Command' }])
+    expect(kind.props('modelValue')).toBe('CLI_COMMAND')
+    expect(kind.text()).toBe('Command')
+    const testCases = store.draft?.test_cases as { steps: { action_type: string }[] }[]
+    expect(testCases[0]!.steps[0]!.action_type).toBe('CLI_COMMAND')
+  })
+
+  it('calls the number of targets Targets, as Run with… does, and says which setting that is', async () => {
+    const { wrapper } = await page()
+
+    const label = wrapper.find('label[for="field-environment_config-replicas"]')
+    expect(label.text()).toBe('Targets (optional)')
+    expect(wrapper.find('#field-environment_config-replicas-help').text()).toContain('lists this setting as replicas')
   })
 
   it("shows the API's problem with a whole step on that step", async () => {

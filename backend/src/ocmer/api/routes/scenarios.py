@@ -377,26 +377,34 @@ def _save_draft(conn: psycopg.Connection, draft: Scenario, origin: DraftOrigin) 
     update_existing stays False), so it gets the first free ID with -2, -3... added and a name with
     (2), (3)... added instead. If another save takes them first, the next free ones are tried. Where
     it came from is recorded with it, in the same transaction, so a draft is never saved without it (3.7).
+
+    Reading the saved IDs and names is inside the transaction block too. A query before the block
+    would open the connection's transaction and leave the block a savepoint inside it, and the draft
+    would then only be committed when the request's connection closes, after the answer has gone
+    out: the review page the dashboard opens next would find no such scenario.
     """
     for _ in range(DRAFT_SAVE_TRIES):
-        saved = list_saved_scenarios(conn)
-        ids = {summary.scenario_id for summary in saved}
-        names = {summary.scenario_name for summary in saved}
-        free = draft.model_copy(
-            update={
-                "scenario_id": _first_free(
-                    draft.scenario_id,
-                    lambda value: value in ids or value.lower() in RESERVED_SCENARIO_IDS,
-                    lambda number: f"-{number}",
-                    SCENARIO_ID_MAX_LENGTH,
-                ),
-                "scenario_name": _first_free(
-                    draft.scenario_name, names.__contains__, lambda number: f" ({number})", SCENARIO_NAME_MAX_LENGTH
-                ),
-            }
-        )
         try:
             with conn.transaction():
+                saved = list_saved_scenarios(conn)
+                ids = {summary.scenario_id for summary in saved}
+                names = {summary.scenario_name for summary in saved}
+                free = draft.model_copy(
+                    update={
+                        "scenario_id": _first_free(
+                            draft.scenario_id,
+                            lambda value: value in ids or value.lower() in RESERVED_SCENARIO_IDS,
+                            lambda number: f"-{number}",
+                            SCENARIO_ID_MAX_LENGTH,
+                        ),
+                        "scenario_name": _first_free(
+                            draft.scenario_name,
+                            names.__contains__,
+                            lambda number: f" ({number})",
+                            SCENARIO_NAME_MAX_LENGTH,
+                        ),
+                    }
+                )
                 save_scenario(conn, free, approval_status=ApprovalStatus.PENDING_APPROVAL.value)
                 record_draft_origin(conn, free.scenario_id, origin)
         except ScenarioAlreadyExists:
@@ -587,10 +595,10 @@ def reject_scenario(
 @router.post(
     "/{scenario_id}/trial",
     response_model=ScenarioTrial,
-    summary="Try a draft on a scratch range",
+    summary="Try a draft on a temporary range",
     responses={
         200: example_response(
-            "How each test case turned out. The scratch range is removed again, and nothing is saved.",
+            "How each test case turned out. The temporary range is removed again, and nothing is saved.",
             scenario_examples.SCENARIO_TRIAL,
         ),
         404: SCENARIO_NOT_FOUND,
@@ -607,7 +615,7 @@ def try_scenario_endpoint(
     conn: Annotated[psycopg.Connection, Depends(get_conn)],
     try_draft: Annotated[Callable[[Scenario], Trial], Depends(get_try_scenario)],
 ) -> ScenarioTrial:
-    """Run a draft's test cases once on a scratch range, so its reviewer sees how they turn out (3.7).
+    """Run a draft's test cases once on a temporary range, so its reviewer sees how they turn out (3.7).
 
     Only a scenario waiting for approval can be tried: its review page's Try it asks for this, after a
     person has read its commands. The range has the draft's settings and is removed again afterwards,

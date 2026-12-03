@@ -87,6 +87,9 @@ KILLED_EXIT_CODE = 137
 
 NO_STEPS = "No steps, so it wasn't run."
 
+COMMAND_NOT_FOUND_EXIT_CODE = 127
+"""How sh reports a command it couldn't find: a misspelt name, or a program the container doesn't have."""
+
 # How Docker's own failures start, as opposed to the step's command failing.
 _DOCKER_FAILURES = (
     "error response from daemon",
@@ -385,14 +388,20 @@ def _judge(step: TestStep, run: StepRun) -> tuple[str, str]:
         )
     if run.timed_out:
         return f"Ran out of time at its {step.time_limit_seconds} s limit and was stopped.", "error"
-    exited = f"Exited with {run.exit_code} in {_duration(run.seconds)}"
+    # The result comes first and the exit code is named as one, so the line reads without knowing Linux.
+    ended = f"ended with exit code {run.exit_code}"
+    took = f"({_duration(run.seconds)})"
     if step.passes(run.exit_code, run.stdout):
         if step.expected_output is None:
-            return f"{exited}: passed.", "pass"
-        return f'{exited}, and its output contains "{step.expected_output}": passed.', "pass"
+            return f"Passed: {ended}, as expected {took}.", "pass"
+        return f'Passed: {ended}, as expected, and its output contains "{step.expected_output}" {took}.', "pass"
     if run.exit_code != step.expected_exit_code:
-        return f"{exited}, not {step.expected_exit_code}: failed.", "fail"
-    return f'{exited}, but its output doesn\'t contain "{step.expected_output}": failed.', "fail"
+        verdict = f"Failed: {ended}, expected {step.expected_exit_code} {took}."
+        if run.exit_code == COMMAND_NOT_FOUND_EXIT_CODE:
+            place = "in the tool container" if step.runs_in_tool else "on the target"
+            verdict += f" Exit code {run.exit_code} usually means the command wasn't found {place}."
+        return verdict, "fail"
+    return f'Failed: {ended}, but its output doesn\'t contain "{step.expected_output}" {took}.', "fail"
 
 
 def _describe(heading: str, verdict: str, run: StepRun) -> str:

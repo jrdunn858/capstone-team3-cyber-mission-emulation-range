@@ -1,4 +1,4 @@
-// Unit tests for the scenario detail store's Try it (3.7): trying a draft on a scratch range, keeping the
+// Unit tests for the scenario detail store's Try it (3.7): trying a draft on a temporary range, keeping the
 // trial's results while that scenario is shown, and saying why when it wasn't tried. The API is a fake
 // fetch (src/__tests__/fakeApi.ts), so these go through the real API client too.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'

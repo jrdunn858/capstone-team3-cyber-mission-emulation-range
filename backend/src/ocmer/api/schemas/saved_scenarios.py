@@ -167,17 +167,17 @@ class PlanDecision(BaseModel):
 
 
 class ScenarioTrial(BaseModel):
-    """How a draft did when it was tried once on a scratch range (3.7). Nothing about it is saved."""
+    """How a draft did when it was tried once on a temporary range (3.7). Nothing about it is saved."""
 
     scenario_id: str
-    range_id: str = Field(description="The scratch range it ran on (trial-...), removed again when the trial ended.")
+    range_id: str = Field(description="The temporary range it ran on (trial-...), removed again when the trial ended.")
     passed: bool = Field(description="Whether every test case passed.")
     test_cases: list[TestCaseResult] = Field(
         description="Each test case's result, in the scenario's order, in the shape a run's test case results have."
     )
-    error: str | None = Field(description="Why the scratch range couldn't be started; null when it started.")
+    error: str | None = Field(description="Why the temporary range couldn't be started; null when it started.")
     cleanup_status: CleanupStatus = Field(
-        description="verified when nothing of the scratch range was left, failed otherwise."
+        description="verified when nothing of the temporary range was left, failed otherwise."
     )
     cleanup_error: str | None = Field(description="What was left behind, or why that couldn't be checked.")
 

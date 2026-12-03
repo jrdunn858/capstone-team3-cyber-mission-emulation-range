@@ -39,6 +39,7 @@ import ErrorMessage from '@/components/ErrorMessage.vue'
 import SchemaField from '@/components/SchemaField.vue'
 import { SCHEMA_FORM, fieldId } from '@/components/schemaForm'
 import { useScenarioFormStore } from '@/stores/scenarioForm'
+import { withoutSteps } from '@/utils/scenarioSteps'
 
 const store = useScenarioFormStore()
 // storeToRefs keeps the state reactive when it is pulled out of the store.
@@ -59,6 +60,7 @@ const {
   startedFrom,
   drafting,
   draftError,
+  draftErrorDetail,
   goalGroups,
 } = storeToRefs(store)
 const router = useRouter()
@@ -116,18 +118,38 @@ function exampleKey(example: ExampleScenario): string {
   return `${example.source}:${example.example_id}`
 }
 
-/** The examples as the list shows them, by name: the example files, then the AI planner's templates. */
+/**
+ * An example's name in the list. One with a test case that has no steps says so: saved and run as it
+ * is, its run ends as Failed, since a test case without steps isn't run.
+ */
+function exampleLabel(example: ExampleScenario): string {
+  const { scenario_name: name, test_cases: testCases } = example.scenario
+  const missing = withoutSteps(testCases)
+  if (missing === 0) return name
+  return missing === testCases.length ? `${name} (no steps)` : `${name} (some test cases have no steps)`
+}
+
+/**
+ * The examples as the list shows them, by name: the example files, then the AI planner's templates.
+ * In each group, the ones whose test cases all have steps come first, in the API's order, so the
+ * first example can be saved and run as it is.
+ */
 const exampleGroups = computed(() =>
   [
     { label: 'Examples', source: 'example_file' },
     { label: 'AI planner templates', source: 'ai_template' },
   ]
-    .map(({ label, source }) => ({
-      label,
-      items: (examples.value ?? [])
-        .filter((example) => example.source === source)
-        .map((example) => ({ key: exampleKey(example), label: example.scenario.scenario_name })),
-    }))
+    .map(({ label, source }) => {
+      const listed = (examples.value ?? []).filter((example) => example.source === source)
+      const complete = (example: ExampleScenario) => withoutSteps(example.scenario.test_cases) === 0
+      return {
+        label,
+        items: [...listed.filter(complete), ...listed.filter((example) => !complete(example))].map((example) => ({
+          key: exampleKey(example),
+          label: exampleLabel(example),
+        })),
+      }
+    })
     .filter((group) => group.items.length > 0),
 )
 
@@ -258,7 +280,7 @@ function focusFirstProblem() {
         <p id="draft-ai-help" class="help">
           Describe what to test in your own words, and the AI writes the test cases and the commands that check them
           on today's target. The draft is saved waiting for your approval and opens for you to review. Read every
-          command there before you approve it; you can try it on a scratch range first. The form below stays as it is.
+          command there before you approve it; you can try it on a temporary range first. The form below stays as it is.
         </p>
         <label for="draft-own-goal">What to test</label>
       </template>
@@ -316,6 +338,12 @@ function focusFirstProblem() {
       <small v-if="noGoals && mode === 'template'" class="help">{{ noGoals }}</small>
       <Message v-if="draftError" severity="error" icon="pi pi-exclamation-triangle" class="draft-error">
         {{ draftError }}
+        <!-- The API's own words, for whoever looks into it: closed until asked for, since they name
+             settings or quote the scenario validator. -->
+        <details v-if="draftErrorDetail" class="draft-error-detail">
+          <summary>Technical details</summary>
+          {{ draftErrorDetail }}
+        </details>
       </Message>
     </section>
 
@@ -449,6 +477,16 @@ function focusFirstProblem() {
 .draft-error {
   margin-top: 0.5rem;
   overflow-wrap: anywhere;
+}
+
+/* The API's own words under the message, smaller, and closed until they're asked for. */
+.draft-error-detail {
+  margin-top: 0.375rem;
+  font-size: 0.875rem;
+}
+
+.draft-error-detail summary {
+  cursor: pointer;
 }
 
 .write-heading {

@@ -130,7 +130,7 @@ function flagsFor(testCaseId: string, step: number): StepFlag[] {
             </span>
           </li>
         </ol>
-        <span v-else class="no-steps">None, so a run records it as not run.</span>
+        <span v-else class="no-steps">None, so a run records it as not run and ends as Failed.</span>
       </template>
     </Column>
   </DataTable>

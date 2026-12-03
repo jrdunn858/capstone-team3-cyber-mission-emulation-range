@@ -131,8 +131,8 @@ class StepResult(BaseModel):
     duration_seconds: float | None = Field(description="How long it took; null if it didn't run.")
     summary: str | None = Field(
         description=(
-            'How it ended, in words, as the test case\'s actual outcome says it: for example "Exited with 0 in '
-            '0.3 s: passed." Null if it didn\'t run.'
+            'How it ended, in words, as the test case\'s actual outcome says it: for example "Passed: ended '
+            'with exit code 0, as expected (0.3 s)." Null if it didn\'t run.'
         )
     )
     output: str | None = Field(description="The end of its standard output; null if it printed none.")

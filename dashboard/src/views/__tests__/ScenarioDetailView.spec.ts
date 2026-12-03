@@ -254,3 +254,50 @@ describe('ScenarioDetailView: starting runs', () => {
     expect(button(wrapper, 'Review')).toBeDefined()
   })
 })
+
+describe('ScenarioDetailView: test cases without steps', () => {
+  const STEP = { action_type: 'CLI_COMMAND' as const, command: 'cat /etc/os-release', expected_exit_code: 0 }
+
+  /** The approved scenario with steps on its first `count` test cases, and none on the rest. */
+  function withStepsOn(count: number): SavedScenarioDetail {
+    const detail = structuredClone(APPROVED)
+    detail.scenario.test_cases.forEach((testCase, index) => {
+      if (index < count) testCase.steps = [STEP]
+      else delete testCase.steps
+    })
+    return detail
+  }
+
+  const warning = (wrapper: VueWrapper) => wrapper.find('.no-steps-warning')
+
+  it('says under Run that a run checks nothing and ends as Failed when no test case has steps', async () => {
+    const { wrapper } = await page(withStepsOn(0))
+
+    expect(warning(wrapper).text()).toBe(
+      'None of the 5 test cases has steps (the commands a run carries out), so a run checks nothing and ends as Failed.',
+    )
+    // It's a warning, not a refusal: the scenario can still be run.
+    expect(button(wrapper, 'Run')!.attributes('disabled')).toBeUndefined()
+  })
+
+  it('says how many test cases have none when only some do', async () => {
+    const { wrapper } = await page(withStepsOn(3))
+
+    expect(warning(wrapper).text()).toBe(
+      '2 of 5 test cases have no steps (the commands a run carries out). A run records them as not run, and ends as Failed.',
+    )
+  })
+
+  it('says nothing when every test case has steps', async () => {
+    const { wrapper } = await page(withStepsOn(5))
+
+    expect(warning(wrapper).exists()).toBe(false)
+  })
+
+  it("says nothing for a scenario that can't be run yet", async () => {
+    // One of the draft's two test cases has no steps; its row in the test cases says so.
+    const { wrapper } = await page(WAITING)
+
+    expect(warning(wrapper).exists()).toBe(false)
+  })
+})

@@ -94,7 +94,8 @@ function openRun(event: DataTableRowClickEvent<RunSummary>) {
 
     <!-- Empty: loaded without error, but there are no runs. -->
     <template #empty>
-      No runs yet. Runs appear here once a scenario is run. For now,
+      No runs yet. To start one, open a scenario on the
+      <RouterLink :to="{ name: 'scenarios' }">Scenarios</RouterLink> page and select Run.
       <RouterLink :to="{ name: 'help' }">How OCMER works</RouterLink> shows how to load sample runs.
     </template>
   </DataTable>

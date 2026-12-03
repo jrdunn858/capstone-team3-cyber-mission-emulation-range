@@ -11,7 +11,7 @@
 //
 // A draft the AI wrote itself (3.7) says so above its contents, and each step shows what to look at
 // (its review flags). Approve stays disabled until the reviewer ticks that they've read every command.
-// Any draft can be tried first (Try it): its test cases run once on a scratch range that's removed
+// Any draft can be tried first (Try it): its test cases run once on a temporary range that's removed
 // afterwards, and the results show here. Nothing about a trial is saved, and it isn't a decision.
 //
 // The scenario comes from the scenario detail store, which the scenario's page uses too, so the
@@ -91,7 +91,7 @@ function approve() {
   return decide(() => store.approve(props.scenarioId, decidedBy()))
 }
 
-/** Try the draft once on a scratch range (3.7). Its results replace the last trial's. */
+/** Try the draft once on a temporary range (3.7). Its results replace the last trial's. */
 function tryIt() {
   return store.tryDraft(props.scenarioId)
 }
@@ -184,13 +184,13 @@ async function decide(send: () => Promise<boolean>) {
       <!-- A draft the AI wrote itself (3.7): nobody has read its commands yet. -->
       <Message v-if="written" severity="warn" icon="pi pi-exclamation-triangle" class="written wrap">
         The AI wrote these commands itself, and nothing has run them yet. Read each command, and any note under it,
-        before you approve the draft. You can try it on a scratch range first.
+        before you approve the draft. You can try it on a temporary range first.
       </Message>
       <ScenarioContents :detail="detail" :show-decision="false" />
 
       <!-- Try it (3.7): the draft's test cases, run once on a range of their own. -->
       <section class="trial" aria-labelledby="trial-heading">
-        <h2 id="trial-heading">Try it on a scratch range</h2>
+        <h2 id="trial-heading">Try it on a temporary range</h2>
         <p class="help">
           Runs each test case once on a range of its own, with the draft's settings, and removes the range afterwards.
           Nothing is saved, and it doesn't approve the draft. It can take a couple of minutes.
@@ -215,13 +215,13 @@ async function decide(send: () => Promise<boolean>) {
             {{ trial.error }}
           </Message>
           <Message v-else-if="trial.passed" severity="success" icon="pi pi-check-circle" class="wrap">
-            Every test case passed on the scratch range.
+            Every test case passed on the temporary range.
           </Message>
           <Message v-else severity="warn" icon="pi pi-exclamation-triangle" class="wrap">
             Not every test case passed. See what each one observed below.
           </Message>
           <Message v-if="trial.cleanup_status === 'failed'" severity="warn" icon="pi pi-exclamation-triangle" class="wrap">
-            The scratch range {{ trial.range_id }} wasn't fully removed. {{ trial.cleanup_error }}
+            The temporary range {{ trial.range_id }} wasn't fully removed. {{ trial.cleanup_error }}
           </Message>
           <TestCaseResultsTable :test-cases="trial.test_cases" title="Trial results" class="trial-results" />
         </template>

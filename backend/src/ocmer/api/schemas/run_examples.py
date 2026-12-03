@@ -87,7 +87,7 @@ RUN_DETAIL = {
                     "container": "ocmer-run-20261005-0007-tool-1",
                     "exit_code": 0,
                     "duration_seconds": 1.2,
-                    "summary": "Exited with 0 in 1.2 s: passed.",
+                    "summary": "Passed: ended with exit code 0, as expected (1.2 s).",
                     "output": None,
                     "errors": None,
                 }
@@ -109,7 +109,7 @@ RUN_DETAIL = {
                     "container": "ocmer-run-20261005-0007-tool-1",
                     "exit_code": 5,
                     "duration_seconds": 30.4,
-                    "summary": "Exited with 5 in 30.4 s, not 0: failed.",
+                    "summary": "Failed: ended with exit code 5, expected 0 (30.4 s).",
                     "output": None,
                     "errors": "Permission denied, please try again.",
                 },

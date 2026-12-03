@@ -35,11 +35,11 @@ describe('ScenarioContents', () => {
     expect(steps[1]!.find('.check').text()).toBe('Passes when it exits with 1. Time limit 10 s.')
   })
 
-  it("says a test case without steps isn't run", () => {
+  it("says a test case without steps isn't run, and that the run then ends as Failed", () => {
     const { rows } = contents(WAITING)
 
     expect(rows[1]![3]!.find('li').exists()).toBe(false)
-    expect(rows[1]![3]!.text()).toBe('None, so a run records it as not run.')
+    expect(rows[1]![3]!.text()).toBe('None, so a run records it as not run and ends as Failed.')
   })
 
   it("doesn't mention a tool container when the scenario has none", () => {

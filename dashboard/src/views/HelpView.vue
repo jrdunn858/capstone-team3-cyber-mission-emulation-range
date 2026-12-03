@@ -16,7 +16,6 @@ import {
   workSource,
 } from '@/help/lifecycle'
 
-const README_REAL_RUN = `${REPO_URL}#a-real-run`
 const README_SAMPLE_RUNS = `${REPO_URL}#sample-runs`
 const ALL_TICKETS = jiraSearchUrl(JIRA_KEYS)
 </script>
@@ -55,12 +54,14 @@ const ALL_TICKETS = jiraSearchUrl(JIRA_KEYS)
       </div>
     </dl>
     <p class="note">
-      Some things still need a command:
-      <a :href="README_REAL_RUN" target="_blank" rel="noopener">A real run</a> in the README shows how
-      to run one. The <a :href="API_DOCS_URL" target="_blank" rel="noopener">API docs</a> page lets
-      you do the rest from your browser. To see a run in every status, including killed and error,
-      load the sample runs (<a :href="README_SAMPLE_RUNS" target="_blank" rel="noopener">Sample runs</a>
-      in the README). That also saves <code>scn-demo-draft</code>, a draft to try Review on.
+      To start a run, open a scenario on the
+      <RouterLink :to="{ name: 'scenarios' }">Scenarios</RouterLink> page and select Run. Loading the
+      sample runs still needs a command
+      (<a :href="README_SAMPLE_RUNS" target="_blank" rel="noopener">Sample runs</a> in the README): they
+      show a run in every status, including killed and error, and save <code>scn-demo-draft</code>, a
+      draft to try Review on. For anything the dashboard has no page for yet, the
+      <a :href="API_DOCS_URL" target="_blank" rel="noopener">API docs</a> page lets you do it from your
+      browser.
     </p>
   </section>
 

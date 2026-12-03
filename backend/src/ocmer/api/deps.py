@@ -50,7 +50,7 @@ def get_start_pipelines_in_turn() -> Callable[[list[TestPlan]], threading.Thread
 
 
 def get_try_scenario() -> Callable[[Scenario], Trial]:
-    """The step that tries a draft on a scratch range (see ocmer.services.scenario_trial, 3.7).
+    """The step that tries a draft on a temporary range (see ocmer.services.scenario_trial, 3.7).
 
     Tests replace it, so they never touch Docker.
     """

@@ -61,8 +61,8 @@ export const isMockMode = import.meta.env.DEV && import.meta.env.VITE_API_MOCK =
  */
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? ''
 
-/** What to do when no answer came from the backend, added to those error messages. */
-const START_BACKEND = 'Check that the backend is running (./run-backend.ps1 starts it).'
+/** What every page says when no answer came from the backend, and what to do about it. */
+const NO_ANSWER = "OCMER's server (the backend) isn't answering. Start it with ./run-backend.ps1, then try again."
 
 /**
  * The error every client function rejects with when a request fails.
@@ -75,6 +75,9 @@ const START_BACKEND = 'Check that the backend is running (./run-backend.ps1 star
  *
  * - errors: for the 422 an invalid scenario gets, each problem with its field, so the New scenario
  *   form (5.5.2) can show each one next to its field. Empty for every other error.
+ * - noAnswer: true when no answer came from the backend at all: it couldn't be reached, or the proxy
+ *   in front of it answered 502 to 504 for it. The status is then 0 or the proxy's, and says nothing
+ *   about what the backend would have answered.
  *
  * Stores catch ApiError and keep detail in their error state for pages to display; a store can
  * also check status, for example to show a "Run not found" page on 404.
@@ -84,6 +87,7 @@ export class ApiError extends Error {
     readonly status: number,
     readonly detail: string,
     readonly errors: FieldError[] = [],
+    readonly noAnswer = false,
   ) {
     super(detail)
     this.name = 'ApiError'
@@ -237,7 +241,7 @@ export function draftScenario(goal: string, mode: DraftMode = 'template'): Promi
 }
 
 /**
- * Try a draft waiting for approval once on a scratch range (POST /api/scenarios/{scenarioId}/trial),
+ * Try a draft waiting for approval once on a temporary range (POST /api/scenarios/{scenarioId}/trial),
  * to see how each of its test cases turns out. Nothing is saved, and the range is removed again.
  *
  * Used by the scenario detail store when the operator selects Try it on a draft's review page (3.7).
@@ -356,17 +360,17 @@ async function request<T>(method: 'GET' | 'POST', path: string, body?: unknown):
     })
   } catch {
     // fetch only throws when no response arrived at all, e.g. the server is unreachable.
-    throw new ApiError(0, `Could not reach the API server. ${START_BACKEND}`)
+    throw new ApiError(0, NO_ANSWER, [], true)
   }
 
   const data: unknown = await response.json().catch(() => undefined)
   if (!response.ok) {
     // 502-504 without a FastAPI error body come from a proxy (Vite in development, nginx in
     // the container) when the backend is down. The backend's own 502 and 503 have a message.
-    const fallback = [502, 503, 504].includes(response.status)
-      ? `Could not reach the API server (${response.status}). ${START_BACKEND}`
-      : `Request failed (${response.status}).`
-    throw new ApiError(response.status, errorDetail(data) ?? fallback, fieldErrors(data))
+    const detail = errorDetail(data)
+    const noAnswer = detail === undefined && [502, 503, 504].includes(response.status)
+    const fallback = noAnswer ? NO_ANSWER : `Request failed (${response.status}).`
+    throw new ApiError(response.status, detail ?? fallback, fieldErrors(data), noAnswer)
   }
   if (data === undefined) {
     throw new ApiError(0, 'The API server returned a response that is not valid JSON.')

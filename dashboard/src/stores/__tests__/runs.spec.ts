@@ -67,7 +67,7 @@ describe('fetchRuns', () => {
     await store.fetchRuns()
 
     expect(store.error).toBe(
-      'Could not reach the API server (502). Check that the backend is running (./run-backend.ps1 starts it).',
+      "OCMER's server (the backend) isn't answering. Start it with ./run-backend.ps1, then try again.",
     )
   })
 
@@ -78,7 +78,7 @@ describe('fetchRuns', () => {
     await store.fetchRuns()
 
     expect(store.error).toBe(
-      'Could not reach the API server. Check that the backend is running (./run-backend.ps1 starts it).',
+      "OCMER's server (the backend) isn't answering. Start it with ./run-backend.ps1, then try again.",
     )
     expect(store.runs).toEqual([])
   })

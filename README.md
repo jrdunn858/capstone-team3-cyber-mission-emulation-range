@@ -690,7 +690,7 @@ Draft with AI on the New scenario page can also have the AI write a
 scenario's test cases and steps from a goal in your own words ("Written by
 the AI"), as well as copy a template. The draft waits for approval: its
 review page marks the steps to look at, asks you to tick that you've read
-every command before approving, and can try the draft once on a scratch
+every command before approving, and can try the draft once on a temporary
 range first (Try it). The API is described in `docs/api/dashboard-api.md`
 ("Drafts the AI writes itself" and "Trying a draft").
 

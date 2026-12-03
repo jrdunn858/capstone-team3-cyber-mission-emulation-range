@@ -129,7 +129,7 @@ export const STEPS: LifecycleStep[] = [
         'waits for a person. Open the draft from the Scenarios page and select Review to approve it, or reject ' +
         'it with a reason. A rejected scenario never runs. When the AI wrote the commands itself, the review ' +
         'page marks the steps to look at, you tick that you have read every command before approving, and ' +
-        'Try it runs the draft once on a scratch range first, saving nothing.',
+        'Try it runs the draft once on a temporary range first, saving nothing.',
       remaining: [],
     },
   },

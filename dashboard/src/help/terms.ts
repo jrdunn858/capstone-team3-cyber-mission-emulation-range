@@ -109,7 +109,7 @@ export const TERM_GROUPS: TermGroup[] = [
       {
         term: 'Try it (a trial)',
         definition:
-          "On a draft's review page: runs the draft's test cases once on a scratch range of its own, then " +
+          "On a draft's review page: runs the draft's test cases once on a temporary range of its own, then " +
           "removes the range. You see each test case's result before you decide. Nothing is saved, and it " +
           "doesn't approve the draft. One draft is tried at a time.",
         example:
@@ -161,9 +161,10 @@ export const TERM_GROUPS: TermGroup[] = [
         definition:
           "A scenario's settings for its run. Three change what's built: profile (which configuration the " +
           'targets get: baseline, the default, or lab; default means the same as baseline; what each changes ' +
-          'depends on the target template), replicas (how many targets, 1 to 5) and tool image. You can add other ' +
-          "settings as names and values; they're saved with the run, but don't change anything yet. The run page " +
-          'shows the values a run used.',
+          'depends on the target template), replicas (how many targets, 1 to 5; the New scenario form and Run ' +
+          'with… call it Targets) and tool image. You can add other settings as names and values; they are kept ' +
+          "as notes: saved with the run, but they don't change anything yet. The run page shows the values a " +
+          'run used.',
         example:
           'On linux-basic, profile=lab gives each target the lab configuration file, ' +
           '/etc/ocmer/config/target.conf, with profile=lab and hostname=ocmer-lab-target. On linux-ssh it also ' +
@@ -185,7 +186,7 @@ export const TERM_GROUPS: TermGroup[] = [
           'What a run did, in order: each step\'s command, as it started, with its test case. Each line is an ' +
           'attacker event. The sample runs also show other kinds of action, such as reading a file.',
         example:
-          '14:02:17, tc-profile, command_execution: "In target ocmer-run-…-linux-target-1: cat ' +
+          '14:02:17, tc-profile, Ran a command: "In target ocmer-run-…-linux-target-1: cat ' +
           '/etc/ocmer/config/target.conf"',
       },
       {

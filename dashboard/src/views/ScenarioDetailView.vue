@@ -24,6 +24,7 @@ import RunWithSettingsDialog from '@/components/RunWithSettingsDialog.vue'
 import ScenarioContents from '@/components/ScenarioContents.vue'
 import { useScenarioDetailStore } from '@/stores/scenarioDetail'
 import { settingsOf, type ChosenSettings } from '@/utils/runSettings'
+import { withoutStepsWarning } from '@/utils/scenarioSteps'
 
 // The scenario ID from the URL (/scenarios/:scenarioId), passed in by the router.
 const props = defineProps<{ scenarioId: string }>()
@@ -55,6 +56,17 @@ const runningWith = ref(false)
 watch(runningWith, (open) => {
   if (open) store.fetchTargetTemplates()
 })
+
+/**
+ * Said under Run when a run of the scenario can't pass, because a test case has no steps: otherwise
+ * the first sign is a run that ends as Failed with nothing wrong on the target. Only for a scenario
+ * that can be run.
+ */
+const noStepsWarning = computed(() =>
+  detail.value?.approval.approval_status === 'approved'
+    ? withoutStepsWarning(detail.value.scenario.test_cases)
+    : undefined,
+)
 
 /** The scenario's own target template, profile and number of targets, which Run with… starts from. */
 const ownSettings = computed(() => (detail.value ? settingsOf(detail.value.scenario) : null))
@@ -145,6 +157,11 @@ function stillHere(scenarioId: string): boolean {
       The run wasn't started. {{ startError }}
     </Message>
 
+    <!-- A test case without steps isn't run, and then the run ends as Failed: said before Run is used. -->
+    <Message v-if="noStepsWarning" severity="warn" icon="pi pi-exclamation-triangle" class="no-steps-warning">
+      {{ noStepsWarning }}
+    </Message>
+
     <ScenarioContents :detail="detail" />
 
     <RunWithSettingsDialog
@@ -187,6 +204,10 @@ function stillHere(scenarioId: string): boolean {
 .start-error {
   margin-top: 0.5rem;
   overflow-wrap: anywhere;
+}
+
+.no-steps-warning {
+  margin-top: 0.5rem;
 }
 
 .loading {

@@ -1,4 +1,4 @@
-"""Try a draft on a scratch range before anyone approves it (3.7).
+"""Try a draft on a temporary range before anyone approves it (3.7).
 
 The review page's Try it runs a draft's test cases once, on a range of its own that's removed afterwards,
 so the reviewer sees how each would turn out before deciding. Nothing is recorded: a trial makes no run
@@ -55,7 +55,7 @@ TRIAL_LOCK_CLASS = 51406
 TRIAL_TIME_LIMIT_SECONDS = 120
 
 TIME_RAN_OUT = "Not run: the trial's {limit} seconds ran out before it."
-NOT_STARTED = "Not run: the scratch range couldn't be started."
+NOT_STARTED = "Not run: the temporary range couldn't be started."
 
 
 @dataclass(frozen=True)
@@ -99,7 +99,7 @@ def try_scenario(
     *,
     range_id: str | None = None,
 ) -> Trial:
-    """Run a scenario's test cases once on a scratch range, then remove the range (see the module's description).
+    """Run a scenario's test cases once on a temporary range, then remove the range (see the module's description).
 
     Always tears the range down, whatever happened. When the range can't be created or started, every
     test case is reported as not run and error says why. Anything unexpected is raised again after the
@@ -124,7 +124,7 @@ def try_scenario(
             )
             environment = lifecycle.start(range_id)
         except RangeError as exc:
-            error = describe_failure("The scratch range couldn't be started", exc)
+            error = describe_failure("The temporary range couldn't be started", exc)
         else:
             # A trial has no run, so its steps' events are kept in memory only.
             events = AttackerEventRecorder(range_id)

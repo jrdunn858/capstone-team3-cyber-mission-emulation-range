@@ -1,4 +1,4 @@
-"""Trying a draft on a scratch range before anyone approves it (3.7).
+"""Trying a draft on a temporary range before anyone approves it (3.7).
 
 The trial runs with the real range lifecycle and step runner against the docker fixture's fake Docker,
 so no container is started. The lock and the endpoint need a running PostgreSQL (see README), and
@@ -76,7 +76,7 @@ HOSTNAME = DRAFT["test_cases"][0]["steps"][0]["command"]
 NO_INTERNET = DRAFT["test_cases"][1]["steps"][0]["command"]
 
 
-def test_a_trial_runs_each_test_case_on_a_scratch_range_with_the_drafts_settings_and_removes_it(docker, lifecycle):
+def test_a_trial_runs_each_test_case_on_a_temporary_range_with_the_drafts_settings_and_removes_it(docker, lifecycle):
     trial = try_scenario(SCENARIO, lifecycle, range_id="trial-a")
 
     assert trial.passed and trial.error is None
@@ -117,7 +117,7 @@ def test_a_failing_step_fails_its_test_case_and_the_next_one_still_runs(docker, 
 
     assert not trial.passed
     assert [result.result for result in trial.results] == ["fail", "pass"]
-    assert "Exited with 1" in trial.results[0].actual_outcome
+    assert "Failed: ended with exit code 1, expected 0" in trial.results[0].actual_outcome
 
 
 def test_when_the_range_cant_be_started_every_test_case_is_not_run_and_nothing_is_left(docker, lifecycle):
@@ -126,7 +126,7 @@ def test_when_the_range_cant_be_started_every_test_case_is_not_run_and_nothing_i
     trial = try_scenario(SCENARIO, lifecycle, range_id="trial-c")
 
     assert not trial.passed
-    assert trial.error.startswith("The scratch range couldn't be started")
+    assert trial.error.startswith("The temporary range couldn't be started")
     assert [(result.result, result.actual_outcome) for result in trial.results] == [("not_run", NOT_STARTED)] * 2
     assert [result.steps for result in trial.results] == [None, None]
     assert docker.steps_run == []
@@ -275,7 +275,7 @@ class FakeTrial:
                 case.action,
                 case.expected_outcome,
                 "pass",
-                "Exited with 0: passed.",
+                "Passed: ended with exit code 0, as expected (0.2 s).",
                 0.2,
                 steps=tuple(
                     StepReport(number, step.command, step.run_in or "target", "pass", exit_code=0, duration_seconds=0.2)
@@ -325,7 +325,7 @@ def test_trying_a_draft_answers_how_each_test_case_turned_out_and_saves_nothing(
                 "test_case_id": case["test_case_id"],
                 "action": case["action"],
                 "expected_outcome": case["expected_outcome"],
-                "actual_outcome": "Exited with 0: passed.",
+                "actual_outcome": "Passed: ended with exit code 0, as expected (0.2 s).",
                 "result": "pass",
                 "duration_seconds": 0.2,
                 # Each step's result, as a run's page shows them (2.6.4).

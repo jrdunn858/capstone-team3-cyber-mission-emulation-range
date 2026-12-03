@@ -326,7 +326,7 @@ WRITTEN_DRAFT_DETAIL = {
 
 SCENARIO_HAS_RUNS = {"detail": "Scenario scn-ssh-password-auth-check has 2 runs, so it can't be deleted"}
 
-# POST /api/scenarios/{scenario_id}/trial (3.7): the written draft above, tried on a scratch range. Its
+# POST /api/scenarios/{scenario_id}/trial (3.7): the written draft above, tried on a temporary range. Its
 # one step passed, since the file can be read, which is all it checks.
 SCENARIO_TRIAL = {
     "scenario_id": "scn-lab-hostname-check",
@@ -339,7 +339,7 @@ SCENARIO_TRIAL = {
             "expected_outcome": "It names the lab hostname.",
             "actual_outcome": (
                 "Step 1 of 1, in target ocmer-trial-20261201-194512-123456-linux-target-1: "
-                "cat /etc/ocmer/config/target.conf\nExited with 0 in 0.2 s: passed.\n"
+                "cat /etc/ocmer/config/target.conf\nPassed: ended with exit code 0, as expected (0.2 s).\n"
                 "Output: profile=lab\nhostname=ocmer-lab-target\npurpose=lab-emulation-target"
             ),
             "result": "pass",
