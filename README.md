@@ -180,6 +180,7 @@ start with `run-`):
 ```bash
 uv run python scripts/create_run_environment.py --replicas 2
 uv run python scripts/create_run_environment.py --run-key run-20261030-141530-123456 --start
+uv run python scripts/create_run_environment.py --target linux-ssh --start
 ```
 
 All other environment scripts accept the run key in place of a range ID

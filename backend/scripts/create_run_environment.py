@@ -12,12 +12,15 @@ With no ``--run-key``, a new key is generated in the same format
 ``ocmer.db.runs.create_run`` assigns (run-YYYYMMDD-HHMMSS-<microseconds>),
 so the environment is keyed without a hand-picked ID. The run record in
 the database is created by the Testing Center (a later story); this
-script provisions the environment half of the convention.
+script provisions the environment half of the convention. ``--target``
+selects the target template the environment is built from (1.8.1), the
+same choice a scenario's ``target_template`` makes for a run.
 
 Usage, from the ``backend/`` directory:
 
     uv run python scripts/create_run_environment.py --replicas 2
     uv run python scripts/create_run_environment.py --run-key run-20261030-141530-123456 --start
+    uv run python scripts/create_run_environment.py --target linux-ssh --start
 
 After creation, verify the run's resources (named and labeled with the
 run key) with:
@@ -41,6 +44,7 @@ from ocmer.services.range_lifecycle import (
     setup_lifecycle_logging,
 )
 from ocmer.services.run_keys import is_valid_run_key, new_run_key
+from ocmer.services.target_types import DEFAULT_TARGET_TYPE, TARGET_TYPES, TargetTypeError
 
 
 def main() -> int:
@@ -52,6 +56,11 @@ def main() -> int:
     parser.add_argument(
         "--run-key",
         help="run key to provision under (default: generate run-<timestamp>)",
+    )
+    parser.add_argument(
+        "--target",
+        default=DEFAULT_TARGET_TYPE,
+        help=f"target template, one of {', '.join(sorted(TARGET_TYPES))} (default: {DEFAULT_TARGET_TYPE})",
     )
     parser.add_argument("--profile", default="baseline", help="target profile (default: baseline)")
     parser.add_argument("--replicas", type=int, default=1, help="number of target containers (default: 1)")
@@ -76,10 +85,12 @@ def main() -> int:
     setup_lifecycle_logging()
     lifecycle = DockerComposeRangeLifecycle()
     try:
-        result = lifecycle.create(run_key, profile=args.profile, replicas=args.replicas)
+        result = lifecycle.create(
+            run_key, profile=args.profile, replicas=args.replicas, target_type=args.target
+        )
         if args.start:
             result = lifecycle.start(run_key)
-    except RangeError as exc:
+    except (RangeError, TargetTypeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
