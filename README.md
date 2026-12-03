@@ -1,5 +1,94 @@
 # capstone-team3-cyber-mission-emulation-range
 
+OCMER (Offensive Cyber Mission Emulation Range) tests offensive cyber tools safely. You describe a
+test as a scenario, OCMER runs it on fresh, isolated targets in Docker, and you review what
+happened. An AI model on your own computer can draft scenarios for you.
+
+## Quick Start
+
+The quickest way to run all of OCMER on one computer: the backend (the API and its database), the
+frontend (the dashboard, in your browser) and the AI (a model that Ollama runs).
+
+### What you need
+
+- [Docker Desktop](https://docs.docker.com/desktop/), running.
+- [Ollama](https://ollama.com/download), for the AI. It runs in the background once it's installed.
+  Only Draft with AI needs it, and everything else works without it.
+- PowerShell, which Windows comes with. The start-up script is written for it.
+
+### Start it
+
+Clone this repository, open PowerShell in its folder, and run:
+
+```powershell
+ollama pull llama3.2:3b    # the AI's model, about 2 GB, downloaded once
+./run-backend.ps1          # builds and starts the database, the backend and the dashboard in Docker
+```
+
+The first start is the slow one, since Docker downloads and builds what it needs. When the script
+finishes, it prints where everything is:
+
+- the dashboard, at <http://localhost:8080>
+- the API docs, at <http://127.0.0.1:8000/docs>
+
+Both can be reached from this computer only, since OCMER has no sign-in yet.
+
+To check the AI, open **System** in the dashboard's menu. The AI planner panel says **Available**
+when Ollama is running and has the model.
+
+### Try it
+
+Have the AI draft a scenario, then approve it, run it and read the results:
+
+1. In the dashboard, open **New scenario**. Under **Draft with AI**, choose the goal **Verify that
+   the target runs Ubuntu 24.04** and select **Draft with AI**. Drafting takes from a few seconds to
+   a minute or two, and then the draft opens for review. If the page says the AI's answer couldn't
+   be used, select **Draft with AI** again.
+2. Read the draft. It has one test case, with the command that checks it (`cat /etc/os-release`)
+   and the text the command's output must contain. An AI draft can't be run until a person approves
+   it, so select **Approve**.
+3. On the scenario's page, select **Run**. OCMER starts a new, isolated Linux target for the run,
+   carries out the command in it, and removes the target when the run ends.
+4. On the run's page, select **Refresh** until the status is **Passed**, which takes about 15
+   seconds. The page shows the test case's result with the command's output, the run's peak CPU and
+   memory, whether the cleanup left anything behind, and a log of every command that ran.
+
+Without Ollama, write the scenario yourself in place of steps 1 and 2. On the New scenario page,
+choose **Multi-step Linux target configuration audit** under **Start from an example**, type an ID
+and a name for it, and select **Save scenario**. A scenario you write is approved as it's saved.
+
+More to try:
+
+- **Compare two settings.** Save the example scenario as above. On its page, select **Run with…**,
+  then **Add settings**, then **Run each and compare**. It runs once with the lab profile and once
+  with baseline. Select **Refresh** on the comparison until both runs have ended: the last test
+  case passes with lab and fails with baseline.
+- **See how it fits together.** **Help** in the menu shows the whole workflow, what isn't built
+  yet, and what OCMER's terms mean.
+- **Fill the Runs list.** [Sample runs](#sample-runs) adds a run in every status, including killed
+  and error.
+
+### Stop it
+
+```powershell
+docker compose -f compose.app.yaml down
+```
+
+Your scenarios and runs stay in the database for the next start.
+
+### If something goes wrong
+
+- **PowerShell says "running scripts is disabled on this system":** run
+  `Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned`, then the script again. The
+  setting lasts until you close that PowerShell window.
+- **"port is already allocated":** something else on this computer uses port 8000 or 8080. Start
+  on other ports with `./run-backend.ps1 -Port 8001 -DashboardPort 8081`.
+- **Draft with AI says the AI isn't running, or keeps failing:** the AI planner panel on the System
+  page shows whether Ollama is running and has the model, and what to do if not.
+
+The rest of this README covers each part in detail: the [backend](#backend-api), the
+[dashboard](#dashboard) and the [AI](#ollama-integration).
+
 ## Config Instructions
 
 ### How to build the docker image
