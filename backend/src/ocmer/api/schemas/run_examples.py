@@ -35,6 +35,30 @@ RUN_SUMMARY_PENDING = {
 
 RUN_LIST = [RUN_SUMMARY_RUNNING, RUN_SUMMARY_FAILED]
 
+# Running a scenario with other settings (5.8.3), and with several to compare them (5.8.4). The
+# settings can include another target type from the catalog (1.8.1).
+RUN_SETTINGS = {"profile": "lab", "replicas": 2}
+
+RUN_SETTINGS_TARGET_TYPE = {"target_template": "linux-ssh", "profile": "lab"}
+
+RUNS_TO_COMPARE_REQUEST = {"settings": [{"profile": "baseline"}, {"profile": "lab"}]}
+
+RUNS_TO_COMPARE_TARGET_TYPES = {"settings": [{"target_template": "linux-basic"}, {"target_template": "linux-ssh"}]}
+
+RUNS_TO_COMPARE = {
+    "runs": [
+        RUN_SUMMARY_PENDING,
+        {**RUN_SUMMARY_PENDING, "run_id": "run-20261005-141530-234567"},
+    ]
+}
+
+SAME_ENVIRONMENT_TWICE = {
+    "detail": (
+        "Settings 1 and 2 give the same environment (linux-basic, the default profile with 1 target), so nothing "
+        "was run. Choose settings that differ."
+    )
+}
+
 RUN_DETAIL = {
     **RUN_SUMMARY_FAILED,
     "environment_config": {"os_version": "ubuntu-22.04", "ssh_password_auth": "no", "fail2ban": "enabled"},
@@ -54,6 +78,20 @@ RUN_DETAIL = {
             "actual_outcome": "Port 22 accepted a connection",
             "result": "pass",
             "duration_seconds": 1.2,
+            "steps": [
+                {
+                    "number": 1,
+                    "command": "nc -z -w 3 linux-target 22",
+                    "run_in": "tool",
+                    "result": "pass",
+                    "container": "ocmer-run-20261005-0007-tool-1",
+                    "exit_code": 0,
+                    "duration_seconds": 1.2,
+                    "summary": "Exited with 0 in 1.2 s: passed.",
+                    "output": None,
+                    "errors": None,
+                }
+            ],
         },
         {
             "test_case_id": "tc-02",
@@ -62,6 +100,32 @@ RUN_DETAIL = {
             "actual_outcome": "Authentication rejected",
             "result": "fail",
             "duration_seconds": 30.4,
+            "steps": [
+                {
+                    "number": 1,
+                    "command": "sshpass -p admin ssh -o StrictHostKeyChecking=no admin@linux-target true",
+                    "run_in": "tool",
+                    "result": "fail",
+                    "container": "ocmer-run-20261005-0007-tool-1",
+                    "exit_code": 5,
+                    "duration_seconds": 30.4,
+                    "summary": "Exited with 5 in 30.4 s, not 0: failed.",
+                    "output": None,
+                    "errors": "Permission denied, please try again.",
+                },
+                {
+                    "number": 2,
+                    "command": "sshpass -p admin ssh admin@linux-target id",
+                    "run_in": "tool",
+                    "result": "not_run",
+                    "container": None,
+                    "exit_code": None,
+                    "duration_seconds": None,
+                    "summary": None,
+                    "output": None,
+                    "errors": None,
+                },
+            ],
         },
     ],
 }

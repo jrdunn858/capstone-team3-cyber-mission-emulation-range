@@ -77,6 +77,7 @@ def test_a_new_run_has_every_field_and_all_its_test_cases(api_client, conn, plan
                 "actual_outcome": None,
                 "result": "pending",
                 "duration_seconds": None,
+                "steps": None,
             }
             for case in example_data["test_cases"]
         ],
@@ -117,6 +118,35 @@ def test_recorded_results_measurements_and_cleanup_are_shown(api_client, conn, p
     ]
     assert (run["peak_cpu_percent"], run["peak_memory_mb"]) == (150.5, 412.0)  # CPU can be over 100
     assert (run["cleanup_status"], run["cleanup_error"]) == ("failed", LEFT_BEHIND)
+
+
+def test_each_steps_saved_result_is_shown_and_a_test_case_not_yet_run_has_none(api_client, conn, plan_id):
+    passed = {
+        "number": 1, "command": "cat /etc/ocmer/config/target.conf", "run_in": "target", "result": "fail",
+        "container": "ocmer-run-0001-linux-target-1", "exit_code": 0, "duration_seconds": 0.31,
+        "summary": 'Exited with 0 in 0.3 s, but its output doesn\'t contain "profile=lab": failed.',
+        "output": "profile=baseline", "errors": None,
+    }
+    skipped = {
+        "number": 2, "command": "true", "run_in": "tool", "result": "not_run", "container": None,
+        "exit_code": None, "duration_seconds": None, "summary": None, "output": None, "errors": None,
+    }
+    create_run(conn, plan_id, run_key="run-0001")
+    mark_run_started(conn, "run-0001")
+    record_test_result(conn, "run-0001", "tc-01", "fail", actual_outcome="Step 1 of 2 …", steps=[passed, skipped])
+
+    run = get_run(api_client)
+
+    assert [case["steps"] for case in run["test_cases"]] == [[passed, skipped], None]
+    RunDetail.model_validate(run)
+
+
+def test_a_test_case_with_no_steps_shows_an_empty_list(api_client, conn, plan_id):
+    create_run(conn, plan_id, run_key="run-0001")
+    mark_run_started(conn, "run-0001")
+    record_test_result(conn, "run-0001", "tc-01", "not_run", actual_outcome="No steps, so it wasn't run.", steps=[])
+
+    assert get_run(api_client)["test_cases"][0]["steps"] == []
 
 
 def test_a_killed_run_shows_who_killed_it_and_what_did_not_run(api_client, conn, plan_id):

@@ -53,7 +53,8 @@ SELECT {_SUMMARY_COLUMNS},
                        json_build_object(
                            'test_case_id', r.test_case_key, 'action', r.action,
                            'expected_outcome', r.expected_outcome, 'actual_outcome', r.actual_outcome,
-                           'result', r.result, 'duration_seconds', r.duration_seconds::float8
+                           'result', r.result, 'duration_seconds', r.duration_seconds::float8,
+                           'steps', r.step_results
                        )
                        ORDER BY r.execution_order
                    )

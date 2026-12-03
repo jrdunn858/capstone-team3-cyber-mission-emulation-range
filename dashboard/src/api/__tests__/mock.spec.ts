@@ -6,7 +6,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiError } from '@/api/client'
 import { mockRequest } from '@/api/mock'
-import type { ExampleScenario, SavedDraft, SavedScenarioDetail, ScenarioSchema, ScenarioSummary } from '@/api/types'
+import type {
+  ExampleScenario,
+  RunDetail,
+  RunsToCompare,
+  RunSummary,
+  SavedDraft,
+  SavedScenarioDetail,
+  ScenarioSchema,
+  ScenarioSummary,
+} from '@/api/types'
 import formatFile from '../../../../data/scenario.schema.json'
 import aiCatalog from '../../../../data/ai/approved-templates.json'
 import minimalBaseline from '../../../../data/examples/valid/minimal-baseline.json'
@@ -112,6 +121,129 @@ describe('POST /api/scenarios/drafts', () => {
     [{ goal: aiCatalog.templates[0]!.supported_goals[0], model: 'other' }, 'Extra inputs are not permitted'],
   ])("refuses %j as the backend's request model does", async (body, detail) => {
     await expect(answer('POST', '/api/scenarios/drafts', body)).rejects.toMatchObject({ status: 422, detail })
+  })
+})
+
+describe('Running a scenario with other settings (5.8.3) and several to compare (5.8.4)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  /** The mock's answer, with its delays run at once. */
+  async function answer(method: string, path: string, body?: unknown): Promise<unknown> {
+    const answered = mockRequest(method, path, body)
+    answered.catch(() => {})
+    await vi.runAllTimersAsync()
+    return answered
+  }
+
+  async function runCount(): Promise<number> {
+    return ((await answer('GET', '/api/runs')) as RunSummary[]).length
+  }
+
+  it("records the profile and replicas a run is given, and keeps the scenario's other settings", async () => {
+    const created = (await answer('POST', '/api/scenarios/scn-a/runs', { profile: 'lab', replicas: 2 })) as RunSummary
+    const run = (await answer('GET', `/api/runs/${created.run_id}`)) as RunDetail
+
+    expect(run.environment_config).toEqual({ setting_1: 'value_a', setting_2: 'value_x', profile: 'lab', replicas: '2' })
+    expect(run.test_cases.map(({ result, steps }) => [result, steps])).toEqual(run.test_cases.map(() => ['pending', null]))
+  })
+
+  it("records the scenario's own settings, or baseline and 1, for a run given none", async () => {
+    const created = (await answer('POST', '/api/scenarios/scn-a/runs')) as RunSummary
+    const run = (await answer('GET', `/api/runs/${created.run_id}`)) as RunDetail
+
+    expect(run.target_template).toBe('linux-basic')
+    expect([run.environment_config.profile, run.environment_config.replicas]).toEqual(['baseline', '1'])
+  })
+
+  it('builds a run given another target template as that one (1.8.1), as the backend records it', async () => {
+    const created = (await answer('POST', '/api/scenarios/scn-a/runs', { target_template: 'linux-ssh' })) as RunSummary
+    const run = (await answer('GET', `/api/runs/${created.run_id}`)) as RunDetail
+    const runs = (await answer('GET', '/api/runs')) as RunSummary[]
+    const scenario = (await answer('GET', '/api/scenarios/scn-a')) as SavedScenarioDetail
+
+    expect([created.target_template, run.target_template]).toEqual(['linux-ssh', 'linux-ssh'])
+    expect(runs.find((entry) => entry.run_id === created.run_id)?.target_template).toBe('linux-ssh')
+    // The scenario keeps its own.
+    expect(scenario.scenario.target_template).toBe('linux-basic')
+  })
+
+  it.each([
+    [{ profile: 'staging' }, "body.profile: Input should be 'baseline', 'default' or 'lab'"],
+    [{ replicas: 6 }, 'body.replicas: Input should be a whole number from 1 to 5'],
+    [{ replicas: 1.5 }, 'body.replicas: Input should be a whole number from 1 to 5'],
+    [
+      { target_template: 'linux-hardened' },
+      "body.target_template: Unknown target template 'linux-hardened'; expected one of: linux-basic, linux-ssh",
+    ],
+    [{ target_template: 3 }, 'body.target_template: Input should be a valid string'],
+    [{ tool_image: 'alpine:3.20' }, 'body.tool_image: Extra inputs are not permitted'],
+  ])("refuses %j as the backend's RunSettings does, and adds no run", async (body, detail) => {
+    const before = await runCount()
+
+    await expect(answer('POST', '/api/scenarios/scn-a/runs', body)).rejects.toMatchObject({ status: 422, detail })
+    expect(await runCount()).toBe(before)
+  })
+
+  it('adds a pending run for each of the settings to compare, in their order', async () => {
+    const before = await runCount()
+
+    const created = (await answer('POST', '/api/scenarios/scn-b/runs/compare', {
+      settings: [{ profile: 'baseline' }, { profile: 'lab', replicas: 3 }],
+    })) as RunsToCompare
+
+    expect(await runCount()).toBe(before + 2)
+    const runs = await Promise.all(created.runs.map((run) => answer('GET', `/api/runs/${run.run_id}`) as Promise<RunDetail>))
+    expect(runs.map((run) => [run.status, run.environment_config.profile, run.environment_config.replicas])).toEqual([
+      ['pending', 'baseline', '1'],
+      ['pending', 'lab', '3'],
+    ])
+  })
+
+  it('compares a scenario on each target template: one profile on two templates is two environments', async () => {
+    const created = (await answer('POST', '/api/scenarios/scn-b/runs/compare', {
+      settings: [{ target_template: 'linux-basic' }, { target_template: 'linux-ssh' }],
+    })) as RunsToCompare
+
+    const runs = await Promise.all(created.runs.map((run) => answer('GET', `/api/runs/${run.run_id}`) as Promise<RunDetail>))
+    expect(runs.map((run) => [run.target_template, run.environment_config.profile])).toEqual([
+      ['linux-basic', 'baseline'],
+      ['linux-ssh', 'baseline'],
+    ])
+  })
+
+  it.each([
+    [
+      [{ profile: 'baseline' }, { profile: 'default' }],
+      'Settings 1 and 2 give the same environment (linux-basic, the default profile with 1 target), so nothing was run.',
+    ],
+    [[{}, { profile: 'baseline', replicas: 1 }], 'Settings 1 and 2 give the same environment (linux-basic, the baseline profile'],
+    [[{ target_template: 'linux-basic' }, {}], 'Settings 1 and 2 give the same environment (linux-basic, the baseline profile'],
+    [
+      [{ target_template: 'linux-ssh', profile: 'lab' }, {}, { target_template: 'linux-ssh', profile: 'lab' }],
+      'Settings 1 and 3 give the same environment (linux-ssh, the lab profile',
+    ],
+    [[{}, { target_template: 'windows' }], "body.target_template: Unknown target template 'windows'"],
+    [[{ profile: 'lab' }], 'settings: Give 2 to 4 settings to compare'],
+  ])('refuses %j, and adds no run', async (settings, detail) => {
+    const before = await runCount()
+
+    const comparing = answer('POST', '/api/scenarios/scn-b/runs/compare', { settings })
+
+    await expect(comparing).rejects.toMatchObject({ status: 422 })
+    await expect(comparing).rejects.toHaveProperty('detail', expect.stringContaining(detail))
+    expect(await runCount()).toBe(before)
+  })
+
+  it("refuses to run a scenario that isn't approved", async () => {
+    const comparing = answer('POST', '/api/scenarios/scn-d/runs/compare', { settings: [{}, { profile: 'lab' }] })
+
+    await expect(comparing).rejects.toMatchObject({ status: 409 })
   })
 })
 

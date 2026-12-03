@@ -138,7 +138,7 @@ export const TERM_GROUPS: TermGroup[] = [
         term: 'Target template',
         definition:
           'A reusable recipe for a target: what kind of machine it is, and what each profile changes on it. ' +
-          'Every range is built from one, the scenario\'s own.',
+          "Every run's range is built from one: the scenario's own, or the one Run with… gives the run.",
         example:
           'linux-basic (an Ubuntu 24.04 container), and linux-ssh (the same with an SSH server on port 22, ' +
           'where the baseline profile turns password login off and lab turns it on).',
@@ -219,6 +219,19 @@ export const TERM_GROUPS: TermGroup[] = [
         term: 'Cleanup check',
         definition: 'After teardown, OCMER checks that nothing was left behind (verified) or lists what was (failed).',
         example: 'Failed: "Still present after teardown: container ocmer-run-demo-0005-linux-target-1."',
+      },
+      {
+        term: 'Comparison of runs',
+        definition:
+          "Runs of one scenario side by side, each headed by its target template and the settings it ran with, " +
+          "and the ones that differ are marked. Each test case's row has " +
+          "every run's result, and is highlighted when they differ; open it to see each step's command and how " +
+          "it ended in each run. Run with… on a scenario's page runs it with several settings, such as on " +
+          'linux-basic and on linux-ssh, or on the baseline and lab profiles, and opens their comparison, and ' +
+          "Compare with… on a run's page adds other runs of its scenario.",
+        example:
+          'scn-audit on the baseline and lab profiles: tc-profile is highlighted, and its step cat ' +
+          '/etc/ocmer/config/target.conf printed profile=baseline in one run and profile=lab in the other.',
       },
     ],
   },

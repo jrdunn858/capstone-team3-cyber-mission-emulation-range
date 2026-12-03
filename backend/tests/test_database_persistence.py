@@ -651,8 +651,11 @@ class _InMemoryPersistenceConn:
                     r["kill_reason"] = None
             return _FakeResult([])
 
-        if "UPDATE ocmer.execution_test_results r SET result = %s, actual_outcome = %s, duration_seconds = %s" in q:
-            result, actual_outcome, duration_seconds, run_key, test_case_id = params
+        if (
+            "UPDATE ocmer.execution_test_results r SET result = %s, actual_outcome = %s, duration_seconds = %s, "
+            "step_results = %s" in q
+        ):
+            result, actual_outcome, duration_seconds, step_results, run_key, test_case_id = params
             for r in self.runs.values():
                 # No results while a kill is in progress (5.14.3).
                 if r["run_key"] == run_key and r["status"] == "running" and r["killed_at"] is None:
@@ -661,6 +664,8 @@ class _InMemoryPersistenceConn:
                             tr["result"] = result
                             tr["actual_outcome"] = actual_outcome
                             tr["duration_seconds"] = duration_seconds
+                            # Each step's result (2.6.4), as the Jsonb wrapper's value.
+                            tr["step_results"] = getattr(step_results, "obj", step_results)
                             return _FakeResult([(test_case_id,)])
             return _FakeResult([])
 

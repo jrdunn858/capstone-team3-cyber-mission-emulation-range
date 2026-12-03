@@ -96,6 +96,69 @@ export interface TestCaseResult {
   result: TestCaseOutcome
   /** How long the test case took; null if it has not run or did not run. */
   duration_seconds: number | null
+  /**
+   * How each of its steps turned out, in order (2.6.4): an empty list for a test case with no steps;
+   * null (or missing) until the test case has run, when the run ended before it ran, and for runs
+   * from before step results were saved.
+   */
+  steps?: StepResult[] | null
+}
+
+/**
+ * How one of a test case's steps turned out (2.6.4).
+ *
+ * - pass / fail: it ran, and its pass check passed / didn't.
+ * - error: it couldn't run or finish (no container, out of time, too much output, Docker failed).
+ * - not_run: an earlier step ended its test case, so it wasn't run.
+ */
+export type StepOutcome = 'pass' | 'fail' | 'error' | 'not_run'
+
+/** How one of a test case's steps turned out in a run (2.6.4): TestCaseResult.steps. */
+export interface StepResult {
+  /** The step's number in its test case, from 1. */
+  number: number
+  /** The command the step runs. */
+  command: string
+  /** Where it runs: the run's first target, or its tool container. */
+  run_in: 'target' | 'tool'
+  result: StepOutcome
+  /** The container it ran in; null if it didn't run. */
+  container: string | null
+  /** The command's exit code; null if it didn't run or didn't finish. */
+  exit_code: number | null
+  /** How long it took; null if it didn't run. */
+  duration_seconds: number | null
+  /** How it ended, in words, e.g. "Exited with 0 in 0.3 s: passed."; null if it didn't run. */
+  summary: string | null
+  /** The end of its standard output; null if it printed none. */
+  output: string | null
+  /** The end of its error output; null if it printed none. */
+  errors: string | null
+}
+
+/** The profiles a run's targets can get. default is another name for baseline. */
+export type Profile = 'baseline' | 'default' | 'lab'
+
+/**
+ * Settings for one run in place of its scenario's own (5.8.3): sent with POST
+ * /api/scenarios/{scenario_id}/runs, or one of several to compare (5.8.4). Leave one out, or send
+ * null, to keep the scenario's own. The tool image is always the scenario's.
+ */
+export interface RunSettings {
+  /**
+   * The target template the run's targets are built from (1.8.1), e.g. "linux-ssh": one of those the
+   * scenario format lists under target_template (getScenarioSchema). Any other is refused with a 422
+   * that names them. The run's own target_template then says what it was built as.
+   */
+  target_template?: string | null
+  profile?: Profile | null
+  /** How many targets the run starts, 1 to 5. */
+  replicas?: number | null
+}
+
+/** The runs POST /api/scenarios/{scenario_id}/runs/compare created, pending, in the order of the settings (5.8.4). */
+export interface RunsToCompare {
+  runs: RunSummary[]
 }
 
 /**

@@ -117,7 +117,19 @@
                       "expected_outcome": "Port 22 accepts connections",
                       "actual_outcome": "Port 22 accepted a connection",
                       "result": "pass",
-                      "duration_seconds": 1.2
+                      "duration_seconds": 1.2,
+                      "steps": [
+                        {
+                          "number": 1,
+                          "command": "nc -z -w 3 linux-target 22",
+                          "run_in": "tool",
+                          "result": "pass",
+                          "container": "ocmer-run-20261005-0007-tool-1",
+                          "exit_code": 0,
+                          "duration_seconds": 1.2,
+                          "summary": "Exited with 0 in 1.2 s: passed."
+                        }
+                      ]
                     },
                     {
                       "test_case_id": "tc-02",
@@ -125,7 +137,26 @@
                       "expected_outcome": "Authenticated shell obtained",
                       "actual_outcome": "Authentication rejected",
                       "result": "fail",
-                      "duration_seconds": 30.4
+                      "duration_seconds": 30.4,
+                      "steps": [
+                        {
+                          "number": 1,
+                          "command": "sshpass -p admin ssh -o StrictHostKeyChecking=no admin@linux-target true",
+                          "run_in": "tool",
+                          "result": "fail",
+                          "container": "ocmer-run-20261005-0007-tool-1",
+                          "exit_code": 5,
+                          "duration_seconds": 30.4,
+                          "summary": "Exited with 5 in 30.4 s, not 0: failed.",
+                          "errors": "Permission denied, please try again."
+                        },
+                        {
+                          "number": 2,
+                          "command": "sshpass -p admin ssh admin@linux-target id",
+                          "run_in": "tool",
+                          "result": "not_run"
+                        }
+                      ]
                     }
                   ]
                 }
@@ -1890,7 +1921,7 @@
           "scenarios"
         ],
         "summary": "Run an approved scenario",
-        "description": "Start a run of an approved scenario and answer with the new run, which is pending (5.5.4).\n\nThe run pipeline (5.14.1) carries the run out in the background: it creates and starts the run's\nenvironment, finishes the run and removes the environment. The answer doesn't wait for any of\nthat, so read the run (GET /api/runs/{run_id}) to follow it. If the environment can't be created\nor started, the run ends as error and says why.\n\nThe scenario is looked up by its scenario_id, never by its name. One that is waiting for approval\nor rejected can't be run (409), and nothing is created.",
+        "description": "Start a run of an approved scenario and answer with the new run, which is pending (5.5.4).\n\nThe run pipeline (5.14.1) carries the run out in the background: it creates and starts the run's\nenvironment, finishes the run and removes the environment. The answer doesn't wait for any of\nthat, so read the run (GET /api/runs/{run_id}) to follow it. If the environment can't be created\nor started, the run ends as error and says why.\n\nWith no body, the run uses the scenario's own settings. A body can give another target template\n(1.8.1), profile or number of replicas for this run (5.8.3); the run's target_template and\nenvironment_config show what it ran with. A target template that isn't in the target type catalog\ngets 422, naming the ones that are.\n\nThe scenario is looked up by its scenario_id, never by its name. One that is waiting for approval\nor rejected can't be run (409), and nothing is created.",
         "operationId": "run_scenario_endpoint_api_scenarios__scenario_id__runs_post",
         "parameters": [
           {
@@ -1903,6 +1934,39 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RunSettings"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Settings"
+              },
+              "examples": {
+                "lab": {
+                  "summary": "On the lab profile, with two targets",
+                  "value": {
+                    "profile": "lab",
+                    "replicas": 2
+                  }
+                },
+                "target_type": {
+                  "summary": "On another target type, with an SSH server",
+                  "value": {
+                    "target_template": "linux-ssh",
+                    "profile": "lab"
+                  }
+                }
+              }
+            }
+          }
+        },
         "responses": {
           "201": {
             "description": "The run is created and is being carried out.",
@@ -1966,6 +2030,147 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scenarios/{scenario_id}/runs/compare": {
+      "post": {
+        "tags": [
+          "scenarios"
+        ],
+        "summary": "Run an approved scenario with each of several settings, to compare them",
+        "description": "Run an approved scenario once with each of these settings, one after another (5.8.4).\n\nEach settings is as for one run (POST /api/scenarios/{scenario_id}/runs, 5.8.3). Every run is\ncreated now, pending, in the order given, and the run pipeline carries them out one at a time in\nthe background, so only one of them has an environment at a time. A run that's killed or stopped\nbefore its turn is skipped, and the rest still run. Compare them on the dashboard's comparison\npage (5.8.1), or read each one (GET /api/runs/{run_id}).\n\nEvery run has the run time limit from when it's created, so the last of them waits for the others\nwithin it. Either every run is created or none is: an unknown scenario (404), one that can't be run\n(409), or settings that repeat an environment (422) create nothing. Two settings give the same\nenvironment when, once the scenario's own fill in what they leave out, they have the same target\ntemplate, profile configuration (default is baseline) and replicas.",
+        "operationId": "run_to_compare_endpoint_api_scenarios__scenario_id__runs_compare_post",
+        "parameters": [
+          {
+            "name": "scenario_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Scenario Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunsToCompareRequest"
+              },
+              "examples": {
+                "profiles": {
+                  "summary": "Baseline and lab",
+                  "value": {
+                    "settings": [
+                      {
+                        "profile": "baseline"
+                      },
+                      {
+                        "profile": "lab"
+                      }
+                    ]
+                  }
+                },
+                "target_types": {
+                  "summary": "On linux-basic and on linux-ssh",
+                  "value": {
+                    "settings": [
+                      {
+                        "target_template": "linux-basic"
+                      },
+                      {
+                        "target_template": "linux-ssh"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "A run is created for each of the settings, and they're carried out one after another.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunsToCompare"
+                },
+                "example": {
+                  "runs": [
+                    {
+                      "run_id": "run-20261005-141530-123456",
+                      "scenario_id": "scn-ssh-weak-creds",
+                      "scenario_name": "SSH weak credentials",
+                      "target_template": "linux-basic",
+                      "status": "pending"
+                    },
+                    {
+                      "run_id": "run-20261005-141530-234567",
+                      "scenario_id": "scn-ssh-weak-creds",
+                      "scenario_name": "SSH weak credentials",
+                      "target_template": "linux-basic",
+                      "status": "pending"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No saved scenario has this ID.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Scenario scn-unknown not found"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The scenario is waiting for approval or rejected, or its settings can't be used, so no run was created.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Scenario scn-ai-draft-0001 is waiting for approval; only approved scenarios can be run"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Fewer than 2 or more than 4 settings, or two that give the same environment, so no run was created.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Settings 1 and 2 give the same environment (linux-basic, the default profile with 1 target), so nothing was run. Choose settings that differ."
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The database can't be reached.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "The database is not reachable."
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -3263,7 +3468,7 @@
           "target_template": {
             "type": "string",
             "title": "Target Template",
-            "description": "Target template from the Epic 1 catalog, e.g. linux-basic."
+            "description": "Target template from the Epic 1 catalog that the run's targets are built from, e.g. linux-basic: its scenario's, or the one the run was started with (1.8.1, 5.8.3)."
           },
           "status": {
             "$ref": "#/components/schemas/RunStatus"
@@ -3312,7 +3517,7 @@
             },
             "type": "object",
             "title": "Environment Config",
-            "description": "The settings the scenario asks for, copied onto the run when it's created. Nothing applies them to the target yet. Two runs of the same template can differ here, which is how run comparison and failure tracing will show which environment change broke a test."
+            "description": "The settings the run ran with: the scenario's, copied onto the run when it's created, with profile and replicas as they were used for its environment (4.5.1), which a run started with other settings changes (5.8.3). Only profile, replicas and tool_image change the environment; the others are kept with the run. Two runs of one scenario can differ here, which is how a comparison of runs shows which change in the environment changed a result (5.8.1)."
           },
           "peak_cpu_percent": {
             "anyOf": [
@@ -3443,6 +3648,57 @@
         "title": "RunDetail",
         "description": "One run with everything the run detail page shows.\n\nA null measurement means it was not recorded, not zero, so the dashboard can\nshow \"Not recorded\"."
       },
+      "RunSettings": {
+        "properties": {
+          "target_template": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Template",
+            "description": "Which target type the run's targets are (1.8.1), for example linux-ssh: one of the target type catalog's, which GET /api/scenarios/schema lists under target_template. Null or left out: the scenario's own."
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "baseline",
+                  "default",
+                  "lab"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Profile",
+            "description": "Which configuration the run's targets get: baseline (default means the same) or lab. Null or left out: the scenario's own."
+          },
+          "replicas": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 5.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replicas",
+            "description": "How many targets the run starts, 1 to 5. Null or left out: the scenario's own."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "RunSettings",
+        "description": "Settings for one run of a scenario in place of its own (5.8.3).\n\nLeave one out, or send null, to keep the scenario's own: its target template, and its\nenvironment_config's profile and replicas, or baseline and 1 when it has none. The tool image is\nalways the scenario's own, since it's part of what was approved."
+      },
       "RunStatus": {
         "type": "string",
         "enum": [
@@ -3474,7 +3730,7 @@
           "target_template": {
             "type": "string",
             "title": "Target Template",
-            "description": "Target template from the Epic 1 catalog, e.g. linux-basic."
+            "description": "Target template from the Epic 1 catalog that the run's targets are built from, e.g. linux-basic: its scenario's, or the one the run was started with (1.8.1, 5.8.3)."
           },
           "status": {
             "$ref": "#/components/schemas/RunStatus"
@@ -3531,6 +3787,45 @@
         ],
         "title": "RunSummary",
         "description": "One run as shown in the runs list."
+      },
+      "RunsToCompare": {
+        "properties": {
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/RunSummary"
+            },
+            "type": "array",
+            "title": "Runs",
+            "description": "The new runs, all pending, in the order of the settings. They're carried out one after another; read each one (GET /api/runs/{run_id}) to follow it."
+          }
+        },
+        "type": "object",
+        "required": [
+          "runs"
+        ],
+        "title": "RunsToCompare",
+        "description": "The runs a request to compare settings created (5.8.4)."
+      },
+      "RunsToCompareRequest": {
+        "properties": {
+          "settings": {
+            "items": {
+              "$ref": "#/components/schemas/RunSettings"
+            },
+            "type": "array",
+            "maxItems": 4,
+            "minItems": 2,
+            "title": "Settings",
+            "description": "2 to 4 settings, each as for one run (see RunSettings), in the order to run them. No two may give the same environment, the same target template, profile configuration and replicas, once the scenario's own settings fill in what's left out (default and baseline are the same profile)."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "settings"
+        ],
+        "title": "RunsToCompareRequest",
+        "description": "Run an approved scenario once with each of these settings, to compare the runs (5.8.4)."
       },
       "SavedDraft": {
         "properties": {
@@ -3761,6 +4056,131 @@
         ],
         "title": "ScenarioSummary",
         "description": "One saved scenario as shown when listing scenarios (2.3.2, and GET /api/scenarios in 5.5.5)."
+      },
+      "StepOutcome": {
+        "type": "string",
+        "enum": [
+          "pass",
+          "fail",
+          "error",
+          "not_run"
+        ],
+        "title": "StepOutcome",
+        "description": "How one of a test case's steps turned out (2.6.4)."
+      },
+      "StepResult": {
+        "properties": {
+          "number": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Number",
+            "description": "The step's number in its test case, from 1."
+          },
+          "command": {
+            "type": "string",
+            "title": "Command",
+            "description": "The command the step runs."
+          },
+          "run_in": {
+            "type": "string",
+            "enum": [
+              "target",
+              "tool"
+            ],
+            "title": "Run In",
+            "description": "Where the step runs: the run's first target, or its tool container."
+          },
+          "result": {
+            "$ref": "#/components/schemas/StepOutcome"
+          },
+          "container": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Container",
+            "description": "The container it ran in; null if it didn't run."
+          },
+          "exit_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exit Code",
+            "description": "The command's exit code; null if it didn't run, or didn't finish (it ran out of time, printed too much, or Docker couldn't run it)."
+          },
+          "duration_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Seconds",
+            "description": "How long it took; null if it didn't run."
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary",
+            "description": "How it ended, in words, as the test case's actual outcome says it: for example \"Exited with 0 in 0.3 s: passed.\" Null if it didn't run."
+          },
+          "output": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output",
+            "description": "The end of its standard output; null if it printed none."
+          },
+          "errors": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Errors",
+            "description": "The end of its error output; null if it printed none."
+          }
+        },
+        "type": "object",
+        "required": [
+          "number",
+          "command",
+          "run_in",
+          "result",
+          "container",
+          "exit_code",
+          "duration_seconds",
+          "summary",
+          "output",
+          "errors"
+        ],
+        "title": "StepResult",
+        "description": "How one of a test case's steps turned out in this run (2.6.4).\n\nA test case's steps run in order, and the first one that doesn't pass ends it, so the steps after\nthat one are not_run. Runs of one scenario on different settings can be compared step by step\n(5.8.1)."
       },
       "StoredAttackFootprint": {
         "properties": {
@@ -4177,6 +4597,21 @@
               }
             ],
             "title": "Duration Seconds"
+          },
+          "steps": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/StepResult"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Steps",
+            "description": "How each of its steps turned out, in order (2.6.4). An empty list for a test case with no steps; null until the test case has run, when the run ended before it ran, and for runs from before step results were saved."
           }
         },
         "type": "object",

@@ -93,6 +93,7 @@ from ocmer.db.runs import (
     record_metrics,
     unless_killed,
 )
+from ocmer.db.run_queries import get_run_statuses
 from ocmer.db.setup import with_timeout
 from ocmer.services.kill_switch import Cleanup, cleanup_result, named_leftovers
 from ocmer.services import step_execution
@@ -329,6 +330,49 @@ def start_pipeline(test_plan: TestPlan, lifecycle: PipelineLifecycle | None = No
     )
     thread.start()
     return thread
+
+
+def start_pipelines_in_turn(
+    test_plans: list[TestPlan], lifecycle: PipelineLifecycle | None = None
+) -> threading.Thread:
+    """Run several pending runs' pipelines one after another in the background, and return at once (5.8.4).
+
+    For a scenario run with each of several settings, to compare them: only one of the runs has an
+    environment at a time, as targets have no resource limits yet. Each run is carried out as
+    start_pipeline carries one out, on a database connection of its own, once the one before it has
+    ended and its environment is removed. A run that's no longer pending when its turn comes (an
+    operator killed it, or OCMER stopped it at its time limit) is skipped, and the rest still run.
+
+    Like start_pipeline's, the thread doesn't keep the server from stopping; the runs it hadn't
+    finished are stopped when the server starts again (5.14.4). Returns the thread, so a test can
+    wait for it.
+    """
+    thread = threading.Thread(
+        target=_run_in_turn,
+        args=(list(test_plans), lifecycle),
+        name=f"run-pipelines-{test_plans[0].run_key}" if test_plans else "run-pipelines",
+        daemon=True,
+    )
+    thread.start()
+    return thread
+
+
+def _run_in_turn(test_plans: list[TestPlan], lifecycle: PipelineLifecycle | None) -> None:
+    for test_plan in test_plans:
+        if not _still_pending(test_plan.run_key):
+            logger.info("range_id=%s op=pipeline event=skipped reason=no_longer_pending", test_plan.run_key)
+            continue
+        _run_in_background(test_plan, lifecycle)
+
+
+def _still_pending(run_key: str) -> bool:
+    """Whether a run is still waiting for its turn. When that can't be read, the pipeline is left to find out."""
+    try:
+        with psycopg.connect(with_timeout(settings.database_url), autocommit=True) as conn:
+            return get_run_statuses(conn, [run_key]).get(run_key) == "pending"
+    except psycopg.Error:
+        logger.exception("range_id=%s op=pipeline event=status_unreadable", run_key)
+        return True
 
 
 def run_saved_scenario(

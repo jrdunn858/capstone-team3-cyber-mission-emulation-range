@@ -13,8 +13,10 @@ is up and the run is running. For each of the scenario's test cases, in order:
   time, prints more than OUTPUT_LIMIT_BYTES, or can't run at all. Either way the steps after that
   one aren't run, and the next test case still runs.
 - Its result is saved with record_test_result, with what was observed (each step's command, where
-  it ran, how it ended and the end of its output, kept to OUTCOME_MAX_CHARS) and how long its steps
-  took.
+  it ran, how it ended and the end of its output, kept to OUTCOME_MAX_CHARS), how long its steps
+  took, and each step's own result as data (2.6.4, StepReport), the steps after the one that ended
+  it as not run. Runs of one scenario on different settings are compared step by step with those
+  (5.8.1).
 - Then, when the pipeline hands over a look (its environment collector's capture, Epic 4.7.2), the
   targets are looked at for that test case, so what they were seen doing right after its steps is
   tagged with its ID. The run's attack footprint (Epic 4.8) pairs a test case's commands with its own
@@ -42,7 +44,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import IO, Any
 
 import psycopg
@@ -123,12 +125,39 @@ class StepRun:
 
 
 @dataclass(frozen=True)
+class StepReport:
+    """How one of a test case's steps turned out, as it's saved with the test case's result (2.6.4).
+
+    result is pass, fail or error for a step that was run, as _judge decides, and not_run for one after
+    the step that ended its test case. summary is how it ended in the words the observed outcome uses,
+    and output and errors the end of each of its outputs as the observed outcome keeps them, so runs of
+    one scenario can be compared step by step (5.8.1).
+    """
+
+    number: int
+    command: str
+    run_in: str  # "target" or "tool"
+    result: str
+    container: str | None = None
+    exit_code: int | None = None
+    duration_seconds: float | None = None
+    summary: str | None = None
+    output: str | None = None
+    errors: str | None = None
+
+    def as_saved(self) -> dict[str, Any]:
+        """The step as record_test_result saves it, and the run's API answer shows it."""
+        return asdict(self)
+
+
+@dataclass(frozen=True)
 class CaseOutcome:
     """How a test case turned out, as record_test_result takes it."""
 
     result: str
     observed: str
     seconds: float | None
+    steps: tuple[StepReport, ...] = ()
 
 
 def execute_test_cases(
@@ -157,6 +186,7 @@ def execute_test_cases(
             outcome.result,
             actual_outcome=outcome.observed,
             duration_seconds=outcome.seconds,
+            steps=[step.as_saved() for step in outcome.steps],
         )
         if look is not None and outcome.result != "not_run":
             _look_safely(look, run_key, test_case.test_case_id)
@@ -186,6 +216,7 @@ def execute_test_case(
     target = target_types.TARGET_TYPES.get(environment.get("target_type", target_types.DEFAULT_TARGET_TYPE))
 
     blocks: list[str] = []
+    reports: list[StepReport] = []
     seconds = 0.0
     result = "pass"
     ran = 0
@@ -196,6 +227,12 @@ def execute_test_case(
         if not containers:
             missing = "tool container" if step.runs_in_tool else "target"
             blocks.append(f"{heading} couldn't run, because the run has no {missing}: {step.command}")
+            reports.append(
+                StepReport(
+                    number, step.command, _run_in(step), "error",
+                    summary=f"Couldn't run, because the run has no {missing}.",
+                )
+            )
             result = "error"
             break
         container = containers[0]
@@ -212,6 +249,17 @@ def execute_test_case(
         seconds += step_run.seconds
         verdict, step_result = _judge(step, step_run)
         blocks.append(_describe(f"{heading}, in {place}: {step.command}", verdict, step_run))
+        reports.append(
+            StepReport(
+                number, step.command, _run_in(step), step_result,
+                container=container,
+                exit_code=step_run.exit_code,
+                duration_seconds=step_run.seconds,
+                summary=verdict,
+                output=_end_of(step_run.stdout),
+                errors=_end_of(step_run.stderr),
+            )
+        )
         if step_result != "pass":
             result = step_result
             break
@@ -221,7 +269,24 @@ def execute_test_case(
         blocks.append(
             f"Step {first} wasn't run." if first == len(steps) else f"Steps {first} to {len(steps)} weren't run."
         )
-    return CaseOutcome(result, _bounded("\n\n".join(blocks), OUTCOME_MAX_CHARS), round(seconds, 3))
+        reports += [
+            StepReport(number, step.command, _run_in(step), "not_run")
+            for number, step in enumerate(steps[ran:], start=first)
+        ]
+    return CaseOutcome(
+        result, _bounded("\n\n".join(blocks), OUTCOME_MAX_CHARS), round(seconds, 3), tuple(reports)
+    )
+
+
+def _run_in(step: TestStep) -> str:
+    """Where a step runs, as its saved result says it: "tool" or "target"."""
+    return "tool" if step.runs_in_tool else "target"
+
+
+def _end_of(text: str) -> str | None:
+    """The end of one of a step's outputs as its saved result keeps it, as _describe does; None if it printed nothing."""
+    kept = text.rstrip()
+    return _tail(kept) if kept else None
 
 
 def run_step(container: str, step: TestStep, target: TargetType | None = None) -> StepRun:
@@ -341,9 +406,16 @@ def _describe(heading: str, verdict: str, run: StepRun) -> str:
 
 
 def _tail(text: str) -> str:
-    """The end of an output: its last OUTCOME_OUTPUT_LINES lines and OUTCOME_OUTPUT_CHARS characters, after "…" if cut."""
-    kept = "\n".join(text.splitlines()[-OUTCOME_OUTPUT_LINES:])[-OUTCOME_OUTPUT_CHARS:]
-    return kept if kept == text else f"…{kept}"
+    """The end of an output: its last OUTCOME_OUTPUT_LINES lines and OUTCOME_OUTPUT_CHARS characters, after "…" if cut.
+
+    Its lines are joined with "\\n" whatever ended them, so an output with Windows line endings, such as
+    a file from a Windows checkout of the repository, isn't marked as cut when it was kept whole.
+    """
+    lines = text.splitlines()
+    joined = "\n".join(lines[-OUTCOME_OUTPUT_LINES:])
+    kept = joined[-OUTCOME_OUTPUT_CHARS:]
+    cut = len(lines) > OUTCOME_OUTPUT_LINES or len(joined) > OUTCOME_OUTPUT_CHARS
+    return f"…{kept}" if cut else kept
 
 
 def _duration(seconds: float) -> str:

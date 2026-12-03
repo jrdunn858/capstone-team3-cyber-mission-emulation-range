@@ -433,7 +433,11 @@ def test_runs_saved_before_migration_0006_keep_their_status_and_have_no_reason(
         )
         create_run(conn, plan_id, run_key="run-0002")
 
-    shutil.copy(migrations_dir / "0006_run_error_reason.sql", tmp_path)
+    # 0006 and every migration after it, from the real folder, since the runs are read as the code
+    # reads runs today.
+    for path in sorted(migrations_dir.glob("*.sql")):
+        if path.name[:4] >= "0006":
+            shutil.copy(path, tmp_path / path.name)
     prepare_database(empty_database_url)
 
     with psycopg.connect(empty_database_url) as conn:
