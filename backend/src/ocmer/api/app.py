@@ -76,7 +76,7 @@ def _start_removing_trials_left_behind() -> None:
 
 
 def _remove_trials_left_behind() -> None:
-    """Remove the scratch ranges of drafts' trials a stopped server left behind (3.7).
+    """Remove the temporary ranges of drafts' trials a stopped server left behind (3.7).
 
     Never keeps the server from starting, and never touches a trial that's running: a failure is
     logged, and the ranges are tried again next time.

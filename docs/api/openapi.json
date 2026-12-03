@@ -127,7 +127,7 @@
                           "container": "ocmer-run-20261005-0007-tool-1",
                           "exit_code": 0,
                           "duration_seconds": 1.2,
-                          "summary": "Exited with 0 in 1.2 s: passed."
+                          "summary": "Passed: ended with exit code 0, as expected (1.2 s)."
                         }
                       ]
                     },
@@ -147,7 +147,7 @@
                           "container": "ocmer-run-20261005-0007-tool-1",
                           "exit_code": 5,
                           "duration_seconds": 30.4,
-                          "summary": "Exited with 5 in 30.4 s, not 0: failed.",
+                          "summary": "Failed: ended with exit code 5, expected 0 (30.4 s).",
                           "errors": "Permission denied, please try again."
                         },
                         {
@@ -1772,8 +1772,8 @@
         "tags": [
           "scenarios"
         ],
-        "summary": "Try a draft on a scratch range",
-        "description": "Run a draft's test cases once on a scratch range, so its reviewer sees how they turn out (3.7).\n\nOnly a scenario waiting for approval can be tried: its review page's Try it asks for this, after a\nperson has read its commands. The range has the draft's settings and is removed again afterwards,\nand nothing is saved: no run record, no results, no change to the approval. A trial can take a\ncouple of minutes; test cases still to start when its time runs out are reported as not run. One\ndraft is tried at a time, on every backend sharing this database, so another trial gets a 409. If\nthe range can't be started, the answer says why, with every test case not run.",
+        "summary": "Try a draft on a temporary range",
+        "description": "Run a draft's test cases once on a temporary range, so its reviewer sees how they turn out (3.7).\n\nOnly a scenario waiting for approval can be tried: its review page's Try it asks for this, after a\nperson has read its commands. The range has the draft's settings and is removed again afterwards,\nand nothing is saved: no run record, no results, no change to the approval. A trial can take a\ncouple of minutes; test cases still to start when its time runs out are reported as not run. One\ndraft is tried at a time, on every backend sharing this database, so another trial gets a 409. If\nthe range can't be started, the answer says why, with every test case not run.",
         "operationId": "try_scenario_endpoint_api_scenarios__scenario_id__trial_post",
         "parameters": [
           {
@@ -1788,7 +1788,7 @@
         ],
         "responses": {
           "200": {
-            "description": "How each test case turned out. The scratch range is removed again, and nothing is saved.",
+            "description": "How each test case turned out. The temporary range is removed again, and nothing is saved.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1803,7 +1803,7 @@
                       "test_case_id": "tc-lab-hostname",
                       "action": "Read the target's configuration file.",
                       "expected_outcome": "It names the lab hostname.",
-                      "actual_outcome": "Step 1 of 1, in target ocmer-trial-20261201-194512-123456-linux-target-1: cat /etc/ocmer/config/target.conf\nExited with 0 in 0.2 s: passed.\nOutput: profile=lab\nhostname=ocmer-lab-target\npurpose=lab-emulation-target",
+                      "actual_outcome": "Step 1 of 1, in target ocmer-trial-20261201-194512-123456-linux-target-1: cat /etc/ocmer/config/target.conf\nPassed: ended with exit code 0, as expected (0.2 s).\nOutput: profile=lab\nhostname=ocmer-lab-target\npurpose=lab-emulation-target",
                       "result": "pass",
                       "duration_seconds": 0.21
                     }
@@ -4332,7 +4332,7 @@
           "range_id": {
             "type": "string",
             "title": "Range Id",
-            "description": "The scratch range it ran on (trial-...), removed again when the trial ended."
+            "description": "The temporary range it ran on (trial-...), removed again when the trial ended."
           },
           "passed": {
             "type": "boolean",
@@ -4357,11 +4357,11 @@
               }
             ],
             "title": "Error",
-            "description": "Why the scratch range couldn't be started; null when it started."
+            "description": "Why the temporary range couldn't be started; null when it started."
           },
           "cleanup_status": {
             "$ref": "#/components/schemas/CleanupStatus",
-            "description": "verified when nothing of the scratch range was left, failed otherwise."
+            "description": "verified when nothing of the temporary range was left, failed otherwise."
           },
           "cleanup_error": {
             "anyOf": [
@@ -4387,7 +4387,7 @@
           "cleanup_error"
         ],
         "title": "ScenarioTrial",
-        "description": "How a draft did when it was tried once on a scratch range (3.7). Nothing about it is saved."
+        "description": "How a draft did when it was tried once on a temporary range (3.7). Nothing about it is saved."
       },
       "StepFlag": {
         "properties": {
@@ -4512,7 +4512,7 @@
               }
             ],
             "title": "Summary",
-            "description": "How it ended, in words, as the test case's actual outcome says it: for example \"Exited with 0 in 0.3 s: passed.\" Null if it didn't run."
+            "description": "How it ended, in words, as the test case's actual outcome says it: for example \"Passed: ended with exit code 0, as expected (0.3 s).\" Null if it didn't run."
           },
           "output": {
             "anyOf": [

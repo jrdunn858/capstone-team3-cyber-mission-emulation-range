@@ -21,6 +21,7 @@ from ocmer.api.routes import scenarios as scenario_routes
 from ocmer.api.routes.ollama import WrittenDraft
 from ocmer.api.schemas.ai_scenarios import ScenarioGenerateResponse
 from ocmer.api.schemas.scenarios import Scenario
+from ocmer.db.setup import prepare_database
 from ocmer.services.scenario_generation import load_template_catalog
 from ocmer.services.scenario_validation import load_scenario_schema, validate_scenario
 
@@ -128,6 +129,33 @@ def test_a_draft_cant_be_run_until_a_person_approves_it(api_client, conn, planne
         "detail": f"Scenario {scenario_id} is waiting for approval; only approved scenarios can be run"
     }
     assert started == []
+
+
+def test_a_draft_is_there_for_the_next_request_as_soon_as_this_one_answers(empty_database_url, planner):
+    """Each request has its own connection here, as in the running app; the other tests share one that's rolled back.
+
+    The dashboard opens the draft's review page the moment the answer arrives. A draft that's only
+    committed when the request's connection closes, after the answer has gone out, isn't there yet
+    for that page's request, which then says there's no such scenario.
+    """
+    prepare_database(empty_database_url)
+    seen_by_another_request = []
+
+    def a_connection_per_request():
+        with psycopg.connect(empty_database_url) as connection:
+            yield connection
+            # The request is over and its connection is about to close. What does another connection see?
+            with psycopg.connect(empty_database_url) as other:
+                seen_by_another_request.append(plan_count(other))
+
+    app.dependency_overrides[get_conn] = a_connection_per_request
+    try:
+        response = draft(TestClient(app))
+    finally:
+        app.dependency_overrides.pop(get_conn, None)
+
+    assert response.status_code == 201, response.text
+    assert seen_by_another_request == [1]
 
 
 def test_a_draft_that_keeps_a_saved_scenarios_id_and_name_gets_its_own_and_leaves_that_one_alone(

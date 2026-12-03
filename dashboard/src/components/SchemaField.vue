@@ -135,7 +135,14 @@ const yesNoValue = computed({
   get: () => model.value === true,
   set: (value: boolean) => change(value),
 })
-const choices = computed(() => (part.value?.enum ?? []) as (string | number)[])
+// A choice's values, each shown in the wording's own words when it has some ("Command" for
+// CLI_COMMAND). The value is what's kept and sent.
+const choices = computed(() =>
+  ((part.value?.enum ?? []) as (string | number)[]).map((value) => ({
+    value,
+    label: text.value.choiceLabels?.[String(value)] ?? String(value),
+  })),
+)
 </script>
 
 <template>
@@ -332,6 +339,8 @@ const choices = computed(() => (part.value?.enum ?? []) as (string | number)[])
       v-model="choiceValue"
       :input-id="id"
       :options="choices"
+      option-label="label"
+      option-value="value"
       placeholder="Choose one"
       :show-clear="!required"
       :invalid="messages.length > 0"

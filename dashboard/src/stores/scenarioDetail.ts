@@ -259,7 +259,7 @@ export const useScenarioDetailStore = defineStore('scenarioDetail', () => {
   }
 
   /**
-   * Try a draft waiting for approval once on a scratch range (POST /api/scenarios/{scenarioId}/trial).
+   * Try a draft waiting for approval once on a temporary range (POST /api/scenarios/{scenarioId}/trial).
    * Called by the review page when the operator selects Try it (3.7), after reading the commands.
    *
    * The trial's results go in trial, replacing the last one's. When it failed, trial is cleared and

@@ -776,7 +776,7 @@ async function mockTrial(scenarioId: string): Promise<ScenarioTrial> {
         ? steps
             .map(
               (step, index) =>
-                `Step ${index + 1} of ${steps.length}, in ${step.run_in === 'tool' ? `the tool container ${containerFor(step.run_in)}` : `target ${containerFor(step.run_in)}`}: ${step.command}\nExited with ${step.expected_exit_code} in 0.1 s: passed.`,
+                `Step ${index + 1} of ${steps.length}, in ${step.run_in === 'tool' ? `the tool container ${containerFor(step.run_in)}` : `target ${containerFor(step.run_in)}`}: ${step.command}\nPassed: ended with exit code ${step.expected_exit_code}, as expected (0.1 s).`,
             )
             .join('\n\n')
         : "No steps, so it wasn't run.",
@@ -791,7 +791,7 @@ async function mockTrial(scenarioId: string): Promise<ScenarioTrial> {
         container: containerFor(step.run_in),
         exit_code: step.expected_exit_code,
         duration_seconds: 0.1,
-        summary: `Exited with ${step.expected_exit_code} in 0.1 s: passed.`,
+        summary: `Passed: ended with exit code ${step.expected_exit_code}, as expected (0.1 s).`,
         output: null,
         errors: null,
       }),

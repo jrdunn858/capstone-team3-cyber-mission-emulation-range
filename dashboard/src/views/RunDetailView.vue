@@ -9,10 +9,11 @@
 // or from the mock fixtures in mock mode. While the run loads, if loading fails, or if no run has
 // this ID, the page shows a loading, error or "not found" state instead. The events load
 // separately, so the event log has its own loading and error states. Nothing updates by itself yet,
-// so the title row has a Refresh button.
+// so the title row has a Refresh button, and a run that hasn't ended says to use it.
 import { computed, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import Button from 'primevue/button'
+import Message from 'primevue/message'
 import ProgressSpinner from 'primevue/progressspinner'
 
 import CompareWithDialog from '@/components/CompareWithDialog.vue'
@@ -37,6 +38,15 @@ const { run, loading, error, notFound, checkedAt, events, eventsLoading, eventsE
 
 // The run's environment settings as [name, value] pairs, in the order the API sends them.
 const settings = computed(() => Object.entries(run.value?.environment_config ?? {}))
+
+/**
+ * The run hasn't ended, and no kill is in progress: what's on the page is as of the last load, so the
+ * page says to refresh. While a kill is in progress the kill record panel says so instead.
+ */
+const notEnded = computed(() => {
+  const active = run.value?.status === 'pending' || run.value?.status === 'running'
+  return active && run.value?.killed_at === null
+})
 
 /** True while Compare with…'s dialog is open (5.8.2). */
 const comparing = ref(false)
@@ -99,6 +109,12 @@ watch(() => props.runId, load, { immediate: true })
     </div>
     <CompareWithDialog v-model:visible="comparing" :run="run" />
 
+    <!-- The page doesn't update by itself yet, so a new run would look stuck at Pending. The
+         comparison page says the same about its runs. -->
+    <Message v-if="notEnded" severity="info" icon="pi pi-info-circle" class="not-ended">
+      This run hasn't ended yet. Refresh to see results as they come in.
+    </Message>
+
     <!-- A run that hasn't started or ended yet shows "—" for those times. Times are in the
          viewer's local time, with the exact UTC time on hover. -->
     <dl class="run-fields">
@@ -132,7 +148,7 @@ watch(() => props.runId, load, { immediate: true })
       <div class="settings-field">
         <dt>
           Environment settings
-          <span class="note">(only profile, replicas and tool_image are applied to the environment so far)</span>
+          <span class="note">(only profile, replicas and tool_image change a run; any others are notes)</span>
         </dt>
         <dd>
           <ul v-if="settings.length > 0" class="settings">
@@ -180,6 +196,10 @@ watch(() => props.runId, load, { immediate: true })
   align-items: center;
   gap: 0.5rem 0.75rem;
   margin-left: auto;
+}
+
+.not-ended {
+  margin-top: 0.75rem;
 }
 
 /* Fields side by side, wrapping onto more rows in narrow windows. Styled like the runs table. */

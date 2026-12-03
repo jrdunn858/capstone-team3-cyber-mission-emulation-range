@@ -33,7 +33,7 @@ const TRIAL: ScenarioTrial = {
     test_case_id: testCase.test_case_id,
     action: testCase.action,
     expected_outcome: testCase.expected_outcome,
-    actual_outcome: 'Exited with 0 in 0.2 s: passed.',
+    actual_outcome: 'Passed: ended with exit code 0, as expected (0.2 s).',
     result: 'pass',
     duration_seconds: 0.2,
   })),
@@ -124,7 +124,7 @@ describe('a draft copied from a template', () => {
 })
 
 describe('Try it', () => {
-  it("shows each test case's result from the scratch range, and saves nothing", async () => {
+  it("shows each test case's result from the temporary range, and saves nothing", async () => {
     const wrapper = await page(WRITTEN)
     const release = api.hold('POST', `/api/scenarios/${ID}/trial`, { status: 200, json: TRIAL })
 
@@ -134,7 +134,7 @@ describe('Try it', () => {
     await release()
     await flushPromises()
 
-    expect(wrapper.find('.trial').text()).toContain('Every test case passed on the scratch range.')
+    expect(wrapper.find('.trial').text()).toContain('Every test case passed on the temporary range.')
     expect(wrapper.find('.trial .results h2').text()).toBe('Trial results')
     expect(wrapper.findAll('.trial tbody tr')).toHaveLength(TRIAL.test_cases.length)
     expect(wrapper.find('.trial [role="status"]').text()).toBe('')
@@ -157,7 +157,7 @@ describe('Try it', () => {
     const text = wrapper.find('.trial').text()
     expect(text).toContain('Not every test case passed. See what each one observed below.')
     expect(text).toContain(
-      `The scratch range ${TRIAL.range_id} wasn't fully removed. Left behind: ocmer-trial-x-linux-target-1.`,
+      `The temporary range ${TRIAL.range_id} wasn't fully removed. Left behind: ocmer-trial-x-linux-target-1.`,
     )
   })
 

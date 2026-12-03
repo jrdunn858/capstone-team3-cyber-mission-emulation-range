@@ -52,7 +52,7 @@ remains.
 | DELETE | `/api/scenarios/{scenario_id}` | 204, no body | 404, 409 if it has runs, 503 | 5.5.5 |
 | POST | `/api/scenarios` | 201 `SavedScenario` | 409 if the ID is already saved or the name is in use, 422 `ScenarioInvalid` (also for an ID that names a page), 503 | 5.5.1 |
 | POST | `/api/scenarios/drafts` | 201 `SavedDraft`: the AI's draft, saved waiting for approval | 422 for a missing, blank or too-long goal, a mode other than `template` or `write`, a goal the AI has no template for, or one it says the target can't check; 500 if the AI's authoring policy can't be loaded; 502 if the AI's answer can't be used or breaks the policy; 503 if Ollama or the database can't be reached; 504 if Ollama is too slow | 5.5.2, 3.7 |
-| POST | `/api/scenarios/{scenario_id}/trial` | 200 `ScenarioTrial`: each test case's result from one run on a scratch range, saved nowhere | 404, 409 if it isn't waiting for approval or another draft is being tried, 503 | 3.7 |
+| POST | `/api/scenarios/{scenario_id}/trial` | 200 `ScenarioTrial`: each test case's result from one run on a temporary range, saved nowhere | 404, 409 if it isn't waiting for approval or another draft is being tried, 503 | 3.7 |
 | POST | `/api/scenarios/{scenario_id}/approve` | 200 `PlanDecision` | 404, 409 if rejected, 422, 503 | 5.5.1 |
 | POST | `/api/scenarios/{scenario_id}/reject` | 200 `PlanDecision` | 404, 409 if approved, 422, 503 | 5.5.1 |
 | POST | `/api/scenarios/{scenario_id}/runs` | 201 `RunSummary`, the new run, which is pending; an optional `RunSettings` body gives it another target template, profile or number of replicas | 404, 409 if it isn't approved or its settings can't be used, 422 for settings a run can't have, such as a target template that isn't a target type, 503 | 5.5.4, 5.8.3, 1.8.1 |
@@ -614,7 +614,7 @@ the AI wrote.
   nothing.
 
 **Trying a draft (3.7).** `POST /api/scenarios/{scenario_id}/trial` runs a draft's test cases once
-on a scratch range (`trial-<date>-<time>-<microseconds>`) built as the draft's target template, with
+on a temporary range (`trial-<date>-<time>-<microseconds>`) built as the draft's target template, with
 its settings, then removes the range. It answers **200** with `ScenarioTrial`: `scenario_id`,
 `range_id`, `passed`, `test_cases` (in the shape of a run's `TestCaseResult`s, each step's result in
 `steps` included; `null` for a test case the trial didn't get to), `error` (why the range couldn't be started, when it

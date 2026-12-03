@@ -129,43 +129,64 @@ describe('Draft with AI', () => {
     expect(store.savedIds?.has('scn-lab-hostname-check')).toBe(true)
   })
 
+  // What the API says, what the page says instead, and whether the API's words are kept as the detail.
   it.each([
     [
       502,
-      'Ollama returned an invalid scenario response structure.',
-      "No draft was saved: the AI's answer couldn't be used. Drafting again often works. " +
-        '(Ollama returned an invalid scenario response structure.)',
+      'Scenario validation failed (1 error(s)): <root>: Additional properties are not allowed.',
+      "No draft was saved: the AI's answer couldn't be used. Select Draft with AI again; a second try usually " +
+        'works. If it keeps failing, the System page shows whether the AI is set up.',
+      true,
     ],
     [
       504,
-      'Ollama took too long to generate a response.',
-      'No draft was saved: the AI took too long to answer. Try again. (Ollama took too long to generate a response.)',
+      'Ollama took too long to generate a response. Try a shorter prompt or increase OCMER_OLLAMA_GENERATION_TIMEOUT_SECONDS.',
+      'No draft was saved: the AI took too long to answer. Try again.',
+      true,
     ],
     [
       503,
       'Could not reach Ollama. Start the Ollama service and check OCMER_OLLAMA_BASE_URL.',
-      'No draft was saved. Could not reach Ollama. Start the Ollama service and check OCMER_OLLAMA_BASE_URL.',
+      "No draft was saved: the AI isn't running. Start Ollama on this computer, then try again. The System " +
+        "page shows whether it's running, and where to get it.",
+      true,
     ],
+    // The API's own words are plain enough for these, so they are the message.
+    [503, 'The database is not reachable.', 'No draft was saved. The database is not reachable.', false],
     [
       422,
       'The goal is not supported by the available scenario templates.',
       'No draft was saved. The goal is not supported by the available scenario templates.',
+      false,
     ],
-  ])('says why no draft was saved after a %i', async (status, detail, message) => {
+  ])('says why no draft was saved after a %i (%s)', async (status, detail, message, keepsDetail) => {
     const store = await loaded([OS_CHECK!])
     api.reply('POST', '/api/scenarios/drafts', { status, json: { detail } })
 
     expect(await store.draftWithAi(GOAL)).toBeNull()
 
     expect(store.draftError).toBe(message)
+    expect(store.draftErrorDetail).toBe(keepsDetail ? detail : null)
     expect(store.drafting).toBe(false)
+  })
+
+  it("says the backend isn't answering, not that the AI's answer was bad, when a proxy answers 502 for it", async () => {
+    const store = await loaded([OS_CHECK!])
+    api.reply('POST', '/api/scenarios/drafts', { status: 502, text: '<html>Bad Gateway</html>' })
+
+    expect(await store.draftWithAi(GOAL)).toBeNull()
+
+    expect(store.draftError).toBe(
+      "No draft was saved. OCMER's server (the backend) isn't answering. Start it with ./run-backend.ps1, then try again.",
+    )
+    expect(store.draftErrorDetail).toBeNull()
   })
 
   it('clears the last reason when drafting again', async () => {
     const store = await loaded([OS_CHECK!])
     api.reply('POST', '/api/scenarios/drafts', 'no answer')
     await store.draftWithAi(GOAL)
-    expect(store.draftError).toMatch(/^No draft was saved\. Could not reach the API server\./)
+    expect(store.draftError).toMatch(/^No draft was saved\. OCMER's server \(the backend\) isn't answering\./)
     const release = api.hold('POST', '/api/scenarios/drafts', { status: 201, json: DRAFT })
 
     const drafting = store.draftWithAi(GOAL)

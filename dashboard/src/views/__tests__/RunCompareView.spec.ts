@@ -22,7 +22,7 @@ function step(number: number, command: string, fields: Partial<StepResult>): Ste
     container: 'ocmer-run-x-linux-target-1',
     exit_code: 0,
     duration_seconds: 0.3,
-    summary: 'Exited with 0 in 0.3 s: passed.',
+    summary: 'Passed: ended with exit code 0, as expected (0.3 s).',
     output: null,
     errors: null,
     ...fields,
@@ -71,7 +71,7 @@ const BASELINE = auditRun('run-base', 'baseline', [
   testCase('tc-profile', 'fail', [
     step(1, PROFILE_COMMAND, {
       result: 'fail',
-      summary: 'Exited with 0 in 0.3 s, but its output doesn\'t contain "profile=lab": failed.',
+      summary: 'Failed: ended with exit code 0, but its output doesn\'t contain "profile=lab" (0.3 s).',
       output: 'profile=baseline',
     }),
     step(2, 'grep -q lab /etc/ocmer/config/target.conf', {
@@ -89,7 +89,7 @@ const LAB = auditRun('run-lab', 'lab', [
   testCase('tc-os', 'pass', [step(1, '. /etc/os-release && echo "$ID $VERSION_ID"', { output: 'ubuntu 24.04' })]),
   testCase('tc-profile', 'pass', [
     step(1, PROFILE_COMMAND, {
-      summary: 'Exited with 0 in 0.3 s, and its output contains "profile=lab": passed.',
+      summary: 'Passed: ended with exit code 0, as expected, and its output contains "profile=lab" (0.3 s).',
       output: 'profile=lab',
     }),
     step(2, 'grep -q lab /etc/ocmer/config/target.conf', {}),

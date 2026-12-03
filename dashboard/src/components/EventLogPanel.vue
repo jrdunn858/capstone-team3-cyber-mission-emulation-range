@@ -15,6 +15,7 @@ import ProgressSpinner from 'primevue/progressspinner'
 
 import type { AttackerEvent } from '@/api/types'
 import ErrorMessage from '@/components/ErrorMessage.vue'
+import { actionText } from '@/utils/attackerEvents'
 import { EMPTY, formatTime, formatUtc } from '@/utils/format'
 
 defineProps<{
@@ -64,7 +65,12 @@ const emit = defineEmits<{
           <span class="nowrap">{{ data.test_case_id ?? EMPTY }}</span>
         </template>
       </Column>
-      <Column field="action" header="Action" />
+      <Column field="action" header="Action">
+        <!-- In plain words ("Ran a command"); the API's own name for the kind of action on hover. -->
+        <template #body="{ data }: { data: AttackerEvent }">
+          <span :title="data.action">{{ actionText(data.action) }}</span>
+        </template>
+      </Column>
       <Column field="detail" header="Detail">
         <template #body="{ data }: { data: AttackerEvent }">
           {{ data.detail ?? EMPTY }}

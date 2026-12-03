@@ -20,6 +20,11 @@ export interface FieldText {
   itemLabel?: string
   /** For a list or settings: the add button's label. */
   addLabel?: string
+  /**
+   * For a choice: the words to show for a value that isn't plain words itself, such as "Command" for
+   * CLI_COMMAND. The value is still what's saved, and a value this doesn't list shows as it is.
+   */
+  choiceLabels?: Record<string, string>
 }
 
 /** Wording by field, with list positions written as [], e.g. "test_cases[].action". */
@@ -42,28 +47,42 @@ const FIELD_TEXT: Record<string, Partial<FieldText>> = {
   description: { label: 'Description', multiline: true },
   target_template: {
     label: 'Target template',
-    help: 'What the scenario runs against. Only the templates the range has are listed.',
+    help: 'The kind of machine the scenario tests. The list shows the kinds OCMER can start.',
   },
+  // The format's own descriptions of the ID and the version are written for developers.
   vulnerability: { label: 'Vulnerability', help: 'What the scenario tests.' },
-  'vulnerability.id': { label: 'ID', placeholder: 'e.g. OCMER-SSH-001' },
+  'vulnerability.id': {
+    label: 'ID',
+    help: 'A reference number for the weakness, such as a CVE number or your own code.',
+    placeholder: 'e.g. OCMER-SSH-001',
+  },
   'vulnerability.name': { label: 'Name' },
-  'vulnerability.version': { label: 'Version', placeholder: 'e.g. 1.0' },
+  'vulnerability.version': {
+    label: 'Version',
+    help: 'The version of the weakness or tool being tested, such as 1.0.',
+    placeholder: 'e.g. 1.0',
+  },
   environment_config: {
     label: 'Environment settings',
     help:
-      'A run reads profile, replicas and tool image. Add any other settings as names and values; they are saved ' +
-      'with the scenario.',
+      'Only Profile, Targets and Tool image change a run. Any other setting you add is kept with the scenario ' +
+      'as a note.',
     addLabel: 'Add setting',
   },
   // The settings the format names: profile and replicas (2.6.1), each a dropdown of its allowed values,
-  // and the tool image (2.6.2), any Docker image.
+  // and the tool image (2.6.2), any Docker image. Replicas is labelled Targets, as Run with… and the
+  // comparison page call it; the scenario's and the run's pages list the setting by its own name.
   'environment_config.profile': {
     label: 'Profile',
-    help: 'Which configuration the target gets: baseline and default share one, lab has its own. A run uses baseline when none is chosen.',
+    help:
+      'How the target is set up. baseline and default are the same standard setup. lab is a second setup, so you ' +
+      'can compare results between the two. A run uses baseline when none is chosen.',
   },
   'environment_config.replicas': {
-    label: 'Replicas',
-    help: 'How many targets, 1 to 5. A run uses 1 when none is chosen.',
+    label: 'Targets',
+    help:
+      "How many copies of the target a run starts, 1 to 5. It starts 1 when none is chosen. The scenario's page " +
+      'lists this setting as replicas.',
   },
   'environment_config.tool_image': {
     label: 'Tool image',
@@ -81,7 +100,7 @@ const FIELD_TEXT: Record<string, Partial<FieldText>> = {
   },
   'test_cases[].test_case_id': {
     label: 'ID',
-    help: 'Run results and attacker events refer to the test case by it.',
+    help: 'A short code such as tc-01, with no spaces. Results and the event log use it to say which test case they mean.',
   },
   'test_cases[].action': { label: 'Action', multiline: true },
   'test_cases[].expected_outcome': { label: 'Expected outcome', multiline: true },
@@ -90,27 +109,32 @@ const FIELD_TEXT: Record<string, Partial<FieldText>> = {
     label: 'Steps',
     help:
       'The commands that check this test case, run in order in the target or the tool container. It passes when ' +
-      'every step passes. With no steps, a run records it as not run.',
+      'every step passes. With no steps, a run records it as not run and ends as Failed.',
     itemLabel: 'Step',
     addLabel: 'Add step',
   },
   'test_cases[].steps[].action_type': {
     label: 'Kind',
-    help: 'A shell command run in a container of the run: a target, or the tool container (see Runs in).',
+    help: "The only kind of step so far: a command, as you'd type it in a terminal.",
+    choiceLabels: { CLI_COMMAND: 'Command' },
   },
   'test_cases[].steps[].command': {
     label: 'Command',
-    help: 'Run with sh -c, so pipes and && work.',
+    help: "As you'd type it in a Linux terminal. You can join commands with | or &&. The shell is sh, not bash.",
     placeholder: 'e.g. cat /etc/ocmer/config/target.conf',
     multiline: true,
   },
   'test_cases[].steps[].expected_exit_code': {
     label: 'Exit code',
-    help: 'The exit code that counts as a pass, 0 to 255. Most commands exit with 0 when they succeed.',
+    help:
+      'The number the command must end with to pass, 0 to 255. Commands end with 0 when they succeed, so leave ' +
+      '0 unless you expect the command to fail.',
   },
   'test_cases[].steps[].expected_output': {
     label: 'Output contains',
-    help: "Text the command's output must contain, as written (case matters). Add 2>&1 to the command to include its errors.",
+    help:
+      "Text the command's output must contain, exactly as written (capital letters matter). Error messages only " +
+      'count if the command ends with 2>&1.',
     placeholder: 'e.g. profile=lab',
   },
   'test_cases[].steps[].timeout_seconds': {
@@ -120,8 +144,8 @@ const FIELD_TEXT: Record<string, Partial<FieldText>> = {
   'test_cases[].steps[].run_in': {
     label: 'Runs in',
     help:
-      'Empty or target: a target container, as root. tool: the tool container, which needs a tool image in the ' +
-      'settings above.',
+      'Where the command runs. target, or none chosen: on a target, with full administrator rights (root). ' +
+      'tool: in the tool container, which needs a Tool image in the settings above.',
   },
 }
 

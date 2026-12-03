@@ -327,7 +327,7 @@ def test_each_test_case_is_executed_with_its_result_what_was_observed_and_how_lo
     assert (first.result, first.duration_seconds) == ("pass", 0.4)
     assert first.actual_outcome.startswith(f"Step 1 of 2, in target {CONTAINER}: cat /etc/ocmer/config/target.conf\n")
     assert second.result == "fail"
-    assert "Exited with 0 in 0.2 s, not 1: failed." in second.actual_outcome
+    assert "Failed: ended with exit code 0, expected 1 (0.2 s)." in second.actual_outcome
     assert docker.steps_run == [
         (CONTAINER, "cat /etc/ocmer/config/target.conf"),
         (CONTAINER, "test -d /target-data"),

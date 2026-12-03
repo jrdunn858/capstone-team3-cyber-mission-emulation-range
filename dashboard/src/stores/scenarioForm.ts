@@ -104,8 +104,14 @@ export const useScenarioFormStore = defineStore('scenarioForm', () => {
   /** True while Draft with AI waits for the AI planner, which can take a minute or two. */
   const drafting = ref(false)
 
-  /** Why Draft with AI's last draft wasn't made, or null. */
+  /** Why Draft with AI's last draft wasn't made and what to do about it, in plain words, or null. */
   const draftError = ref<string | null>(null)
+
+  /**
+   * The API's own words for that, when draftError puts it more plainly, or null. They name Ollama's
+   * settings or quote the scenario validator, so the page keeps them under Technical details.
+   */
+  const draftErrorDetail = ref<string | null>(null)
 
   /**
    * The goals Draft with AI offers: each AI template's supported goals, under the template's scenario
@@ -330,34 +336,65 @@ export const useScenarioFormStore = defineStore('scenarioForm', () => {
    * writes the test cases and steps.
    *
    * Returns the draft's ID, for the page to open its review page. Returns null when no draft was saved,
-   * with draftError saying why; after a 502, drafting again often works. What's typed in the form stays
-   * as it is either way. Never throws.
+   * with draftError saying why (and draftErrorDetail, the API's own words); after a 502, drafting again
+   * often works. What's typed in the form stays as it is either way. Never throws.
    */
   async function draftWithAi(goal: string, mode: DraftMode = 'template'): Promise<string | null> {
     if (drafting.value || saving.value) return null
     drafting.value = true
     draftError.value = null
+    draftErrorDetail.value = null
     try {
       const result = await draftScenario(goal, mode)
       savedIds.value?.add(result.scenario_id)
       savedNames.value?.set(result.scenario_name, result.scenario_id)
       return result.scenario_id
     } catch (caught) {
-      draftError.value = draftFailure(caught)
+      const failure = draftFailure(caught)
+      draftError.value = failure.message
+      draftErrorDetail.value = failure.detail
       return null
     } finally {
       drafting.value = false
     }
   }
 
-  /** What to tell the operator when no draft was saved: the backend's message, and what to do about it. */
-  function draftFailure(caught: unknown): string {
-    if (!(caught instanceof ApiError)) return 'No draft was saved: something went wrong drafting it.'
-    if (caught.status === 502) {
-      return `No draft was saved: the AI's answer couldn't be used. Drafting again often works. (${caught.detail})`
+  /**
+   * What to tell the operator when no draft was saved: what happened and what to do about it. Where the
+   * API's own words would need explaining (they quote the scenario validator, or name Ollama's settings),
+   * the message says it plainly and those words are the detail. Otherwise the API's words are the message.
+   */
+  function draftFailure(caught: unknown): { message: string; detail: string | null } {
+    if (!(caught instanceof ApiError)) {
+      return { message: 'No draft was saved: something went wrong drafting it.', detail: null }
     }
-    if (caught.status === 504) return `No draft was saved: the AI took too long to answer. Try again. (${caught.detail})`
-    return `No draft was saved. ${caught.detail}`
+    const asSaid = { message: `No draft was saved. ${caught.detail}`, detail: null }
+    // No answer from the backend: its status is the proxy's, and says nothing about the AI.
+    if (caught.noAnswer) return asSaid
+    switch (caught.status) {
+      case 502:
+        // Usually the model's answer wasn't a usable scenario, which a second try gets past. It's also
+        // how a model that isn't installed is answered, which the System page shows.
+        return {
+          message:
+            "No draft was saved: the AI's answer couldn't be used. Select Draft with AI again; a second " +
+            'try usually works. If it keeps failing, the System page shows whether the AI is set up.',
+          detail: caught.detail,
+        }
+      case 503:
+        // Ollama can't be reached. A database that can't be reached is a 503 too, in words of its own.
+        if (!/ollama/i.test(caught.detail)) return asSaid
+        return {
+          message:
+            "No draft was saved: the AI isn't running. Start Ollama on this computer, then try again. The " +
+            "System page shows whether it's running, and where to get it.",
+          detail: caught.detail,
+        }
+      case 504:
+        return { message: 'No draft was saved: the AI took too long to answer. Try again.', detail: caught.detail }
+      default:
+        return asSaid
+    }
   }
 
   return {
@@ -378,6 +415,7 @@ export const useScenarioFormStore = defineStore('scenarioForm', () => {
     startedFrom,
     drafting,
     draftError,
+    draftErrorDetail,
     goalGroups,
     problems,
     backendProblems,

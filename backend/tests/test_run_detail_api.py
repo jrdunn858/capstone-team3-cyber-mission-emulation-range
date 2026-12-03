@@ -124,7 +124,7 @@ def test_each_steps_saved_result_is_shown_and_a_test_case_not_yet_run_has_none(a
     passed = {
         "number": 1, "command": "cat /etc/ocmer/config/target.conf", "run_in": "target", "result": "fail",
         "container": "ocmer-run-0001-linux-target-1", "exit_code": 0, "duration_seconds": 0.31,
-        "summary": 'Exited with 0 in 0.3 s, but its output doesn\'t contain "profile=lab": failed.',
+        "summary": 'Failed: ended with exit code 0, but its output doesn\'t contain "profile=lab" (0.3 s).',
         "output": "profile=baseline", "errors": None,
     }
     skipped = {

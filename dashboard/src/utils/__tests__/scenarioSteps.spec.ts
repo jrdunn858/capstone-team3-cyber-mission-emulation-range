@@ -3,7 +3,14 @@
 import { describe, expect, it } from 'vitest'
 
 import type { ScenarioTestStep } from '@/api/types'
-import { STEP_TIME_LIMIT_DEFAULT, passCheckText, placeText, timeLimitText } from '@/utils/scenarioSteps'
+import {
+  STEP_TIME_LIMIT_DEFAULT,
+  passCheckText,
+  placeText,
+  timeLimitText,
+  withoutSteps,
+  withoutStepsWarning,
+} from '@/utils/scenarioSteps'
 import formatFile from '../../../../data/scenario.schema.json'
 
 const step = (overrides: Partial<ScenarioTestStep> = {}): ScenarioTestStep => ({
@@ -11,6 +18,32 @@ const step = (overrides: Partial<ScenarioTestStep> = {}): ScenarioTestStep => ({
   command: 'cat /etc/ocmer/config/target.conf',
   expected_exit_code: 0,
   ...overrides,
+})
+
+describe('withoutSteps', () => {
+  const WITH = { steps: [step()] }
+
+  it('counts the test cases with no steps, whether left out or an empty list', () => {
+    expect(withoutSteps([WITH, {}, { steps: [] }, WITH])).toBe(2)
+    expect(withoutSteps([WITH, WITH])).toBe(0)
+    expect(withoutSteps([])).toBe(0)
+  })
+
+  it('warns that a run ends as Failed, saying how many test cases have none', () => {
+    expect(withoutStepsWarning([WITH, WITH])).toBeUndefined()
+    expect(withoutStepsWarning([{}])).toBe(
+      'The test case has no steps (the commands a run carries out), so a run checks nothing and ends as Failed.',
+    )
+    expect(withoutStepsWarning([{}, { steps: [] }])).toBe(
+      'None of the 2 test cases has steps (the commands a run carries out), so a run checks nothing and ends as Failed.',
+    )
+    expect(withoutStepsWarning([WITH, {}, WITH])).toBe(
+      '1 of 3 test cases has no steps (the commands a run carries out). A run records it as not run, and ends as Failed.',
+    )
+    expect(withoutStepsWarning([WITH, {}, {}])).toBe(
+      '2 of 3 test cases have no steps (the commands a run carries out). A run records them as not run, and ends as Failed.',
+    )
+  })
 })
 
 describe('passCheckText', () => {

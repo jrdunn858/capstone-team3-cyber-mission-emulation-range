@@ -103,7 +103,7 @@ describe('fetchRun', () => {
     await store.fetchRun('run-0001')
 
     expect(store.error).toBe(
-      'Could not reach the API server. Check that the backend is running (./run-backend.ps1 starts it).',
+      "OCMER's server (the backend) isn't answering. Start it with ./run-backend.ps1, then try again.",
     )
   })
 
@@ -323,7 +323,7 @@ describe('killRun', () => {
     expect(await store.killRun('run-0005', 'Wrong target')).toBe(false)
 
     expect(store.killError).toBe(
-      'Could not reach the API server. Check that the backend is running (./run-backend.ps1 starts it).',
+      "OCMER's server (the backend) isn't answering. Start it with ./run-backend.ps1, then try again.",
     )
     expect(reloadsAfterKill()).toEqual([])
   })

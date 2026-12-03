@@ -63,7 +63,7 @@ describe('TestCaseResultsTable', () => {
   it("keeps the line breaks of what a run's steps observed (2.6.3)", () => {
     const observed =
       'Step 1 of 1, in target ocmer-run-1-linux-target-1: cat /etc/ocmer/config/target.conf\n' +
-      'Exited with 0 in 0.2 s, and its output contains "profile=lab": passed.\n' +
+      'Passed: ended with exit code 0, as expected, and its output contains "profile=lab" (0.2 s).\n' +
       'Output: profile=lab'
     const { wrapper } = table([{ ...testCase('tc-01', 'pass'), actual_outcome: observed }])
 

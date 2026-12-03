@@ -114,10 +114,10 @@ def test_a_test_case_passes_when_every_step_passes(running, recorded):
     assert (result, seconds) == ("pass", 0.75)
     assert observed == (
         f"Step 1 of 2, in target {TARGET}: cat /etc/ocmer/config/target.conf\n"
-        'Exited with 0 in 0.2 s, and its output contains "profile=lab": passed.\n'
+        'Passed: ended with exit code 0, as expected, and its output contains "profile=lab" (0.2 s).\n'
         "Output: profile=lab\n\n"
         f"Step 2 of 2, in target {TARGET}: test -d /target-data\n"
-        "Exited with 0 in 0.5 s: passed."
+        "Passed: ended with exit code 0, as expected (0.5 s)."
     )
 
 
@@ -132,9 +132,34 @@ def test_the_first_step_that_fails_fails_the_test_case_and_the_rest_arent_run(ru
 
     result, observed, _ = recorded["tc-1"]
     assert result == "fail"
-    assert "Exited with 0 in 0.1 s, not 1: failed." in observed
+    assert "Failed: ended with exit code 0, expected 1 (0.1 s)." in observed
     assert observed.endswith("Steps 2 to 3 weren't run.")
     assert running.steps_run == [(TARGET, "test -e /root/.ssh/id_rsa")]
+
+
+def test_a_command_that_wasnt_found_says_what_its_exit_code_usually_means_and_where(running, recorded):
+    """127 is how sh says it couldn't find the command, which is a puzzle to anyone who hasn't met it."""
+    running.steps["nmap -sn linux-target"] = StepRun(exit_code=127, stderr="sh: 1: nmap: not found\n", seconds=0.1)
+    running.steps["curl -s http://linux-target"] = StepRun(exit_code=127, stderr="sh: curl: not found\n", seconds=0.1)
+    running.steps["sh -c 'exit 127'"] = StepRun(exit_code=127, seconds=0.1)
+
+    execute_test_cases(None, plan(
+        [step("nmap -sn linux-target")],
+        [step("curl -s http://linux-target", run_in="tool")],
+        [step("sh -c 'exit 127'", expected_exit_code=127)],
+        tool_image="alpine:3.20",
+    ), environment(TARGET, TOOL))
+
+    assert recorded.steps["tc-1"][0]["summary"] == (
+        "Failed: ended with exit code 127, expected 0 (0.1 s). "
+        "Exit code 127 usually means the command wasn't found on the target."
+    )
+    assert recorded.steps["tc-2"][0]["summary"] == (
+        "Failed: ended with exit code 127, expected 0 (0.1 s). "
+        "Exit code 127 usually means the command wasn't found in the tool container."
+    )
+    # A step that expects 127 passes, and is told nothing more.
+    assert recorded.steps["tc-3"][0]["summary"] == "Passed: ended with exit code 127, as expected (0.1 s)."
 
 
 def test_a_step_whose_output_lacks_the_text_fails_and_says_which_text(running, recorded):
@@ -146,7 +171,7 @@ def test_a_step_whose_output_lacks_the_text_fails_and_says_which_text(running, r
 
     result, observed, _ = recorded["tc-1"]
     assert result == "fail"
-    assert 'Exited with 0 in 0.2 s, but its output doesn\'t contain "profile=lab": failed.' in observed
+    assert 'Failed: ended with exit code 0, but its output doesn\'t contain "profile=lab" (0.2 s).' in observed
     assert "Output: profile=baseline" in observed
     assert observed.endswith("Step 2 wasn't run.")
 
@@ -195,7 +220,7 @@ def test_the_observed_outcome_keeps_the_end_of_each_output_and_stays_short(runni
     long_one = recorded["tc-2"][1]
     assert len(long_one) == OUTCOME_MAX_CHARS
     assert "\n…\n" in long_one
-    assert long_one.endswith(f"{long_commands[-1]}\nExited with 0 in 0.1 s: passed.")
+    assert long_one.endswith(f"{long_commands[-1]}\nPassed: ended with exit code 0, as expected (0.1 s).")
 
 
 def test_an_output_of_many_short_lines_keeps_only_its_last_lines(running, recorded):
@@ -270,13 +295,13 @@ def test_each_step_is_saved_with_where_it_ran_how_it_ended_and_the_end_of_its_ou
         {
             "number": 1, "command": "cat /etc/ocmer/config/target.conf", "run_in": "target", "result": "pass",
             "container": TARGET, "exit_code": 0, "duration_seconds": 0.25,
-            "summary": 'Exited with 0 in 0.2 s, and its output contains "profile=lab": passed.',
+            "summary": 'Passed: ended with exit code 0, as expected, and its output contains "profile=lab" (0.2 s).',
             "output": "profile=lab\nhostname=ocmer-lab-target", "errors": None,
         },
         {
             "number": 2, "command": "ping -c 1 linux-target", "run_in": "tool", "result": "pass",
             "container": TOOL, "exit_code": 0, "duration_seconds": 1.0,
-            "summary": "Exited with 0 in 1.0 s: passed.",
+            "summary": "Passed: ended with exit code 0, as expected (1.0 s).",
             "output": "1 packets received", "errors": "warning: slow",
         },
     ]
@@ -291,7 +316,9 @@ def test_the_steps_after_the_one_that_ended_the_test_case_are_saved_as_not_run(r
     ), environment(TARGET, TOOL))
 
     first, *rest = recorded.steps["tc-1"]
-    assert (first["result"], first["exit_code"], first["summary"]) == ("fail", 0, "Exited with 0 in 0.1 s, not 1: failed.")
+    assert (first["result"], first["exit_code"], first["summary"]) == (
+        "fail", 0, "Failed: ended with exit code 0, expected 1 (0.1 s).",
+    )
     assert rest == [not_run(2, "true"), not_run(3, "ls /tmp", "tool")]
 
 

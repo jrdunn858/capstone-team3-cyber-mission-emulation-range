@@ -128,7 +128,7 @@ export interface StepResult {
   exit_code: number | null
   /** How long it took; null if it didn't run. */
   duration_seconds: number | null
-  /** How it ended, in words, e.g. "Exited with 0 in 0.3 s: passed."; null if it didn't run. */
+  /** How it ended, in words, e.g. "Passed: ended with exit code 0, as expected (0.3 s)."; null if it didn't run. */
   summary: string | null
   /** The end of its standard output; null if it printed none. */
   output: string | null
@@ -495,21 +495,21 @@ export interface DraftOriginInfo {
 }
 
 /**
- * How a draft did when it was tried once on a scratch range (3.7). Returned by
+ * How a draft did when it was tried once on a temporary range (3.7). Returned by
  * POST /api/scenarios/{scenario_id}/trial (client tryScenario) when the review page's Try it is selected.
  * Nothing about it is saved.
  */
 export interface ScenarioTrial {
   scenario_id: string
-  /** The scratch range it ran on (trial-...), removed again when the trial ended. */
+  /** The temporary range it ran on (trial-...), removed again when the trial ended. */
   range_id: string
   /** Whether every test case passed. */
   passed: boolean
   /** Each test case's result, in the scenario's order, in the shape a run's test case results have. */
   test_cases: TestCaseResult[]
-  /** Why the scratch range couldn't be started; null when it started. */
+  /** Why the temporary range couldn't be started; null when it started. */
   error: string | null
-  /** verified when nothing of the scratch range was left, failed otherwise. */
+  /** verified when nothing of the temporary range was left, failed otherwise. */
   cleanup_status: CleanupStatus
   /** What was left behind, or why that couldn't be checked. */
   cleanup_error: string | null

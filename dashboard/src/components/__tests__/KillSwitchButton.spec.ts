@@ -26,7 +26,7 @@ const ACCEPTED = {
   status: 202,
   json: { run_id: 'run-0005', status: 'killed', killed_by: 'dana', killed_at: '2026-10-05T15:10:00Z', kill_reason: 'Wrong target' },
 }
-const NO_BACKEND = 'Could not reach the API server. Check that the backend is running (./run-backend.ps1 starts it).'
+const NO_BACKEND = "OCMER's server (the backend) isn't answering. Start it with ./run-backend.ps1, then try again."
 
 enableAutoUnmount(afterEach)
 
