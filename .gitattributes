@@ -1,8 +1,9 @@
 # Shell scripts run inside Linux containers, where Windows line endings (CRLF) break them, so
 # always check them out with Unix line endings (LF), whatever core.autocrlf is set to.
 *.sh text eol=lf
-# The same for the linux-ssh target's SSH settings (1.8.5), which its SSH server reads, and for every
-# target's config folder, which is mounted into the targets: a step that matches a whole line, such
-# as grep -x profile=lab, fails on a line that ends in CR.
-docker/linux-ssh/*.conf text eol=lf
+# The same for everything a target type builds into its image (1.8), such as the linux-ssh target's
+# SSH settings, which its SSH server reads, and for every target's config folder, which is copied
+# into the targets: a step that matches a whole line, such as grep -x profile=lab, fails on a line
+# that ends in CR.
+docker/** text eol=lf
 config/** text eol=lf

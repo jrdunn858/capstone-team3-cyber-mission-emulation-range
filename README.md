@@ -77,9 +77,12 @@ types can.
 Every type has the same profiles, so the scenario format doesn't change with
 the type; what a profile changes is the type's. The same scenario can be run
 as another type, or with another profile, and the run records what it ran
-with:
+with. Save the SSH example first (it's saved approved). Save it from
+`data/examples/valid/`: `data/scenario.example.json` has the same scenario ID,
+but it's an older linux-basic copy with no steps, kept as the tests' fixture.
 
 ```bash
+uv run python scripts/load_scenario.py ../data/examples/valid/ssh-password-auth.json --save
 uv run python scripts/run_scenario.py scn-ssh-password-auth-check --pipeline
 uv run python scripts/run_scenario.py scn-ssh-password-auth-check --profile lab --pipeline
 uv run python scripts/run_scenario.py scn-ssh-password-auth-check --target linux-basic --pipeline
@@ -97,6 +100,12 @@ To add a type:
 - its entry in `TARGET_TYPES`;
 - a migration that adds its `target_templates` row. A test checks that the
   table and the catalog match.
+
+These assume the type's targets are the `linux-target` Compose service, as
+every type's are today. A type with a service of its own also needs that
+service in `compose.yaml` and the environment collector's container-name
+pattern (`environment_collection.py`) widened.
+`Documentation/1.8-Generic-Target-Template.md` has the whole recipe.
 
 The SSH server's targets reach only their own range: nothing is published to
 this computer, and the network has no internet.
@@ -175,7 +184,9 @@ resource is named and labeled with the run key
 label `ocmer-<run_key>`), so a run's resources can be enumerated and
 torn down by that ID alone. A run key is generated for you (same format
 the run record in the database assigns), or pass `--run-key` (must
-start with `run-`):
+start with `run-`). These make no run record, so the System page flags the
+environment as a run's without one; `run_scenario.py` makes a recorded run.
+`--target` builds it as another target type:
 
 ```bash
 uv run python scripts/create_run_environment.py --replicas 2

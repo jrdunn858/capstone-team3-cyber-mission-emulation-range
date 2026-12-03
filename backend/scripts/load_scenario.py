@@ -9,9 +9,13 @@ stderr and exits with a non-zero status code.
 
 Usage, from the backend/ directory:
 
-    uv run python scripts/load_scenario.py ../data/scenario.example.json
-    uv run python scripts/load_scenario.py ../data/scenario.example.json --save
-    uv run python scripts/load_scenario.py - < ../data/scenario.example.json
+    uv run python scripts/load_scenario.py ../data/examples/valid/ssh-password-auth.json
+    uv run python scripts/load_scenario.py ../data/examples/valid/ssh-password-auth.json --save
+    uv run python scripts/load_scenario.py - < ../data/examples/valid/ssh-password-auth.json
+
+Save the SSH example from data/examples/valid/, as above. data/scenario.example.json
+has the same scenario ID but is an older linux-basic copy with no steps, kept as the
+tests' fixture, so saving it replaces the runnable linux-ssh scenario.
 """
 
 from __future__ import annotations

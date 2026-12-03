@@ -10,11 +10,12 @@ can be enumerated, monitored, and torn down by that ID alone:
 
 With no ``--run-key``, a new key is generated in the same format
 ``ocmer.db.runs.create_run`` assigns (run-YYYYMMDD-HHMMSS-<microseconds>),
-so the environment is keyed without a hand-picked ID. The run record in
-the database is created by the Testing Center (a later story); this
-script provisions the environment half of the convention. ``--target``
-selects the target template the environment is built from (1.8.1), the
-same choice a scenario's ``target_template`` makes for a run.
+so the environment is keyed without a hand-picked ID. This script
+provisions only the environment half of the convention: it makes no run
+record, so the System page flags the environment as named like a run's
+with no run. ``run_scenario.py`` makes a run together with its record.
+``--target`` selects the target template the environment is built from
+(1.8.1), the same choice a scenario's ``target_template`` makes for a run.
 
 Usage, from the ``backend/`` directory:
 
