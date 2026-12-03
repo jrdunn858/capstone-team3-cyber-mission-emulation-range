@@ -19,6 +19,7 @@ import type {
   ApprovalStatus,
   ApproveRequest,
   AttackerEvent,
+  DraftMode,
   ExampleScenario,
   FieldError,
   KillRequest,
@@ -37,6 +38,7 @@ import type {
   SavedScenarioDetail,
   ScenarioSchema,
   ScenarioSummary,
+  ScenarioTrial,
 } from './types'
 
 /**
@@ -218,17 +220,33 @@ export function saveScenario(scenario: Record<string, unknown>): Promise<SavedSc
 }
 
 /**
- * Have the AI planner draft a scenario for a goal, and save the draft waiting for approval
+ * Have AI draft a scenario for a goal, and save the draft waiting for approval
  * (POST /api/scenarios/drafts). It can't be run until a person approves it on its review page.
  *
- * Used by the scenario form store when the operator selects Draft with AI on the New scenario page
- * (task 5.5.2), with one of the goals the AI templates support (ExampleScenario.supported_goals).
+ * Used by the scenario form store when the operator selects Draft with AI on the New scenario page.
+ * With mode "template" (task 5.5.2) the goal is one of the goals the AI templates support
+ * (ExampleScenario.supported_goals), and the AI planner copies that template. With mode "write" (3.7)
+ * the goal is in the operator's own words, and the AI writes the test cases and steps itself.
  * Drafting can take a minute or two. Rejects with ApiError status 422 when the goal is blank or too
- * long or the AI planner has no template for it, 502 when the AI's answer can't be used, 503 when
- * Ollama or the database can't be reached, and 504 when Ollama takes too long. Nothing is saved then.
+ * long, the AI planner has no template for it, or the AI says the target can't check it; 500 when the
+ * AI's authoring policy can't be loaded; 502 when the AI's answer can't be used; 503 when Ollama or the
+ * database can't be reached; and 504 when Ollama takes too long. Nothing is saved then.
  */
-export function draftScenario(goal: string): Promise<SavedDraft> {
-  return request('POST', '/api/scenarios/drafts', { goal })
+export function draftScenario(goal: string, mode: DraftMode = 'template'): Promise<SavedDraft> {
+  return request('POST', '/api/scenarios/drafts', { goal, mode })
+}
+
+/**
+ * Try a draft waiting for approval once on a scratch range (POST /api/scenarios/{scenarioId}/trial),
+ * to see how each of its test cases turns out. Nothing is saved, and the range is removed again.
+ *
+ * Used by the scenario detail store when the operator selects Try it on a draft's review page (3.7).
+ * A trial can take a couple of minutes. Rejects with ApiError status 404 when no saved scenario has
+ * this ID, 409 when it isn't waiting for approval or another draft is being tried, and 503 when the
+ * database can't be reached.
+ */
+export function tryScenario(scenarioId: string): Promise<ScenarioTrial> {
+  return request('POST', `/api/scenarios/${encodeURIComponent(scenarioId)}/trial`)
 }
 
 /**

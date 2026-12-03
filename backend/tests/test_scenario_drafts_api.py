@@ -18,10 +18,11 @@ from ocmer.api.app import app
 from ocmer.api.deps import get_conn, get_start_pipeline
 from ocmer.api.routes import ollama
 from ocmer.api.routes import scenarios as scenario_routes
+from ocmer.api.routes.ollama import WrittenDraft
 from ocmer.api.schemas.ai_scenarios import ScenarioGenerateResponse
 from ocmer.api.schemas.scenarios import Scenario
 from ocmer.services.scenario_generation import load_template_catalog
-from ocmer.services.scenario_validation import load_scenario_schema
+from ocmer.services.scenario_validation import load_scenario_schema, validate_scenario
 
 CATALOG = load_template_catalog()
 OS_CHECK = next(template for template in CATALOG["templates"] if template["template_id"] == "linux-basic-os-check")
@@ -95,6 +96,7 @@ def test_a_draft_is_saved_waiting_for_approval_under_the_ais_id_and_name(api_cli
         "scenario_id": "scn-ubuntu-version-draft",
         "scenario_name": "Ubuntu version draft",
         "approval_status": "pending_approval",
+        "mode": "template",
         "template_id": "linux-basic-os-check",
         "model": "test-model",
     }
@@ -102,6 +104,14 @@ def test_a_draft_is_saved_waiting_for_approval_under_the_ais_id_and_name(api_cli
     detail = api_client.get("/api/scenarios/scn-ubuntu-version-draft").json()
     assert detail["approval"]["approval_status"] == "pending_approval"
     assert detail["approval"]["decided_by"] is None
+    # Where it came from is saved with it, for its review page (3.7). A template's steps get no flags.
+    assert detail["ai"] == {
+        "mode": "template",
+        "goal": GOAL,
+        "model": "test-model",
+        "template_id": "linux-basic-os-check",
+        "flags": [],
+    }
     assert Scenario.model_validate(detail["scenario"]) == Scenario.model_validate(
         {**OS_CHECK["scenario"], "scenario_id": "scn-ubuntu-version-draft", "scenario_name": "Ubuntu version draft"}
     )
@@ -277,8 +287,256 @@ def test_the_real_ai_planner_drafts_with_ollama_faked_and_the_draft_is_saved(api
         "scenario_id": "scn-ubuntu-24-check",
         "scenario_name": "Ubuntu 24.04 check",
         "approval_status": "pending_approval",
+        "mode": "template",
         "template_id": "linux-basic-os-check",
         "model": "test-model",
     }
     assert len(prompts) == 1 and json.dumps(GOAL) in prompts[0]
     assert ("scn-ubuntu-24-check", "Ubuntu 24.04 check") in waiting(api_client)
+
+
+# ---- Written by the AI (3.7) ---------------------------------------------------------------------
+
+WRITE_GOAL = "Check that the lab profile's configuration names the lab hostname"
+
+# A draft the AI wrote: its second step only reads the file, so the review page flags it.
+WRITTEN = {
+    "scenario_format_version": "1.0",
+    "scenario_id": "scn-lab-hostname-check",
+    "scenario_name": "Lab hostname check",
+    "target_template": "linux-basic",
+    "vulnerability": {"name": "Target configuration audit", "version": "1.0"},
+    "environment_config": {"profile": "lab", "replicas": "1"},
+    "test_cases": [
+        {
+            "test_case_id": "tc-lab-hostname",
+            "action": "Look for the lab hostname in the target's configuration file.",
+            "expected_outcome": "The file names ocmer-lab-target.",
+            "steps": [
+                {
+                    "action_type": "CLI_COMMAND",
+                    "command": "grep -q 'hostname=ocmer-lab-target' /etc/ocmer/config/target.conf",
+                    "expected_exit_code": 0,
+                    "timeout_seconds": 10,
+                },
+                {
+                    "action_type": "CLI_COMMAND",
+                    "command": "cat /etc/ocmer/config/target.conf",
+                    "expected_exit_code": 0,
+                    "timeout_seconds": 10,
+                },
+            ],
+        }
+    ],
+}
+
+
+class FakeWriter:
+    """Stands in for the AI writing a draft (ollama.write_scenario): gives each answer in turn, and records
+    each goal. An answer that's an HTTPException is raised, as write_scenario does."""
+
+    def __init__(self):
+        self.answers = [WrittenDraft(model="test-model", scenario=validate_scenario(WRITTEN))]
+        self.goals = []
+
+    async def __call__(self, goal):
+        self.goals.append(goal)
+        reply = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+
+@pytest.fixture
+def writer(monkeypatch):
+    fake = FakeWriter()
+    monkeypatch.setattr(scenario_routes, "write_scenario", fake)
+    return fake
+
+
+def write_draft(client, goal=WRITE_GOAL):
+    return client.post("/api/scenarios/drafts", json={"goal": goal, "mode": "write"})
+
+
+def origin_row(conn, scenario_id):
+    return conn.execute(
+        "SELECT generated_by_ai, ai_draft_mode, ai_goal, ai_model, ai_template_id FROM ocmer.test_plans"
+        " WHERE scenario_key = %s",
+        (scenario_id,),
+    ).fetchone()
+
+
+def test_a_draft_the_ai_wrote_is_saved_waiting_for_approval_with_its_goal_and_what_to_look_at(
+    api_client, conn, writer, planner
+):
+    response = write_draft(api_client)
+
+    assert response.status_code == 201, response.text
+    assert response.json() == {
+        "scenario_id": "scn-lab-hostname-check",
+        "scenario_name": "Lab hostname check",
+        "approval_status": "pending_approval",
+        "mode": "write",
+        "template_id": None,
+        "model": "test-model",
+    }
+    assert writer.goals == [WRITE_GOAL]
+    assert planner.goals == []  # the template planner isn't asked
+    detail = api_client.get("/api/scenarios/scn-lab-hostname-check").json()
+    assert Scenario.model_validate(detail["scenario"]) == Scenario.model_validate(WRITTEN)
+    assert detail["approval"]["approval_status"] == "pending_approval"
+    assert detail["ai"] == {
+        "mode": "write",
+        "goal": WRITE_GOAL,
+        "model": "test-model",
+        "template_id": None,
+        "flags": [
+            {
+                "test_case_id": "tc-lab-hostname",
+                "step": 2,
+                "kind": "reads_only",
+                "message": "Only checks that it can read this: nothing it says is checked.",
+            }
+        ],
+    }
+    assert origin_row(conn, "scn-lab-hostname-check") == (True, "write", WRITE_GOAL, "test-model", None)
+
+
+def test_a_step_using_a_command_the_target_doesnt_have_is_flagged_from_the_authoring_policy(api_client, conn, writer):
+    scenario = deepcopy(WRITTEN)
+    scenario["test_cases"][0]["steps"] = [
+        {"action_type": "CLI_COMMAND", "command": "! wget -q -T 5 -O /dev/null http://example.com", "expected_exit_code": 0}
+    ]
+    writer.answers = [WrittenDraft(model="test-model", scenario=validate_scenario(scenario))]
+
+    scenario_id = write_draft(api_client).json()["scenario_id"]
+
+    flags = api_client.get(f"/api/scenarios/{scenario_id}").json()["ai"]["flags"]
+    assert [(flag["step"], flag["kind"]) for flag in flags] == [(1, "missing_command")]
+    assert flags[0]["message"].startswith("The target doesn't have wget")
+
+
+def test_a_draft_the_ai_wrote_cant_be_run_until_a_person_approves_it(api_client, conn, writer, started):
+    scenario_id = write_draft(api_client).json()["scenario_id"]
+
+    assert api_client.post(f"/api/scenarios/{scenario_id}/runs").status_code == 409
+    assert started == []
+
+
+def test_a_second_draft_with_the_same_name_gets_its_own_id_and_its_own_origin(api_client, conn, writer):
+    first = write_draft(api_client).json()
+    second = write_draft(api_client, "Is the lab hostname in target.conf?").json()
+
+    assert (second["scenario_id"], second["scenario_name"]) == ("scn-lab-hostname-check-2", "Lab hostname check (2)")
+    assert origin_row(conn, first["scenario_id"])[2] == WRITE_GOAL
+    assert origin_row(conn, second["scenario_id"])[2] == "Is the lab hostname in target.conf?"
+
+
+def test_a_scenario_a_person_wrote_has_no_origin(api_client, conn):
+    assert api_client.post("/api/scenarios", json=WRITTEN).status_code == 201
+
+    assert api_client.get("/api/scenarios/scn-lab-hostname-check").json()["ai"] is None
+    assert origin_row(conn, "scn-lab-hostname-check") == (False, None, None, None, None)
+
+
+@pytest.mark.parametrize(
+    "code, detail",
+    [
+        (422, "The AI says this target can't check the goal: The target has no SSH server."),
+        (500, "The AI's authoring policy could not be loaded."),
+        (502, "Scenario validation failed (1 error(s)): test_cases[0].steps[0].command: Refused: it runs docker."),
+        (503, "Could not reach Ollama. Start the Ollama service and check OCMER_OLLAMA_BASE_URL."),
+        (504, "Ollama took too long to generate a response."),
+    ],
+)
+def test_the_writers_errors_are_answered_as_they_are_and_nothing_is_saved(api_client, conn, writer, code, detail):
+    before = plan_count(conn)
+    writer.answers = [HTTPException(code, detail=detail)]
+
+    response = write_draft(api_client)
+
+    assert (response.status_code, response.json()) == (code, {"detail": detail})
+    assert plan_count(conn) == before
+
+
+def test_a_draft_is_never_saved_without_its_origin(api_client, conn, writer, monkeypatch):
+    before = plan_count(conn)
+
+    def fails(*args):
+        raise RuntimeError("the origin couldn't be written")
+
+    monkeypatch.setattr(scenario_routes, "record_draft_origin", fails)
+
+    with pytest.raises(RuntimeError):
+        write_draft(api_client)
+
+    assert plan_count(conn) == before
+
+
+@pytest.mark.parametrize("mode", ["freestyle", "", None, "WRITE"])
+def test_the_mode_is_template_or_write(no_database, planner, writer, mode):
+    """No database needed."""
+    response = TestClient(app).post("/api/scenarios/drafts", json={"goal": WRITE_GOAL, "mode": mode})
+
+    assert response.status_code == 422
+    assert planner.goals == writer.goals == []
+
+
+def test_the_real_writer_drafts_with_ollama_faked_and_the_draft_is_saved(api_client, conn, monkeypatch):
+    monkeypatch.setattr(ollama.settings, "ollama_base_url", "http://ollama.test:11434")
+    monkeypatch.setattr(ollama.settings, "ollama_model", "test-model")
+    model_answer = {
+        "reason": "grep can look for the line in target.conf.",
+        "supported": True,
+        "scenario_name": "Lab hostname check",
+        "description": "",
+        "vulnerability_name": "Target configuration audit",
+        "profile": "lab",
+        "replicas": "1",
+        "tool_image": None,
+        "test_cases": [
+            {
+                "test_case_id": "tc-lab-hostname",
+                "action": "Look for the lab hostname in the target's configuration file.",
+                "expected_outcome": "The file names ocmer-lab-target.",
+                "steps": [
+                    {
+                        "command": "grep -q 'hostname=ocmer-lab-target' /etc/ocmer/config/target.conf",
+                        "expected_exit_code": 0,
+                        "expected_output": "null",
+                        "timeout_seconds": 10,
+                        "run_in": "target",
+                    }
+                ],
+            }
+        ],
+    }
+    bodies = []
+
+    def ollama_answers(request):
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json={"model": "test-model", "response": json.dumps(model_answer), "done": True})
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        ollama.httpx,
+        "AsyncClient",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(ollama_answers), **kwargs),
+    )
+
+    response = write_draft(api_client)
+
+    assert response.status_code == 201, response.text
+    assert response.json()["mode"] == "write"
+    assert len(bodies) == 1 and bodies[0]["prompt"].endswith(json.dumps(WRITE_GOAL, ensure_ascii=False))
+    assert "format" in bodies[0] and bodies[0]["options"]["num_ctx"] == 8192
+    detail = api_client.get(f"/api/scenarios/{response.json()['scenario_id']}").json()
+    (saved_step,) = detail["scenario"]["test_cases"][0]["steps"]
+    # The server filled in the step type, and left out the word "null" the model wrote for no expected text.
+    assert saved_step == {
+        "action_type": "CLI_COMMAND",
+        "command": "grep -q 'hostname=ocmer-lab-target' /etc/ocmer/config/target.conf",
+        "expected_exit_code": 0,
+        "timeout_seconds": 10,
+    }
+    assert detail["ai"]["mode"] == "write" and detail["ai"]["flags"] == []

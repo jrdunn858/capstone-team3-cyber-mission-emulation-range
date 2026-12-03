@@ -15,6 +15,7 @@ import type {
   SavedScenarioDetail,
   ScenarioSchema,
   ScenarioSummary,
+  ScenarioTrial,
 } from '@/api/types'
 import formatFile from '../../../../data/scenario.schema.json'
 import aiCatalog from '../../../../data/ai/approved-templates.json'
@@ -87,6 +88,7 @@ describe('POST /api/scenarios/drafts', () => {
       scenario_id: template!.scenario.scenario_id,
       scenario_name: template!.scenario.scenario_name,
       approval_status: 'pending_approval',
+      mode: 'template',
       template_id: template!.template_id,
       model: 'llama3.2:3b',
     })
@@ -97,6 +99,14 @@ describe('POST /api/scenarios/drafts', () => {
     const saved = (await answer('GET', `/api/scenarios/${second.scenario_id}`)) as SavedScenarioDetail
     expect(saved.approval.approval_status).toBe('pending_approval')
     expect(saved.scenario.test_cases).toEqual(template!.scenario.test_cases)
+    // Where it came from, as the backend saves it with the draft (3.7): the goal as typed, trimmed.
+    expect(saved.ai).toEqual({
+      mode: 'template',
+      goal: template!.supported_goals[1]!.toUpperCase(),
+      model: 'llama3.2:3b',
+      template_id: template!.template_id,
+      flags: [],
+    })
     const waiting = (await answer('GET', '/api/scenarios?approval_status=pending_approval')) as ScenarioSummary[]
     expect(waiting.map((summary) => summary.scenario_id)).toEqual(
       expect.arrayContaining([first.scenario_id, second.scenario_id]),
@@ -119,8 +129,87 @@ describe('POST /api/scenarios/drafts', () => {
     [{ goal: '   ' }, 'Value error, Enter a goal containing more than whitespace.'],
     [{ goal: 'x'.repeat(1001) }, 'String should have at most 1000 characters'],
     [{ goal: aiCatalog.templates[0]!.supported_goals[0], model: 'other' }, 'Extra inputs are not permitted'],
+    [{ goal: 'Check the hostname', mode: 'freestyle' }, "Input should be 'template' or 'write'"],
   ])("refuses %j as the backend's request model does", async (body, detail) => {
     await expect(answer('POST', '/api/scenarios/drafts', body)).rejects.toMatchObject({ status: 422, detail })
+  })
+
+  it('with mode write, saves the draft the AI "wrote" for any goal, with where it came from and its review flags', async () => {
+    const drafted = (await answer('POST', '/api/scenarios/drafts', {
+      goal: '  Check the lab hostname  ',
+      mode: 'write',
+    })) as SavedDraft
+
+    expect(drafted).toMatchObject({
+      scenario_name: expect.stringMatching(/^Lab hostname check/),
+      approval_status: 'pending_approval',
+      mode: 'write',
+      template_id: null,
+      model: 'llama3.2:3b',
+    })
+    const saved = (await answer('GET', `/api/scenarios/${drafted.scenario_id}`)) as SavedScenarioDetail
+    expect(saved.ai).toEqual({
+      mode: 'write',
+      goal: 'Check the lab hostname',
+      model: 'llama3.2:3b',
+      template_id: null,
+      flags: [expect.objectContaining({ test_case_id: 'tc-lab-hostname', step: 2, kind: 'reads_only' })],
+    })
+    expect(saved.scenario.test_cases[0]!.steps).toHaveLength(2)
+  })
+
+  it("with mode write, refuses a goal about SSH with the AI's reason, as the real AI should", async () => {
+    const drafting = answer('POST', '/api/scenarios/drafts', { goal: 'Is SSH password login off?', mode: 'write' })
+
+    await expect(drafting).rejects.toMatchObject({
+      status: 422,
+      detail: expect.stringMatching(/^The AI says this target can't check the goal: The target has no SSH server/),
+    })
+  })
+})
+
+describe('POST /api/scenarios/{scenario_id}/trial', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  async function answer(method: string, path: string, body?: unknown): Promise<unknown> {
+    const answered = mockRequest(method, path, body)
+    answered.catch(() => {})
+    await vi.runAllTimersAsync()
+    return answered
+  }
+
+  it('passes each test case of a draft waiting for approval, as a run would show it, and saves nothing', async () => {
+    const drafted = (await answer('POST', '/api/scenarios/drafts', { goal: 'Check the lab hostname', mode: 'write' })) as SavedDraft
+
+    const trial = (await answer('POST', `/api/scenarios/${drafted.scenario_id}/trial`)) as ScenarioTrial
+
+    expect(trial).toMatchObject({ scenario_id: drafted.scenario_id, passed: true, error: null, cleanup_status: 'verified' })
+    expect(trial.test_cases.map((testCase) => [testCase.test_case_id, testCase.result])).toEqual([['tc-lab-hostname', 'pass']])
+    expect(trial.test_cases[0]!.actual_outcome).toMatch(/^Step 1 of 2, in target trial-mock-linux-target-1: grep -q/)
+    const saved = (await answer('GET', `/api/scenarios/${drafted.scenario_id}`)) as SavedScenarioDetail
+    expect(saved.approval.approval_status).toBe('pending_approval')
+    // Each step's result, as the backend answers them (2.6.4).
+    const written = saved.scenario!.test_cases[0]!.steps ?? []
+    expect(trial.test_cases[0]!.steps?.map((step) => [step.number, step.command, step.result])).toEqual(
+      written.map((step, index) => [index + 1, step.command, 'pass']),
+    )
+  })
+
+  it('refuses a scenario that is not waiting for approval, and one that does not exist', async () => {
+    const summaries = (await answer('GET', '/api/scenarios?approval_status=approved')) as ScenarioSummary[]
+    const approved = summaries[0]!.scenario_id
+
+    await expect(answer('POST', `/api/scenarios/${approved}/trial`)).rejects.toMatchObject({
+      status: 409,
+      detail: `Scenario ${approved} is approved; only a draft waiting for approval can be tried`,
+    })
+    await expect(answer('POST', '/api/scenarios/scn-nowhere/trial')).rejects.toMatchObject({ status: 404 })
   })
 })
 

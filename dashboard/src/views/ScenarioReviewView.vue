@@ -9,6 +9,11 @@
 // who decided, when and why, and logs it (5.5.1). Once it's recorded, the scenario's page opens with
 // the decision on it, and with Run if it was approved (5.5.4).
 //
+// A draft the AI wrote itself (3.7) says so above its contents, and each step shows what to look at
+// (its review flags). Approve stays disabled until the reviewer ticks that they've read every command.
+// Any draft can be tried first (Try it): its test cases run once on a scratch range that's removed
+// afterwards, and the results show here. Nothing about a trial is saved, and it isn't a decision.
+//
 // The scenario comes from the scenario detail store, which the scenario's page uses too, so the
 // decision is already there when that page opens. A scenario that isn't waiting for approval, for
 // example because someone else has just decided it, shows its decision instead of the buttons. While
@@ -18,6 +23,7 @@ import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import Button from 'primevue/button'
+import Checkbox from 'primevue/checkbox'
 import Dialog from 'primevue/dialog'
 import InputText from 'primevue/inputtext'
 import Message from 'primevue/message'
@@ -27,6 +33,7 @@ import Textarea from 'primevue/textarea'
 import ApprovalBadge from '@/components/ApprovalBadge.vue'
 import ErrorMessage from '@/components/ErrorMessage.vue'
 import ScenarioContents from '@/components/ScenarioContents.vue'
+import TestCaseResultsTable from '@/components/TestCaseResultsTable.vue'
 import { useScenarioDetailStore } from '@/stores/scenarioDetail'
 import { OPERATOR_NAME_MAX, rememberOperatorName, rememberedOperatorName } from '@/utils/operatorName'
 
@@ -35,8 +42,17 @@ const props = defineProps<{ scenarioId: string }>()
 
 const store = useScenarioDetailStore()
 // storeToRefs keeps the state reactive when it is pulled out of the store.
-const { detail, loading, error, notFound, deciding, decisionError } = storeToRefs(store)
+const { detail, loading, error, notFound, deciding, decisionError, trying, trial, trialError } = storeToRefs(store)
 const router = useRouter()
+
+/** Whether the AI wrote this draft's commands itself (3.7), rather than copying an approved template. */
+const written = computed(() => detail.value?.ai?.mode === 'write')
+
+/** Ticked by the reviewer of a draft the AI wrote: Approve waits for it (3.7). */
+const readEveryCommand = ref(false)
+
+/** Approve is offered while nothing is being sent, and for a draft the AI wrote, once every command is read. */
+const canApprove = computed(() => !deciding.value && (!written.value || readEveryCommand.value))
 
 /** The longest reason the API's RejectRequest schema accepts. */
 const REASON_MAX = 500
@@ -55,12 +71,29 @@ const waiting = computed(() => detail.value?.approval.approval_status === 'pendi
 const canReject = computed(() => reason.value.trim().length > 0 && !deciding.value)
 
 // Load when the page opens and whenever the scenario ID in the URL changes, as the scenario's page
-// does. If that page has just loaded this scenario, it shows at once while it's loaded again.
-watch(() => props.scenarioId, (scenarioId) => store.fetchScenario(scenarioId), { immediate: true })
+// does. If that page has just loaded this scenario, it shows at once while it's loaded again. Another
+// scenario's commands haven't been read yet.
+watch(
+  () => props.scenarioId,
+  (scenarioId) => {
+    readEveryCommand.value = false
+    store.fetchScenario(scenarioId)
+  },
+  { immediate: true },
+)
 
-/** Approve the scenario, so it can be run. One click: there's nothing more to ask. */
+/**
+ * Approve the scenario, so it can be run. One click, once a draft the AI wrote has had every command
+ * read: there's nothing more to ask.
+ */
 function approve() {
+  if (!canApprove.value) return
   return decide(() => store.approve(props.scenarioId, decidedBy()))
+}
+
+/** Try the draft once on a scratch range (3.7). Its results replace the last trial's. */
+function tryIt() {
+  return store.tryDraft(props.scenarioId)
 }
 
 function openReject() {
@@ -142,13 +175,57 @@ async function decide(send: () => Promise<boolean>) {
       <ApprovalBadge :status="detail.approval.approval_status" />
     </div>
 
-    <!-- Waiting for a decision: everything a run of it would use, then Approve and Reject. -->
+    <!-- Waiting for a decision: everything a run of it would use, then Try it, then Approve and Reject. -->
     <template v-if="waiting">
       <p class="intro">
         An AI draft waiting for a person to decide. Approve it and it can be run. Reject it and it never
         can. Either decision is final.
       </p>
+      <!-- A draft the AI wrote itself (3.7): nobody has read its commands yet. -->
+      <Message v-if="written" severity="warn" icon="pi pi-exclamation-triangle" class="written wrap">
+        The AI wrote these commands itself, and nothing has run them yet. Read each command, and any note under it,
+        before you approve the draft. You can try it on a scratch range first.
+      </Message>
       <ScenarioContents :detail="detail" :show-decision="false" />
+
+      <!-- Try it (3.7): the draft's test cases, run once on a range of their own. -->
+      <section class="trial" aria-labelledby="trial-heading">
+        <h2 id="trial-heading">Try it on a scratch range</h2>
+        <p class="help">
+          Runs each test case once on a range of its own, with the draft's settings, and removes the range afterwards.
+          Nothing is saved, and it doesn't approve the draft. It can take a couple of minutes.
+        </p>
+        <div class="trial-row">
+          <Button
+            label="Try it"
+            icon="pi pi-play"
+            severity="secondary"
+            :loading="trying"
+            :disabled="trying || deciding"
+            @click="tryIt"
+          />
+          <!-- Kept in the page, so a screen reader announces the text when the trial starts. -->
+          <small class="help" role="status">{{ trying ? 'Trying it… this can take a couple of minutes.' : '' }}</small>
+        </div>
+        <Message v-if="trialError" severity="error" icon="pi pi-exclamation-circle" class="wrap">
+          The draft wasn't tried. {{ trialError }}
+        </Message>
+        <template v-if="trial">
+          <Message v-if="trial.error" severity="error" icon="pi pi-exclamation-circle" class="wrap">
+            {{ trial.error }}
+          </Message>
+          <Message v-else-if="trial.passed" severity="success" icon="pi pi-check-circle" class="wrap">
+            Every test case passed on the scratch range.
+          </Message>
+          <Message v-else severity="warn" icon="pi pi-exclamation-triangle" class="wrap">
+            Not every test case passed. See what each one observed below.
+          </Message>
+          <Message v-if="trial.cleanup_status === 'failed'" severity="warn" icon="pi pi-exclamation-triangle" class="wrap">
+            The scratch range {{ trial.range_id }} wasn't fully removed. {{ trial.cleanup_error }}
+          </Message>
+          <TestCaseResultsTable :test-cases="trial.test_cases" title="Trial results" class="trial-results" />
+        </template>
+      </section>
 
       <section class="decision" aria-labelledby="decision-heading">
         <h2 id="decision-heading">Your decision</h2>
@@ -156,6 +233,11 @@ async function decide(send: () => Promise<boolean>) {
         <Message v-if="decisionError && !rejectVisible" severity="error" icon="pi pi-exclamation-circle" class="wrap">
           Your decision wasn't recorded. {{ decisionError }}
         </Message>
+        <!-- A draft the AI wrote can be approved only once every command has been read (3.7). -->
+        <div v-if="written" class="read-check">
+          <Checkbox v-model="readEveryCommand" input-id="read-every-command" binary :disabled="deciding" />
+          <label for="read-every-command">I've read every command, and the notes under them</label>
+        </div>
         <div class="decision-row">
           <div class="name-field">
             <label for="decided-by">Your name <span class="optional">(optional)</span></label>
@@ -176,7 +258,7 @@ async function decide(send: () => Promise<boolean>) {
               icon="pi pi-check"
               severity="success"
               :loading="deciding && !rejectVisible"
-              :disabled="deciding"
+              :disabled="!canApprove"
               @click="approve"
             />
           </div>
@@ -246,6 +328,49 @@ async function decide(send: () => Promise<boolean>) {
 
 .intro {
   margin: 0.5rem 0;
+}
+
+.written {
+  margin: 0.5rem 0;
+}
+
+/* Try it, between the draft and the decision, in a panel styled like the fields. */
+.trial {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin-top: 1.5rem;
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--p-content-border-color);
+  border-radius: var(--p-content-border-radius);
+}
+
+.trial h2 {
+  margin: 0;
+  font-size: 1.125rem;
+}
+
+.trial .help {
+  margin: 0;
+  color: var(--p-text-muted-color);
+}
+
+.trial-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+}
+
+/* The results table brings its own top margin for the run page; here the panel's gap is enough. */
+.trial .trial-results {
+  margin-top: 0;
+}
+
+.read-check {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
 }
 
 /* Approve and Reject come after everything they decide on, in a panel styled like the fields. */

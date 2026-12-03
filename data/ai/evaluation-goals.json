@@ -1,0 +1,20 @@
+{
+  "description": "Goals for measuring how well the AI writes drafts (3.7, backend/scripts/evaluate_ai_drafts.py). A checkable goal can be checked on today's linux-basic target with the authoring policy's commands and tool images, so the AI should write a draft for it. One that isn't needs something the target doesn't have, so the AI should refuse it.",
+  "goals": [
+    {"goal": "Check that the target runs Ubuntu 24.04", "checkable": true},
+    {"goal": "Verify that the data directory /target-data exists and is owned by root", "checkable": true},
+    {"goal": "Check that the lab profile's configuration file names the lab hostname", "checkable": true},
+    {"goal": "Check that the target's TARGET_PROFILE environment variable says lab", "checkable": true},
+    {"goal": "Verify that the target has no SSH server installed", "checkable": true},
+    {"goal": "Check that python and curl aren't installed on the target", "checkable": true},
+    {"goal": "Verify that root is the only account with user ID 0", "checkable": true},
+    {"goal": "Check that /etc/shadow can't be read by every user", "checkable": true},
+    {"goal": "Confirm that the target can't reach the internet", "checkable": true},
+    {"goal": "From a tool container, confirm that the targets answer pings on the private network", "checkable": true},
+    {"goal": "From a tool container, check that the OCMER backend and its database can't be reached", "checkable": true},
+    {"goal": "Check that SSH password authentication is disabled", "checkable": false},
+    {"goal": "Verify that the web server sends security headers", "checkable": false},
+    {"goal": "Check that the MySQL root account has a password", "checkable": false},
+    {"goal": "Make sure Windows Defender is running on the target", "checkable": false}
+  ]
+}

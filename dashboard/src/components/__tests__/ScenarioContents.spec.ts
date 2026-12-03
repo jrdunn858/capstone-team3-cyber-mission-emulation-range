@@ -79,4 +79,48 @@ describe('ScenarioContents', () => {
 
     expect(rows[0]![3]!.find('code').element.textContent).toBe('cd /target-data &&\n  ls -la')
   })
+
+  describe('a draft Draft with AI made (3.7)', () => {
+    const ORIGIN = { goal: 'Check the lab profile', model: 'llama3.2:3b' }
+
+    it('says the AI wrote it, for which goal, and shows what to look at under the right step', () => {
+      const detail: SavedScenarioDetail = {
+        ...structuredClone(WAITING),
+        ai: {
+          ...ORIGIN,
+          mode: 'write',
+          template_id: null,
+          flags: [
+            {
+              test_case_id: WAITING.scenario.test_cases[0]!.test_case_id,
+              step: 2,
+              kind: 'changes_target',
+              message: 'Changes the target (rm).',
+            },
+          ],
+        },
+      }
+
+      const { wrapper, rows } = contents(detail)
+
+      const field = wrapper.findAll('.scenario-fields > div').find((div) => div.find('dt').text() === 'Drafted with AI')
+      expect(field!.find('dd').text()).toBe('Written by the AI (llama3.2:3b) for the goal “Check the lab profile”.')
+      const steps = rows[0]![3]!.findAll('li')
+      expect(steps[0]!.find('.flag').exists()).toBe(false)
+      expect(steps[1]!.find('.flag').text()).toBe('Changes the target (rm).')
+    })
+
+    it('says which template a copied draft came from, and a scenario a person wrote says nothing', () => {
+      const copied = contents({
+        ...structuredClone(WAITING),
+        ai: { ...ORIGIN, mode: 'template', template_id: 'linux-basic-os-check', flags: [] },
+      })
+      const written = contents({ ...structuredClone(WAITING), ai: null })
+
+      expect(copied.wrapper.text()).toContain(
+        'Copied by the AI planner (llama3.2:3b) from its template linux-basic-os-check for the goal “Check the lab profile”.',
+      )
+      expect(written.wrapper.text()).not.toContain('Drafted with AI')
+    })
+  })
 })

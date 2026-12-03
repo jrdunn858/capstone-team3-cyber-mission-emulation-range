@@ -5,6 +5,7 @@ import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/t
 import { createPinia, setActivePinia, type Pinia } from 'pinia'
 import PrimeVue from 'primevue/config'
 import Select from 'primevue/select'
+import SelectButton from 'primevue/selectbutton'
 import { createMemoryHistory, createRouter } from 'vue-router'
 
 import { fakeApi, settle, type FakeApi } from '@/__tests__/fakeApi'
@@ -35,7 +36,18 @@ const DRAFT = {
   scenario_id: 'scn-linux-basic-os-check-2',
   scenario_name: 'Linux target operating system check (2)',
   approval_status: 'pending_approval',
+  mode: 'template',
   template_id: 'linux-basic-os-check',
+  model: 'llama3.2:3b',
+}
+
+/** POST /api/scenarios/drafts's answer for a draft the AI wrote (3.7). */
+const WRITTEN = {
+  scenario_id: 'scn-lab-hostname-check',
+  scenario_name: 'Lab hostname check',
+  approval_status: 'pending_approval',
+  mode: 'write',
+  template_id: null,
   model: 'llama3.2:3b',
 }
 
@@ -127,6 +139,22 @@ describe('Draft with AI', () => {
     expect(button(wrapper, 'Draft with AI')!.attributes('disabled')).toBeUndefined()
   })
 
+  it("shows each template's name in the open list as a heading marked Template, so it isn't taken for a goal", async () => {
+    const { wrapper } = await page()
+
+    await dropdown(wrapper, 'draft-goal').find('[role="combobox"]').trigger('click')
+    await flushPromises()
+
+    const open = wrapper.get('.p-select-overlay')
+    const headings = open.findAll('.p-select-option-group')
+    expect(headings.map((heading) => heading.text())).toEqual([
+      `Template: ${aiCatalog.templates[0]!.scenario.scenario_name}`,
+    ])
+    expect(headings[0]!.get('.pi-clone').attributes('aria-hidden')).toBe('true')
+    // The goals under it are the ones that can be picked, as before.
+    expect(open.findAll('.p-select-option').map((goal) => goal.text())).toEqual(aiCatalog.templates[0]!.supported_goals)
+  })
+
   it("drafts for the chosen goal and opens the draft's review page, with the form left as it was", async () => {
     const { wrapper, store, router } = await page()
     store.draft!.description = 'My own words'
@@ -137,10 +165,66 @@ describe('Draft with AI', () => {
     await flushPromises()
 
     expect(api.calls.filter((call) => call.method === 'POST')).toEqual([
-      { method: 'POST', path: '/api/scenarios/drafts', body: { goal: GOAL } },
+      { method: 'POST', path: '/api/scenarios/drafts', body: { goal: GOAL, mode: 'template' } },
     ])
     expect(router.currentRoute.value.fullPath).toBe(`/scenarios/${DRAFT.scenario_id}/review`)
     expect(store.draft?.description).toBe('My own words')
+  })
+
+  describe('written by the AI (3.7)', () => {
+    /** Choose "Written by the AI" above the goal. */
+    async function writeMode(wrapper: VueWrapper) {
+      wrapper.findComponent(SelectButton).vm.$emit('update:modelValue', 'write')
+      await flushPromises()
+    }
+
+    it('offers a text box in place of the list, and drafts only once something is typed', async () => {
+      const { wrapper } = await page()
+
+      await writeMode(wrapper)
+
+      expect(wrapper.find('#draft-goal').exists()).toBe(false)
+      const box = wrapper.find('textarea#draft-own-goal')
+      expect(box.attributes('maxlength')).toBe('1000')
+      expect(button(wrapper, 'Draft with AI')!.attributes('disabled')).toBeDefined()
+      await box.setValue('   ')
+      expect(button(wrapper, 'Draft with AI')!.attributes('disabled')).toBeDefined()
+      await box.setValue('Check the lab hostname')
+      expect(button(wrapper, 'Draft with AI')!.attributes('disabled')).toBeUndefined()
+      expect(wrapper.find('#draft-own-goal-count').text()).toBe('22 of 1,000 characters')
+    })
+
+    it("sends the typed goal for the AI to write, and opens the draft's review page", async () => {
+      const { wrapper, router } = await page()
+      api.reply('POST', '/api/scenarios/drafts', { status: 201, json: WRITTEN })
+      await writeMode(wrapper)
+      await wrapper.find('textarea#draft-own-goal').setValue('  Check the lab hostname \n')
+
+      await button(wrapper, 'Draft with AI')!.trigger('click')
+      await flushPromises()
+
+      expect(api.calls.filter((call) => call.method === 'POST')).toEqual([
+        { method: 'POST', path: '/api/scenarios/drafts', body: { goal: 'Check the lab hostname', mode: 'write' } },
+      ])
+      expect(router.currentRoute.value.fullPath).toBe(`/scenarios/${WRITTEN.scenario_id}/review`)
+    })
+
+    it("says why the AI wouldn't write one, and keeps what was typed", async () => {
+      const { wrapper, router } = await page()
+      const reason = "The AI says this target can't check the goal: The target has no SSH server."
+      api.reply('POST', '/api/scenarios/drafts', { status: 422, json: { detail: reason } })
+      await writeMode(wrapper)
+      await wrapper.find('textarea#draft-own-goal').setValue('Check that SSH password authentication is off')
+
+      await button(wrapper, 'Draft with AI')!.trigger('click')
+      await flushPromises()
+
+      expect(wrapper.find('.draft-error').text()).toBe(`No draft was saved. ${reason}`)
+      expect((wrapper.find('textarea#draft-own-goal').element as HTMLTextAreaElement).value).toBe(
+        'Check that SSH password authentication is off',
+      )
+      expect(router.currentRoute.value.fullPath).toBe('/scenarios/new')
+    })
   })
 
   it('says it is drafting, with Save and both lists off, until the AI answers', async () => {

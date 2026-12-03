@@ -15,10 +15,12 @@
 // example files and the AI planner's templates), with the ID and name left for the operator's own. If
 // they've typed anything since the form was emptied or filled, it asks before replacing it.
 //
-// Above that, Draft with AI has the AI planner draft a scenario for one of the goals its templates
-// support, offered as a list rather than free text, since other wording often fails. The draft is saved
-// waiting for approval, never through the form's Save, and its review page opens. What's typed in the
-// form stays in the store, so Back finds it as it was.
+// Above that, Draft with AI drafts a scenario in one of two ways. From a template, the AI planner drafts
+// one for a goal its templates support, offered as a list, since other wording fails there. Written by
+// the AI (3.7), the operator describes the test in their own words and the AI writes the test cases and
+// their commands. Either way the draft is saved waiting for approval, never through the form's Save,
+// and its review page opens, where an AI-written draft's commands are read, and can be tried, before
+// anyone approves it. What's typed in the form stays in the store, so Back finds it as it was.
 //
 // Each test case's steps (2.6.1), and the profile and replicas dropdowns, are drawn from the format
 // like any other field.
@@ -29,8 +31,10 @@ import Button from 'primevue/button'
 import Message from 'primevue/message'
 import ProgressSpinner from 'primevue/progressspinner'
 import Select from 'primevue/select'
+import SelectButton from 'primevue/selectbutton'
+import Textarea from 'primevue/textarea'
 
-import type { ExampleScenario } from '@/api/types'
+import type { DraftMode, ExampleScenario } from '@/api/types'
 import ErrorMessage from '@/components/ErrorMessage.vue'
 import SchemaField from '@/components/SchemaField.vue'
 import { SCHEMA_FORM, fieldId } from '@/components/schemaForm'
@@ -59,10 +63,28 @@ const {
 } = storeToRefs(store)
 const router = useRouter()
 
-/** The goal chosen for Draft with AI, or null. */
+/** How Draft with AI drafts: from one of the AI planner's templates, or written by the AI (3.7). */
+const mode = ref<DraftMode>('template')
+
+/** The ways to draft, as the choice above the goal shows them. */
+const MODES: { label: string; value: DraftMode }[] = [
+  { label: 'From a template', value: 'template' },
+  { label: 'Written by the AI', value: 'write' },
+]
+
+/** The longest goal the drafts endpoint takes (ScenarioGenerateRequest in the backend). */
+const GOAL_MAX = 1000
+
+/** The goal chosen from the templates' list for Draft with AI, or null. */
 const goal = ref<string | null>(null)
 
-/** The goals as Draft with AI's list shows them: under each AI template's name. */
+/** The goal typed for the AI to write a draft for (3.7). */
+const ownGoal = ref('')
+
+/** The goal Draft with AI would send now, in the chosen way, or null when there isn't one yet. */
+const goalToSend = computed(() => (mode.value === 'write' ? ownGoal.value.trim() || null : goal.value))
+
+/** The goals as Draft with AI's list shows them: under each AI template's name, shown as "Template: <name>". */
 const goalOptions = computed(() =>
   goalGroups.value.map(({ label, goals }) => ({
     label,
@@ -78,10 +100,10 @@ const noGoals = computed(() => {
     : "No goals to draft for: none of the AI planner's templates lists one."
 })
 
-/** Draft a scenario for the chosen goal, then open its review page, where it waits for approval. */
+/** Draft a scenario for the goal, in the chosen way, then open its review page, where it waits for approval. */
 async function draftWithAi() {
-  if (!goal.value) return
-  const scenarioId = await store.draftWithAi(goal.value)
+  if (!goalToSend.value) return
+  const scenarioId = await store.draftWithAi(goalToSend.value, mode.value)
   // Open the review page unless the operator has gone to another page in the meantime. The New scenario
   // page stays in the history, so Back returns to the form.
   if (scenarioId !== null && router.currentRoute.value.name === 'scenario-new') {
@@ -211,16 +233,38 @@ function focusFirstProblem() {
   </div>
 
   <form v-else novalidate @submit.prevent="save">
-    <!-- Draft with AI: the AI planner drafts a scenario for one of its goals, saved waiting for approval. -->
+    <!-- Draft with AI: from one of the AI planner's templates, or written by the AI (3.7), saved waiting
+         for approval. -->
     <section class="draft-ai" aria-labelledby="draft-ai-heading">
       <h2 id="draft-ai-heading"><span class="pi pi-sparkles" aria-hidden="true" /> Draft with AI</h2>
-      <p id="draft-ai-help" class="help">
-        Choose a goal, and the AI planner drafts a scenario for it from one of its templates. The draft is saved
-        waiting for your approval, and opens for you to review. The form below stays as it is.
-      </p>
-      <label for="draft-goal">Goal</label>
+      <SelectButton
+        v-model="mode"
+        :options="MODES"
+        option-label="label"
+        option-value="value"
+        :allow-empty="false"
+        :disabled="drafting || saving"
+        aria-label="How the AI drafts"
+        class="draft-mode"
+      />
+      <template v-if="mode === 'template'">
+        <p id="draft-ai-help" class="help">
+          Choose a goal, and the AI planner drafts a scenario for it from one of its templates. The draft is saved
+          waiting for your approval, and opens for you to review. The form below stays as it is.
+        </p>
+        <label for="draft-goal">Goal</label>
+      </template>
+      <template v-else>
+        <p id="draft-ai-help" class="help">
+          Describe what to test in your own words, and the AI writes the test cases and the commands that check them
+          on today's target. The draft is saved waiting for your approval and opens for you to review. Read every
+          command there before you approve it; you can try it on a scratch range first. The form below stays as it is.
+        </p>
+        <label for="draft-own-goal">What to test</label>
+      </template>
       <div class="draft-ai-row">
         <Select
+          v-if="mode === 'template'"
           v-model="goal"
           input-id="draft-goal"
           :options="goalOptions"
@@ -233,19 +277,43 @@ function focusFirstProblem() {
           :disabled="drafting || saving || goalOptions.length === 0"
           aria-describedby="draft-ai-help"
           class="draft-goal"
+        >
+          <!-- A template's name heads its goals. It's marked as a template, since on its own it reads like
+               a goal that can't be picked. -->
+          <template #optiongroup="{ option }">
+            <span class="goal-template">
+              <span class="pi pi-clone" aria-hidden="true" />
+              <span>Template: {{ option.label }}</span>
+            </span>
+          </template>
+        </Select>
+        <Textarea
+          v-else
+          id="draft-own-goal"
+          v-model="ownGoal"
+          :maxlength="GOAL_MAX"
+          rows="3"
+          auto-resize
+          placeholder="For example: check that the lab profile's configuration names the lab hostname"
+          :disabled="drafting || saving"
+          aria-describedby="draft-ai-help draft-own-goal-count"
+          class="draft-goal"
         />
         <Button
           type="button"
           label="Draft with AI"
           icon="pi pi-sparkles"
           :loading="drafting"
-          :disabled="!goal || drafting || saving"
+          :disabled="!goalToSend || drafting || saving"
           @click="draftWithAi"
         />
       </div>
+      <small v-if="mode === 'write'" id="draft-own-goal-count" class="help">
+        {{ ownGoal.length.toLocaleString('en-US') }} of {{ GOAL_MAX.toLocaleString('en-US') }} characters
+      </small>
       <!-- Kept in the page, so a screen reader announces the text when drafting starts. -->
       <small class="help" role="status">{{ drafting ? 'Drafting… this can take a minute or two.' : '' }}</small>
-      <small v-if="noGoals" class="help">{{ noGoals }}</small>
+      <small v-if="noGoals && mode === 'template'" class="help">{{ noGoals }}</small>
       <Message v-if="draftError" severity="error" icon="pi pi-exclamation-triangle" class="draft-error">
         {{ draftError }}
       </Message>
@@ -357,12 +425,25 @@ function focusFirstProblem() {
 .draft-ai-row {
   display: flex;
   flex-wrap: wrap;
+  align-items: flex-start;
   gap: 0.5rem;
+}
+
+.draft-mode {
+  margin-bottom: 0.5rem;
 }
 
 .draft-goal {
   flex: 1 1 18rem;
   min-width: 0;
+}
+
+/* A template's name heading its goals in the open list, after a template icon that stays on its first
+   line when a narrow window wraps it. */
+.goal-template {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.4rem;
 }
 
 .draft-error {

@@ -198,3 +198,25 @@ def test_deleting_a_run_removes_its_logs_and_metrics(conn, ids):
     left = one(conn, "SELECT (SELECT count(*) FROM ocmer.execution_telemetry_logs WHERE execution_id = %s)"
                      " + (SELECT count(*) FROM ocmer.evaluation_metrics WHERE execution_id = %s)", (e, e))
     assert left == 0
+
+
+def test_an_ai_drafts_origin_is_all_or_nothing_and_generated_by_ai_follows_it(conn, ids):
+    """Migration 0010 (3.7): a draft's mode, goal and model come together; only a template draft names a template."""
+    plan = (ids["plan"],)
+    update = "UPDATE ocmer.test_plans SET {} WHERE plan_id = %s"
+    generated = "SELECT generated_by_ai FROM ocmer.test_plans WHERE plan_id = %s"
+    assert one(conn, generated, plan) is False
+
+    conn.execute(update.format("ai_draft_mode = 'write', ai_goal = 'Check the hostname', ai_model = 'llama3.2:3b'"), plan)
+    assert one(conn, generated, plan) is True
+
+    rejects(conn, update.format("ai_goal = NULL"), plan)
+    rejects(conn, update.format("ai_model = NULL"), plan)
+    rejects(conn, update.format("ai_template_id = 'linux-basic-os-check'"), plan)  # a written draft has no template
+    rejects(conn, update.format("ai_draft_mode = 'guess'"), plan)
+    rejects(conn, update.format("ai_goal = repeat('x', 1001)"), plan)
+    rejects(conn, update.format("ai_goal = '   '"), plan)
+    rejects(conn, update.format("ai_model = ' '"), plan)
+    rejects(conn, update.format("generated_by_ai = FALSE"), plan, errors.GeneratedAlways)
+    conn.execute(update.format("ai_draft_mode = 'template', ai_template_id = 'linux-basic-os-check'"), plan)
+    rejects(conn, update.format("ai_draft_mode = NULL"), plan)  # a goal and a model, but no mode

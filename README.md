@@ -683,3 +683,33 @@ uv run --project backend pytest backend/tests/test_ai_scenario_generation.py bac
 
 Database startup is disabled for these tests. This does not verify
 database integration or completion of the SCRUM-206 dependency.
+
+## Drafts the AI writes itself (3.7)
+
+Draft with AI on the New scenario page can also have the AI write a
+scenario's test cases and steps from a goal in your own words ("Written by
+the AI"), as well as copy a template. The draft waits for approval: its
+review page marks the steps to look at, asks you to tick that you've read
+every command before approving, and can try the draft once on a scratch
+range first (Try it). The API is described in `docs/api/dashboard-api.md`
+("Drafts the AI writes itself" and "Trying a draft").
+
+What the AI may use is `data/ai/authoring-policy.json`: the target's facts
+and commands, the profiles, the approved tool images, the limits and the
+examples. After the target's Dockerfile changes, or a tool image is added to
+the policy (pull it first), check the policy against the real images:
+
+```powershell
+cd backend
+uv run python scripts/check_authoring_policy.py
+```
+
+To measure how well the configured model writes drafts, with Ollama running
+(it saves and runs nothing; `--model` must name an installed model):
+
+```powershell
+uv run python scripts/evaluate_ai_drafts.py --tries 3 --out ai-drafts.json
+```
+
+Its tests: `backend/tests/test_ai_scenario_writing.py`,
+`test_scenario_drafts_api.py` and `test_scenario_trial.py`.

@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import threading
 from contextlib import asynccontextmanager, suppress
 
 import psycopg
@@ -13,7 +14,7 @@ from ocmer.api.schemas import range_examples
 from ocmer.api.schemas.saved_scenarios import FieldError, ScenarioInvalid
 from ocmer.config import settings
 from ocmer.db.setup import prepare_database
-from ocmer.services import stuck_runs
+from ocmer.services import scenario_trial, stuck_runs
 from ocmer.services.range_lifecycle import RangeOperationError
 
 from ocmer.services.scenario_rejection import log_scenario_rejection
@@ -39,6 +40,7 @@ async def lifespan(app: FastAPI):
             logger.info("Created the database")
         logger.info("Database migrations applied: %s", ", ".join(applied) if applied else "none, already up to date")
         await _stop_runs_left_behind()
+        _start_removing_trials_left_behind()
         # Stops runs past their time limit while the server is up (5.14.4).
         watcher = asyncio.create_task(stuck_runs.watch_for_stuck_runs())
     try:
@@ -63,6 +65,29 @@ async def _stop_runs_left_behind() -> None:
         return
     if stopped:
         logger.info("Stopped runs nothing was carrying out any more: %s", ", ".join(stopped))
+
+
+def _start_removing_trials_left_behind() -> None:
+    """Remove the trial ranges a stopped server left behind (3.7), in the background.
+
+    Listing the ranges takes a few Docker calls for each, so the server doesn't wait for it.
+    """
+    threading.Thread(target=_remove_trials_left_behind, name="remove-trials-left-behind", daemon=True).start()
+
+
+def _remove_trials_left_behind() -> None:
+    """Remove the scratch ranges of drafts' trials a stopped server left behind (3.7).
+
+    Never keeps the server from starting, and never touches a trial that's running: a failure is
+    logged, and the ranges are tried again next time.
+    """
+    try:
+        removed = stuck_runs.on_own_connection(scenario_trial.remove_trials_left_behind)
+    except Exception:
+        logger.exception("Couldn't remove the trial ranges left behind")
+        return
+    if removed:
+        logger.info("Removed trial ranges left behind: %s", ", ".join(removed))
 
 
 app = FastAPI(

@@ -1,0 +1,69 @@
+{
+  "policy_version": "1.0",
+  "review_status": "proposed",
+  "description": "What the AI may use when it writes a scenario's test cases and steps from a goal (3.7): the target's facts, the settings, the tool images, the limits and the examples it's shown. The prompt (ocmer.services.scenario_generation) and the checks a written draft must pass (ocmer.services.scenario_validation) both read this file, so they always agree. backend/scripts/check_authoring_policy.py checks the command lists against the real images.",
+  "target_template": "linux-basic",
+  "target": {
+    "summary": "A throwaway Docker container from Ubuntu 24.04. Each command runs with sh -c, as root, in /target-data. Nothing listens on any port, and there is no internet.",
+    "commands": [
+      "bash", "sh", "grep", "sed", "awk", "find", "stat", "test", "cat", "head", "tail", "wc", "cut",
+      "sort", "uniq", "tr", "id", "whoami", "hostname", "uname", "date", "ls", "timeout", "perl",
+      "ping", "ps", "pgrep", "top", "free", "df", "du", "mount", "getent", "base64", "sha256sum",
+      "md5sum", "od", "tar", "gzip", "dpkg", "which"
+    ],
+    "missing_commands": [
+      "python", "python3", "curl", "wget", "nc", "ss", "netstat", "ip", "ifconfig", "ssh", "sshd",
+      "systemctl", "sudo", "openssl", "jq", "dig", "nslookup", "vi", "nano"
+    ],
+    "facts": [
+      "/etc/os-release says the system is Ubuntu 24.04: it has the lines ID=ubuntu and VERSION_ID=\"24.04\".",
+      "/target-data is the working directory: a directory with mode 755, owned by root.",
+      "/etc/ocmer/config/target.conf depends on the profile. With baseline it has the lines profile=baseline, hostname=ocmer-target and purpose=default-emulation-target. With lab it has the lines profile=lab, hostname=ocmer-lab-target and purpose=lab-emulation-target.",
+      "The environment variable TARGET_PROFILE holds the profile's name.",
+      "The hostname command prints the container's own ID, not the hostname in target.conf.",
+      "Other targets in the same run answer to the name linux-target. The internet, the OCMER backend and its database can't be reached.",
+      "No SSH server, web server, database or other service is installed or running, and nothing can be installed."
+    ]
+  },
+  "profiles": {
+    "baseline": "The default configuration.",
+    "lab": "The lab configuration. It changes only /etc/ocmer/config/target.conf and TARGET_PROFILE."
+  },
+  "replicas": ["1", "2", "3", "4", "5"],
+  "tool_images": [
+    {
+      "image": "alpine:3.20",
+      "summary": "Alpine Linux 3.20 with busybox's basic network tools. Runs as root.",
+      "commands": [
+        "sh", "wget", "nc", "ping", "nslookup", "traceroute", "timeout", "awk", "sed", "grep", "cat",
+        "id", "ip", "ifconfig", "netstat"
+      ],
+      "missing_commands": ["bash", "curl", "nmap", "openssl", "ss"]
+    }
+  ],
+  "limits": {
+    "max_test_cases": 6,
+    "max_steps_per_test_case": 4,
+    "max_step_seconds": 60,
+    "max_total_step_seconds": 600,
+    "max_command_chars": 500,
+    "max_expected_output_chars": 200
+  },
+  "examples": [
+    {
+      "goal": "Audit the target's operating system, data directory and lab configuration",
+      "file": "multi-step-audit.json",
+      "reason": "The target has /etc/os-release, /target-data and target.conf, and stat and cat can read them."
+    },
+    {
+      "goal": "From a tool container, check that the run's network reaches the targets and nothing else",
+      "file": "tool-network-check.json",
+      "reason": "The alpine:3.20 tool container has ping, wget and nc to try each address, and the target has target.conf."
+    },
+    {
+      "goal": "Check that SSH password authentication is disabled",
+      "reason": "The target has no SSH server and can't install one, so no command here can check how it's configured.",
+      "supported": false
+    }
+  ]
+}

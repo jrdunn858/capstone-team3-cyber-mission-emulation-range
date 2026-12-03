@@ -96,12 +96,25 @@ export const TERM_GROUPS: TermGroup[] = [
         term: 'Draft with AI (the AI planner)',
         definition:
           "OCMER's AI, on the New scenario page. It runs on this computer (it needs Ollama) and drafts a " +
-          'scenario from a goal by picking one of its approved templates: an operating system check or a data ' +
-          "folder check. The draft waits for a person's approval. It refuses a goal no template covers, and " +
-          'the backend logs each refusal.',
+          'scenario from a goal in one of two ways. From a template, it picks one of its approved templates: ' +
+          'an operating system check or a data folder check. Written by the AI, it writes the test cases and ' +
+          'their commands itself for the linux-basic target, using only what its policy says that target and ' +
+          "the approved tool images have. Either way the draft waits for a person's approval. It refuses a " +
+          "goal it can't check, and the backend logs each refusal.",
         example:
           'The goal "Verify that the target runs Ubuntu 24.04" becomes the draft scn-linux-basic-os-check, ' +
-          'whose step reads /etc/os-release.',
+          'whose step reads /etc/os-release. Written by the AI, "Check that SSH password authentication is ' +
+          'disabled" is refused: linux-basic has no SSH server. Write that scenario on linux-ssh yourself.',
+      },
+      {
+        term: 'Try it (a trial)',
+        definition:
+          "On a draft's review page: runs the draft's test cases once on a scratch range of its own, then " +
+          "removes the range. You see each test case's result before you decide. Nothing is saved, and it " +
+          "doesn't approve the draft. One draft is tried at a time.",
+        example:
+          'Trying scn-lab-hostname-check shows its one test case passed, and that its range trial-20261201-… ' +
+          'was removed.',
       },
     ],
   },

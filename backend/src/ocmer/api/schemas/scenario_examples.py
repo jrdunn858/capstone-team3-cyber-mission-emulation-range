@@ -105,12 +105,35 @@ SAVED_DRAFT = {
     "scenario_id": "scn-linux-basic-os-check-2",
     "scenario_name": "Linux target operating system check (2)",
     "approval_status": "pending_approval",
+    "mode": "template",
     "template_id": "linux-basic-os-check",
+    "model": "llama3.2:3b",
+}
+
+# A goal in the operator's own words, for the AI to write the test cases and steps for (3.7), and the
+# draft it saved. Its ID comes from the name the AI gave it.
+DRAFT_WRITE_REQUEST = {
+    "goal": "Check that the lab profile's configuration names the lab hostname",
+    "mode": "write",
+}
+
+SAVED_WRITTEN_DRAFT = {
+    "scenario_id": "scn-lab-hostname-check",
+    "scenario_name": "Lab hostname check",
+    "approval_status": "pending_approval",
+    "mode": "write",
+    "template_id": None,
     "model": "llama3.2:3b",
 }
 
 # The AI planner's own answers (POST /api/ollama/scenario, Epic 3), which drafting passes on as they are.
 DRAFT_UNSUPPORTED_GOAL = {"detail": "The goal is not supported by the available scenario templates."}
+# The AI's answer when it writes the draft itself and says the target can't check the goal (3.7).
+DRAFT_REFUSED = {
+    "detail": "The AI says this target can't check the goal: The target has no SSH server and can't install "
+    "one, so no command here can check how it's configured."
+}
+DRAFT_POLICY_UNAVAILABLE = {"detail": "The AI's authoring policy could not be loaded."}
 DRAFT_UNUSABLE = {"detail": "Ollama returned an invalid scenario response structure."}
 DRAFT_AI_UNREACHABLE = {"detail": "Could not reach Ollama. Start the Ollama service and check OCMER_OLLAMA_BASE_URL."}
 DRAFT_TIMEOUT = {
@@ -250,9 +273,85 @@ SCENARIO_DETAIL = {
         "decided_at": None,
         "reason": None,
     },
+    "ai": None,
+}
+
+# A draft the AI wrote itself (3.7), waiting for review: where it came from, and what to look at.
+WRITTEN_DRAFT_DETAIL = {
+    "scenario": {
+        "scenario_format_version": "1.0",
+        "scenario_id": "scn-lab-hostname-check",
+        "scenario_name": "Lab hostname check",
+        "target_template": "linux-basic",
+        "vulnerability": {"name": "Target configuration audit", "version": "1.0"},
+        "environment_config": {"profile": "lab", "replicas": "1"},
+        "test_cases": [
+            {
+                "test_case_id": "tc-lab-hostname",
+                "action": "Read the target's configuration file.",
+                "expected_outcome": "It names the lab hostname.",
+                "steps": [
+                    {
+                        "action_type": "CLI_COMMAND",
+                        "command": "cat /etc/ocmer/config/target.conf",
+                        "expected_exit_code": 0,
+                        "timeout_seconds": 10,
+                    }
+                ],
+            }
+        ],
+    },
+    "approval": {
+        "scenario_id": "scn-lab-hostname-check",
+        "approval_status": "pending_approval",
+        "decided_by": None,
+        "decided_at": None,
+        "reason": None,
+    },
+    "ai": {
+        "mode": "write",
+        "goal": "Check that the lab profile's configuration names the lab hostname",
+        "model": "llama3.2:3b",
+        "template_id": None,
+        "flags": [
+            {
+                "test_case_id": "tc-lab-hostname",
+                "step": 1,
+                "kind": "reads_only",
+                "message": "Only checks that it can read this: nothing it says is checked.",
+            }
+        ],
+    },
 }
 
 SCENARIO_HAS_RUNS = {"detail": "Scenario scn-ssh-password-auth-check has 2 runs, so it can't be deleted"}
+
+# POST /api/scenarios/{scenario_id}/trial (3.7): the written draft above, tried on a scratch range. Its
+# one step passed, since the file can be read, which is all it checks.
+SCENARIO_TRIAL = {
+    "scenario_id": "scn-lab-hostname-check",
+    "range_id": "trial-20261201-194512-123456",
+    "passed": True,
+    "test_cases": [
+        {
+            "test_case_id": "tc-lab-hostname",
+            "action": "Read the target's configuration file.",
+            "expected_outcome": "It names the lab hostname.",
+            "actual_outcome": (
+                "Step 1 of 1, in target ocmer-trial-20261201-194512-123456-linux-target-1: "
+                "cat /etc/ocmer/config/target.conf\nExited with 0 in 0.2 s: passed.\n"
+                "Output: profile=lab\nhostname=ocmer-lab-target\npurpose=lab-emulation-target"
+            ),
+            "result": "pass",
+            "duration_seconds": 0.21,
+        }
+    ],
+    "error": None,
+    "cleanup_status": "verified",
+    "cleanup_error": None,
+}
+
+TRIAL_BUSY = {"detail": "Another draft is being tried. Try again when it's finished."}
 
 SCENARIO_NOT_APPROVED = {
     "detail": "Scenario scn-ai-draft-0001 is waiting for approval; only approved scenarios can be run"
