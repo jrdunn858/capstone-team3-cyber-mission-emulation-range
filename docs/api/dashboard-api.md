@@ -780,3 +780,46 @@ answered both, without changing this contract.
 1. Edit `backend/src/ocmer/api/schemas/runs.py`, `ranges.py` or `saved_scenarios.py` (and
    `run_examples.py`, `range_examples.py` or `scenario_examples.py` next to them if an example changes).
 2. Regenerate the schema and commit it: `cd backend && uv run python -m ocmer.api.openapi_export`
+
+## Post-run summary contract (3.5.1)
+
+`POST /api/runs/{run_id}/summary` generates a read-only report for runs
+with status `passed`, `failed`, `killed`, or `error`.
+
+### Summary inputs
+
+The endpoint loads the same recorded run details as
+`GET /api/runs/{run_id}`. Ollama receives the run status, duration,
+counts grouped by `test_cases[].result`, cleanup status, peak CPU and
+memory measurements, and whether `killed_at` was recorded. Null
+measurements are unavailable.
+
+The current implementation uses aggregate results. Recorded error
+reasons, environment settings, per-case outcomes, and event context
+remain open items from the ticket.
+
+### Summary output
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `overview` | String | Brief description of how the run ended. |
+| `test_findings` | Array of strings | Observations supported by the recorded outcome counts. |
+| `cleanup_summary` | String | Recorded cleanup outcome or an indication that verification is unavailable. |
+| `limitations` | Array of strings | Relevant gaps in the summary inputs. |
+
+All four fields are required. The original run results remain available
+if summary generation fails. The endpoint returns `409` for pending or
+running records, `502` for an invalid model response, `503` when Ollama
+is unreachable, and `504` when generation times out.
+
+### Testing the summary
+
+From the `backend` directory, run:
+
+```powershell
+uv run pytest tests/test_run_reporting.py -q
+```
+
+The tests use synthetic run records and a mocked generator. They cover
+successful, failed, partial, and killed runs, as well as malformed
+output, missing fields, an unfinished run, and an unavailable generator.
