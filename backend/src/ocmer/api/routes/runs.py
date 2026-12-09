@@ -4,12 +4,14 @@ Task 5.1.1 defines the paths and schemas, and each endpoint names the task that 
 """
 
 import logging
+from collections import Counter
 from collections.abc import Callable
 from datetime import UTC
 from typing import Annotated
 
 import psycopg
 from fastapi import APIRouter, Body, Depends, HTTPException, status
+from pydantic import ValidationError
 
 from ocmer.api.deps import get_conn, get_tear_down
 from ocmer.api.schemas import run_examples
@@ -35,6 +37,10 @@ from ocmer.services.attack_footprint_repository import (
 )
 from ocmer.services.environment_events import EnvironmentEvent
 from ocmer.services.kill_switch import Cleanup, TeardownUnavailable
+
+from ocmer.api.routes.ollama import generate_response
+from ocmer.api.schemas.run_summary import PostRunSummary
+from ocmer.services.run_reporting import build_summary_request, parse_summary
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -82,6 +88,42 @@ def get_run(run_id: str, conn: Annotated[psycopg.Connection, Depends(get_conn)])
         raise _run_not_found(run_id)
     return run
 
+@router.post("/{run_id}/summary", response_model=PostRunSummary)
+async def generate_run_summary(
+    run_id: str,
+    conn: Annotated[psycopg.Connection, Depends(get_conn)],
+) -> PostRunSummary:
+    run = get_run_detail(conn, run_id)
+    if run is None:
+        raise _run_not_found(run_id)
+
+    record = run.model_dump(mode="json")
+    if record["status"] not in {"passed", "failed", "killed", "error"}:
+        raise HTTPException(
+            status_code=409,
+            detail="A summary is available only after the run ends.",
+        )
+
+    facts = {
+        "status": record["status"],
+        "duration_seconds": record["duration_seconds"],
+        "test_case_counts": dict(
+            Counter(case["result"] for case in record["test_cases"])
+        ),
+        "cleanup_status": record["cleanup_status"],
+        "peak_cpu_percent": record["peak_cpu_percent"],
+        "peak_memory_mb": record["peak_memory_mb"],
+        "was_killed": record["killed_at"] is not None,
+    }
+
+    generated = await generate_response(build_summary_request(facts))
+    try:
+        return parse_summary(generated.response)
+    except ValidationError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail="Ollama returned an invalid run summary.",
+        ) from exc
 
 @router.get(
     "/{run_id}/events",
